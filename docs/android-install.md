@@ -42,7 +42,27 @@ ZIP 根目录只能有一个文件，文件名为 `system.apfs`。GZIP 解压后
 
 核对应用名、标识符、版本、最低系统版本和 SHA-256 后点「导入」。同一标识符只保留一份应用包，忽略大小写。替换时先保留旧文件，确认后再原子替换。取消或校验失败会清理临时副本。程序意外退出后，下次打开应用包页面会清理未完成的导入。
 
-导入的 IPA 保存在 HakiOS 私有目录中，更换系统镜像后仍会保留。「删除」只移除该副本。清除 HakiOS 数据或卸载 HakiOS 也会移除这些副本。当前版本尚未将 IPA 交给 iOS 安装，桌面不会新增图标。
+导入的 IPA 保存在 HakiOS 私有目录中，更换系统镜像后仍会保留。「删除」只移除该副本。清除 HakiOS 数据或卸载 HakiOS 也会移除这些副本。
+
+### 启动时传入 IPA
+
+1. 安装系统镜像后，从 HakiOS 主页打开「管理 IPA 应用包」。如果刚从文件管理器分享了文件，请先回到主页。
+2. 在要传入的应用包下点「下次启动时传入 iOS」。主页会显示待传入的应用标识符。一次只传一个包，点待传入的标识符可以取消。
+3. 选择「启动 iOS」，也可从高级选项选择实验性的 Metal 启动。启动前会重新核对文件摘要。文件已变化时请重新选择。选择只保留在当前页面会话中，更换系统镜像、完成一次启动或关闭页面后需要重新选择。
+4. 收到校验应答后，启动界面会提示「iOS 已接收并校验 IPA」。文件位于客体的 `/private/var/tmp/hakios-ipa/package.ipa`，只在本次运行期间保留。此步骤不会在桌面安装应用或创建图标。
+
+客体临时目录在内存盘上，容量小于 Android 端的导入上限。接收前会检查可用空间，并为系统启动预留 64 MiB。空间不足或校验失败时，可以取消传入后重新启动。旧版 Metal 启动镜像没有接收程序，需要重建包含 `springboard.bin` 的 Metal 运行时和 APK，原有系统盘可继续使用。
+
+### 验证传输
+
+安装配套的调试 APK 和测试 APK，导入系统镜像及 IPA 后，用应用包的实际标识符替换示例中的 `org.hakios.orbit`。以下命令使用临时用户数据盘，检查客体回读的 SHA-256、桌面首帧和保存应答。将 `springboard` 改成 `widgets` 可一并检查小组件。
+
+```sh
+adb shell am instrument -w -r -e metal springboard -e ipa org.hakios.orbit com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb exec-out run-as com.hakios.vm cat cache/qemu/guest.log | grep -a 'apk-ipa:'
+```
+
+[Android 发送端](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/IpaTransfer.kt)只监听本机回环地址，使用随机端口和一次性凭据。连接参数写在用户数据盘起始控制页内偏移 1536 的扇区，与保存请求和应答分开。没有选包时不启动监听。[iOS 接收端](../userland/src/apk_ipa.c)通过 QEMU 的宿主地址 `10.0.2.2` 取回文件，核对长度与 SHA-256 后重命名并向 Android 返回摘要。不需要连接外网。
 
 ### 文件检查范围
 

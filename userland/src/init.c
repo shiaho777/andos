@@ -1536,6 +1536,16 @@ main(int argc, char **argv, char **envp)
 	const char *apk_state = boot_arg("apk_state");
 	if (apk_state != NULL && strcmp(apk_state, "1") == 0) {
 		char watch_state[] = "/redwood/bin/var_store watch &";
+		int disk = open("/dev/rrvblk1", O_RDONLY, 0);
+		if (disk >= 0) {
+			uint8_t header[512];
+			ssize_t n = pread(disk, header, sizeof(header), 1536);
+			close(disk);
+			if (n == sizeof(header) && memcmp(header, "HKIPA001", 8) == 0) {
+				char receive[] = "/redwood/bin/apk_ipa";
+				run_command(receive);
+			}
+		}
 
 		run_command(watch_state);
 	}

@@ -95,6 +95,19 @@ class IpaLibraryTest {
         assertEquals("1.0", store.items().single().info?.version)
     }
 
+    @Test fun selectedTransferDoesNotFollowReplacementOrRemoval() {
+        stage(ipa(binary)).use { it.save() }
+        val disk = folder.newFile("state").apply { writeBytes(ByteArray(4096)) }
+        val item = store.items().single()
+        val selection = store.select(item) { false }
+        stage(ipa()).use { it.save() }
+        assertThrows(IllegalStateException::class.java) { store.serve(selection, disk) { false } }
+        assertThrows(IllegalStateException::class.java) { store.select(item) { false } }
+        store.remove(store.items().single())
+        assertThrows(IllegalStateException::class.java) { store.serve(selection, disk) { false } }
+        assertArrayEquals(ByteArray(4096), disk.readBytes())
+    }
+
     @Test fun cancellationAndFailedCopyDoNotTouchSavedArchive() {
         val original = ipa()
         stage(original).use { it.save() }

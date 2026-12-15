@@ -57,6 +57,8 @@ class MainActivity : Activity() {
         pendingFrame.getAndSet(null)?.let { if (!isDestroyed && running && softwareDisplay == null) display.setImageBitmap(it) }
     }
     private val imageRequest = 101
+    private val ipaRequest = 102
+    private var ipaToSend: IpaSelection? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,7 +92,15 @@ class MainActivity : Activity() {
         updateControls()
 
         setup.choose.setOnClickListener { chooseImage() }
-        setup.apps.setOnClickListener { startActivity(Intent(this, IpaActivity::class.java)) }
+        setup.apps.setOnClickListener {
+            startActivityForResult(Intent(this, IpaActivity::class.java)
+                .putExtra("hasSystem", readiness?.imageBytes != null), ipaRequest)
+        }
+        setup.cancelIpa.setOnClickListener {
+            ipaToSend = null
+            setup.status("已取消传入，应用包仍在本地。")
+            updateControls()
+        }
         setup.secondary.setOnClickListener { if (selection != null) cancelInstall() else chooseImage() }
         setup.install.setOnClickListener { selection?.let { install(it) } }
         setup.cancel.setOnClickListener { cancelInstall() }
@@ -158,7 +168,7 @@ class MainActivity : Activity() {
 
     private fun updateControls() {
         val idle = !running && !importing && !checking
-        setup.update(readiness, idle, checking, selection?.info, selection?.name, importing, request?.cancelled == true)
+        setup.update(readiness, idle, checking, selection?.info, selection?.name, importing, request?.cancelled == true, ipaToSend)
         if (Build.VERSION.SDK_INT >= 33) {
             if (selection == null && !importing) {
                 unregisterBack?.invoke()
@@ -182,7 +192,16 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        if (code != imageRequest || result != RESULT_OK || importing || running) return
+        if (result != RESULT_OK || importing || running) return
+        if (code == ipaRequest) {
+            val id = data?.getStringExtra("ipaId") ?: return
+            val digest = data.getStringExtra("ipaDigest") ?: return
+            ipaToSend = IpaSelection(id, digest)
+            setup.status("下次启动时会将 IPA 传入 iOS 临时目录，退出后清除。此操作不会安装应用。")
+            updateControls()
+            return
+        }
+        if (code != imageRequest) return
         val uri = data?.data ?: return
         val job = beginInstall()
         executor.execute {
@@ -246,6 +265,7 @@ class MainActivity : Activity() {
                     setup.status("已取消安装，原有镜像和数据保持不变。")
                 } else result.onSuccess {
                     selection = null
+                    ipaToSend = null
                     setup.status("写入校验通过 · SHA-256\n$it")
                 }.onFailure { showImportError(it) }
                 refreshReadiness()
@@ -301,6 +321,7 @@ class MainActivity : Activity() {
             }
         }
         val refreshRate = screen.display?.refreshRate
+        val ipa = if (ios) ipaToSend else null
         executor.execute {
             val result = try {
                 launcher.run(ios, mode, refreshRate, { status ->
@@ -312,7 +333,7 @@ class MainActivity : Activity() {
                 }, { frame ->
                     pendingFrame.set(frame)
                     if (frameScheduled.compareAndSet(false, true)) display.postOnAnimation(renderFrame)
-                }, onScanout, decision)
+                }, onScanout, decision, ipa)
             } catch (legacy: LegacyStateFound) {
                 finishRun("请选择如何处理旧版数据盘。", legacy.sha256, mode)
                 return@execute
@@ -368,6 +389,7 @@ class MainActivity : Activity() {
     private fun finishRun(result: String, legacyImage: String? = null, mode: RenderMode? = null) {
         runOnUiThread {
             if (!isDestroyed) {
+                if (showingIos && legacyImage == null) ipaToSend = null
                 running = false
                 showingIos = false
                 guest.leave()

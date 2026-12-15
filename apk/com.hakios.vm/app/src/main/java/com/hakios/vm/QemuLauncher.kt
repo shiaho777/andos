@@ -221,7 +221,8 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     }
 
     internal fun run(ios: Boolean, mode: RenderMode, refreshRate: Float?, onStatus: (SessionStatus) -> Unit, onFrame: (Bitmap) -> Unit,
-                     onScanout: ((SharedScanout?) -> Unit)? = null, decision: LegacyDecision? = null): String = synchronized(runtimeLock) {
+                     onScanout: ((SharedScanout?) -> Unit)? = null, decision: LegacyDecision? = null,
+                     ipa: IpaSelection? = null): String = synchronized(runtimeLock) {
         kvmStatus()?.let { return@synchronized "当前 Android 未向本应用提供可用的 KVM 硬件加速，无法启动。\n$it" }
         if (!ios) return@synchronized runGuest(null, false, null, onStatus, onFrame, null)
         if (onScanout == null) return@synchronized "缺少显示输出组件。"
@@ -242,10 +243,10 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         }
         if (cancelled()) return@synchronized "已停止"
         onStatus(SessionStatus("正在启动 iOS · ${mode.label}…"))
-        runIos(state, mode, refreshRate, onStatus, onFrame, onScanout)
+        runIos(state, mode, refreshRate, onStatus, onFrame, onScanout, ipa)
     }
 
-    internal fun testMetalBoard(widgets: Boolean, onStatus: (SessionStatus) -> Unit, onScanout: (SharedScanout?) -> Unit): String =
+    internal fun testMetalBoard(widgets: Boolean, ipa: IpaSelection?, onStatus: (SessionStatus) -> Unit, onScanout: (SharedScanout?) -> Unit): String =
         synchronized(runtimeLock) {
             check(BuildConfig.DEBUG && BuildConfig.METAL_BOARD && available())
             val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
@@ -253,14 +254,15 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             try {
                 val state = QemuState(scratch, SystemImage(disk, cancelled = { stopped }))
                 val test = MetalBoardTest(kvm = kvmStatus() == null, widgets = widgets)
-                runIos(state, RenderMode.METAL, 60f, onStatus, {}, onScanout, boardTest = test)
+                runIos(state, RenderMode.METAL, 60f, onStatus, {}, onScanout, ipa, boardTest = test)
             } finally {
                 scratch.deleteRecursively()
             }
         }
 
     private fun runIos(state: QemuState, mode: RenderMode, refreshRate: Float?, onStatus: (SessionStatus) -> Unit,
-                       onFrame: (Bitmap) -> Unit, onScanout: (SharedScanout?) -> Unit, boardTest: MetalBoardTest? = null): String {
+                       onFrame: (Bitmap) -> Unit, onScanout: (SharedScanout?) -> Unit,
+                       ipa: IpaSelection?, boardTest: MetalBoardTest? = null): String {
         check(mode != RenderMode.METAL || BuildConfig.METAL_BOARD) { "此构建未包含 Metal 系统启动镜像。" }
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         return WifiRoute(context, directory).use { route ->
@@ -269,8 +271,15 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 onScanout(frame)
             }
             HostDns(route::activeNetwork).use { dns ->
-                fun launch(mapped: Boolean) = runWithSystemDisk(state, mapped, dns.port, mode,
-                    refreshRate, onStatus, onFrame, attach, boardTest)
+                fun launch(mapped: Boolean): String {
+                    val transfer = ipa?.let {
+                        onStatus(SessionStatus("正在准备传入 ${it.id}…"))
+                        IpaLibrary(context.noBackupFilesDir.resolve("ipa")).serve(it, state.disk) { stopped || finishRequested }
+                    }
+                    return state.withTransfer(transfer) {
+                        runWithSystemDisk(state, mapped, dns.port, mode, refreshRate, onStatus, onFrame, attach, boardTest)
+                    }
+                }
                 try {
                     launch(true)
                 } catch (failure: SystemDiskMappingUnavailable) {
@@ -629,6 +638,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         var kernelDeadline = started + 45_000
         var kernelReady = false
         var shellReady = false
+        var ipaPending = state?.ipa != null
         val metalStartup = metal?.let { MetalStartup(boardTest) }
         var ready = false
         var wifiFrame: SharedScanout? = null
@@ -651,6 +661,10 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 val now = SystemClock.elapsedRealtime()
                 if (panicAt?.let { now - it >= 3000 } == true) break
                 if (metal != null && !metal.alive()) return "Vulkan 宿主或通信进程提前退出。"
+                if (ipaPending && state?.ipa?.status == IpaTransfer.Status.RECEIVED) {
+                    ipaPending = false
+                    onStatus(SessionStatus("iOS 已接收并校验 IPA，正在启动桌面…"))
+                }
                 val wantsCheckpoint = checkpointRequested && ready
                 if (pausedAt != null) {
                     if (pauseRequested && !finishRequested && !wantsCheckpoint) {
@@ -691,6 +705,10 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                             Log.e("HakiOS", "iOS kernel panic after ${now - started} ms")
                         }
                         if (panicAt != null) continue
+                        if (!shellReady && state?.ipa != null) {
+                            if ("apk-ipa: failed storage" in recent) return "iOS 临时盘可用空间不足，无法接收 IPA。"
+                            if ("apk-ipa: failed " in recent) return "传入 IPA 失败，请检查应用包并重试。"
+                        }
                         metalStartup?.inspect(recent)?.let { return it }
                         if (!kernelReady && "Darwin Kernel Version" in recent) kernelReady = true
                         if (mappingPending) {
@@ -747,9 +765,15 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         return "${mode.label}输出失败 · $it$hint"
                     }
                     if (!ready && shellReady && metalStartup?.ready != false && output != null) {
+                        when (state?.ipa?.status) {
+                            IpaTransfer.Status.FAILED -> return "IPA 传输中断或校验失败，请重新选择应用包。"
+                            IpaTransfer.Status.PENDING -> return "未收到 IPA 校验应答，请检查启动镜像是否支持应用包传输。"
+                            else -> Unit
+                        }
                         if (metal != null) check(metal.hasCompletions()) { "未收到 Metal 命令完成通知。" }
                         ready = true
-                        onStatus(SessionStatus("iOS 已启动 · $accelerator + ${mode.label}", SessionPhase.READY))
+                        val receipt = if (state?.ipa != null) " · 已接收 IPA" else ""
+                        onStatus(SessionStatus("iOS 已启动 · $accelerator + ${mode.label}$receipt", SessionPhase.READY))
                     }
                     val input = synchronized(pendingInput) { pendingInput.removeFirstOrNull() }
                     if (input != null) {

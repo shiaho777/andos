@@ -48,6 +48,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
     val install = action("确认安装", true)
     val start = action(context.getString(R.string.start_ios), true)
     val apps = action("管理 IPA 应用包")
+    val cancelIpa = action("取消传入")
     val secondary = action("更换镜像")
     val cancel = action("取消安装")
     val test = action(context.getString(R.string.xnu_self_test))
@@ -130,7 +131,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         meter.progressTintList = ColorStateList.valueOf(primary)
         column.addView(meter, row(14))
         column.addView(progress, row(6))
-        for (button in listOf(choose, install, start, secondary, cancel, apps)) column.addView(button, row(12))
+        for (button in listOf(choose, install, start, secondary, cancel, apps, cancelIpa)) column.addView(button, row(12))
         column.addView(notice, row(12))
         column.addView(message, row(12))
         column.addView(metalPreview, row(12).apply { height = dp(180) })
@@ -201,7 +202,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
     }
 
     fun update(state: LaunchReadiness?, idle: Boolean, checking: Boolean, selection: ImageInfo?,
-               filename: String?, busy: Boolean, cancelling: Boolean) {
+               filename: String?, busy: Boolean, cancelling: Boolean, ipa: IpaSelection? = null) {
         val hasImage = state?.imageBytes != null
         val ready = hasImage && selection == null && !busy
         val reviewing = selection != null && !busy
@@ -255,6 +256,9 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         cancel.isEnabled = !cancelling
         apps.visibility = if (busy || reviewing) GONE else VISIBLE
         apps.isEnabled = idle
+        cancelIpa.visibility = if (ready && ipa != null) VISIBLE else GONE
+        cancelIpa.isEnabled = idle
+        if (ipa != null) cancelIpa.text = "待传入 · ${ipa.id}\n点此取消传入"
         notice.text = when {
             !enough -> "存储空间不足，请释放空间后重试。"
             state == null && !checking -> "未能检查设备，请在高级选项中重新自检。"

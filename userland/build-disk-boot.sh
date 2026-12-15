@@ -44,6 +44,7 @@ compile_static init.c "$work/root/redwood/sbin/init" -DHAKIOS_APK -isysroot "$TH
 compile_static var_store.c "$work/root/redwood/bin/var_store"
 
 dynamic_flags=(-arch arm64 -isysroot "$THEOS/sdks/iPhoneOS16.5.sdk" -Wl,-adhoc_codesign)
+xnu-clang "${dynamic_flags[@]}" -O2 -o "$work/root/redwood/bin/apk_ipa" "$repo/userland/src/apk_ipa.c"
 if [ -f "$work/root/redwood/bin/hello_dyn" ]; then
     xnu-clang "${dynamic_flags[@]}" -O1 -o "$work/root/redwood/bin/hello_dyn" "$repo/userland/src/hello_dyn.c"
 fi

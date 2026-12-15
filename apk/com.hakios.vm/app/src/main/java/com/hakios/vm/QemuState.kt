@@ -49,6 +49,17 @@ internal data class LegacyDecision(val sha256: String, val copyData: Boolean)
 internal class QemuState(directory: File, val image: SystemImage, decision: LegacyDecision? = null,
                          cancelled: () -> Boolean = { false }) {
     val disk: File
+    var ipa: IpaTransfer? = null
+        private set
+
+    fun <T> withTransfer(transfer: IpaTransfer?, launch: () -> T): T = transfer.use {
+        ipa = it
+        try {
+            launch()
+        } finally {
+            ipa = null
+        }
+    }
     private var nextSave = 0L
 
     init {

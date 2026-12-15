@@ -3,6 +3,7 @@ package com.hakios.vm
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -40,6 +41,9 @@ class IpaActivity : Activity() {
     private var job: InstallRequest? = null
     private var review: IpaLibrary.Pending? = null
     private var dialog: AlertDialog? = null
+    private val allowTransfer by lazy {
+        callingActivity == ComponentName(this, MainActivity::class.java) && intent.getBooleanExtra("hasSystem", false)
+    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -166,6 +170,14 @@ class IpaActivity : Activity() {
                 card.addView(line)
                 card.addView(label(info?.id ?: file.file.name, 14f))
                 card.addView(label(description(info, file.bytes), 14f, primary), row(6))
+                if (allowTransfer && info != null) {
+                    card.addView(action("下次启动时传入 iOS") {
+                        runJob("正在核对应用包…", true, { request -> store.select(file) { request.cancelled } }) {
+                            setResult(RESULT_OK, Intent().putExtra("ipaId", it.id).putExtra("ipaDigest", it.sha256))
+                            finish()
+                        }
+                    }, row(12))
+                }
                 items.addView(card, row(10))
             }
             after()

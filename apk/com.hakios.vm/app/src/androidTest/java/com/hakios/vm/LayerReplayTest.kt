@@ -31,6 +31,7 @@ class LayerReplayTest : Instrumentation() {
     private var immersiveChecks = false
     private var softwareChecks = false
     private var metalChecks: String? = null
+    private var ipaId: String? = null
     private var benchmark = false
     private var collectSamples = false
     private val measurements = mutableListOf<String>()
@@ -60,6 +61,7 @@ class LayerReplayTest : Instrumentation() {
         immersiveChecks = arguments?.getString("immersive") == "true"
         softwareChecks = arguments?.getString("software") == "true"
         metalChecks = arguments?.getString("metal")?.also { require(it in listOf("true", "unsupported", "guest", "springboard", "widgets")) }
+        ipaId = arguments?.getString("ipa")?.also { require(metalChecks == "springboard" || metalChecks == "widgets") }
         refreshCycle = arguments?.getString("refreshCycle")?.split(',')?.map {
             it.toInt().also { hz -> require(hz in 1..240) }
         }.orEmpty()
@@ -119,8 +121,8 @@ class LayerReplayTest : Instrumentation() {
                     check(failure is UnsupportedMetalDevice) { "Expected Vulkan device rejection, got $failure" }
                     verifySoftwareScanout()
                 }
-                metalChecks == "springboard" -> verifyMetalBoard()
-                metalChecks == "widgets" -> verifyMetalBoard(widgets = true)
+                metalChecks == "springboard" -> verifyMetalBoard(ipaId = ipaId)
+                metalChecks == "widgets" -> verifyMetalBoard(widgets = true, ipaId = ipaId)
                 metalChecks == "guest" -> repeat(2) {
                     val mode = QemuLauncher(targetContext).verifyMetalGuest()
                     android.util.Log.i("HakiOSMetal", "iOS GPU readback passed with $mode")

@@ -10,7 +10,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
-internal fun Instrumentation.verifyMetalBoard(widgets: Boolean = false) {
+internal fun Instrumentation.verifyMetalBoard(widgets: Boolean = false, ipaId: String? = null) {
+    val ipa = ipaId?.let { id ->
+        val library = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
+        library.select(library.items().single { it.info?.id == id }) { false }
+    }
     val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val activity = startActivitySync(intent) as MainActivity
     val launcher = QemuLauncher(targetContext)
@@ -31,7 +35,7 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean = false) {
         }
     }
     try {
-        val result = launcher.testMetalBoard(widgets, { status ->
+        val result = launcher.testMetalBoard(widgets, ipa, { status ->
             Log.i("HakiOSMetal", status.text)
             if (status.phase == SessionPhase.READY) ready.set(true)
         }) { frame ->
@@ -65,6 +69,12 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean = false) {
         capture.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         Log.i("HakiOSMetal", "SpringBoard ${image.width}x${image.height}, $frames frames, $result")
         check(result == "已保存 iOS 数据") { result }
+        if (ipa != null) {
+            val verified = targetContext.cacheDir.resolve("qemu/guest.log").useLines { lines ->
+                lines.any { it.startsWith("apk-ipa: received ") && it.endsWith("sha256=" + ipa.sha256) }
+            }
+            check(verified) { "iOS 接收的 IPA 摘要不匹配。" }
+        }
         if (widgets) {
             var createdSurface = false
             val aborts = listOf("userabort: chronod[", "userabort: WeatherWidget[", "userabort: CalendarWidget",
