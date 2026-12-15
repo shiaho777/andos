@@ -35,20 +35,25 @@ reims: texture size=4096 alignment=128
 reims: private texture 64x16 RGBA8
 reims: queue created
 reims: shared buffer written
+reims: IOSurface GPU frame 0 verified
 reims: blit verified
 reims: event port sent
 reims: child abrupt exited
+reims: IOSurface CPU frame 1 and padding verified
 reims: event survived exporter exit at 7
+reims: IOSurface GPU frame 1 verified
 reims: peer imported event at 7
 reims: child normal exited
+reims: IOSurface CPU frame 2 and padding verified
 reims: cross-process GPU event notification at 19 verified
 reims: parent buffer preserved
 reims: 1024 compute results verified
+reims: IOSurface GPU frame 2 verified
 reims: 1024 pixels and 2048 guard words verified
 reims: probe finished
 reims: session limit 8 verified
 reims: session reopen and zero fill verified
-Verified shared GPU events, three Metal clients, nine Vulkan completions and the 8-session limit
+Verified IOSurface sharing, GPU events, three Metal clients, nine Vulkan completions and the 8-session limit
 ```
 
 父进程完成填充后保留队列和缓冲区，依次启动两个子进程。每个子进程独立创建默认 Metal 设备，完成填充、计算和离屏绘制。第一个在队列和共享缓冲区仍然存活时调用 `_exit`，第二个正常退出。脚本检查第一个子进程的宿主上下文退出时仍有计算绘制队列和事件监听队列待回收，第二个子进程复用同一槽位并获得新客户端 ID。父进程检查原有缓冲区，随后在原队列上完成计算和绘制。
@@ -62,6 +67,18 @@ Verified shared GPU events, three Metal clients, nine Vulkan completions and the
 | 绘制及复制 | 全屏三角形覆盖 64 × 16 的 RGBA8 纹理，左半红、右半绿。复制到共享缓冲区的第二个 4 KiB 范围，后续 2,048 个保护值不变 |
 
 运行时对 SIMD 组访问顺序、浮点非正规数和颜色转换给出兼容性提示。上述整数和纯色图案通过，其他着色器的精度仍需单独验证。
+
+## 跨进程 IOSurface 纹理
+
+[自检程序](../tools/reims/probe.m)用 `IOSurfaceCreateMachPort` 把同一张图像的发送权传给两个子进程。每个进程用 `newTextureWithDescriptor:iosurface:plane:` 创建自己的 Metal 纹理。图像是 64 × 16 的单平面 RGBA8，每行 256 字节像素后留出 64 字节填充，初值为 `0xab`。
+
+| 阶段 | 检查 |
+| --- | --- |
+| 初始帧 | 父进程先创建纹理，再用 CPU 写入随坐标变化的图案。父进程和第一个子进程分别用 GPU 回读全部 1,024 个像素 |
+| 第一帧 | 第一个子进程把左红右绿的绘制结果复制到共享图像，等命令完成后直接退出。父进程用 CPU 检查像素、填充和版本号，第二个子进程用 GPU 读取该帧 |
+| 第二帧 | 第二个子进程交换左右两半后写回。父进程再次检查 CPU 数据和版本号，复用最初的 Metal 纹理从 GPU 回读左绿右红的结果 |
+
+当前使用驱动的复制路径。各进程共享 IOSurface 的 CPU 内存，分别持有 GPU 副本。[客体补丁](../tools/reims/ios-surface.patch)在命令完成时，先取得 IOSurface 写锁，再锁定进程内的副本并写回。解锁后记录新版本号，其他进程在下一次提交时据此刷新副本。缺少这一步时，父进程在 CPU 上可见第二帧，原有 GPU 纹理仍读到初始帧。测试按命令完成和子进程退出顺序交接图像，尚未验证并发写入、零拷贝、多平面视频和显示合成。
 
 ## 跨进程 Metal 共享事件
 
@@ -144,6 +161,6 @@ reims: probe finished
 
 1. 在支持 KVM 的设备上复测 Android 本机自检，验证多队列并发、虚拟机暂停和恢复。
 2. 补齐跨进程资源共享相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属，测试断线、等待超时及宿主重启后的恢复。
-3. 测试跨进程纹理、IOSurface 和显示，以及跨队列事件等待。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
+3. 测试 IOSurface 并发访问、跨队列事件等待和显示合成。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
 
 默认构建不向 APK 添加第三方驱动。集成时要分别核对 [HakiOS 的目录许可](../LICENSE)、[reims-vgpu 的许可](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/LICENSE) 和 [iDroid 的 GPU 实现](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/README.md)，保留组件边界和相应的源码及构建说明。

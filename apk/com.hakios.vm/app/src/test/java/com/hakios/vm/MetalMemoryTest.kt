@@ -23,19 +23,26 @@ class MetalMemoryTest {
     }
 
     @Test fun requiresNativeBootAndAllGuestResults() {
-        val readback = listOf("reims: device=RgfxMetalDevice name=GPU",
+        fun frame(index: Int) = "reims: IOSurface GPU frame $index verified"
+        fun startClient(index: Int) = listOf("reims: device=RgfxMetalDevice name=GPU",
             "reims: default=RgfxMetalDevice registry verified", "reims: queue created",
-            "reims: blit verified", "reims: 1024 compute results verified",
-            "reims: 1024 pixels and 2048 guard words verified")
-        val records = listOf("cmdline: rd=md0 hk_reims=2") + readback.take(4) +
-            readback + "reims: event port sent" + "reims: child abrupt exited" +
-            "reims: event survived exporter exit at 7" + readback + "reims: peer imported event at 7" +
-            "reims: child normal exited" + "reims: cross-process GPU event notification at 19 verified" +
-            "reims: parent buffer preserved" + readback.drop(4) + "reims: probe finished"
+            frame(index), "reims: blit verified")
+        val computed = "reims: 1024 compute results verified"
+        val rendered = "reims: 1024 pixels and 2048 guard words verified"
+        val records = listOf("cmdline: rd=md0 hk_reims=2") + startClient(0) +
+            startClient(0) + "reims: event port sent" + computed + rendered +
+            "reims: child abrupt exited" + "reims: IOSurface CPU frame 1 and padding verified" +
+            "reims: event survived exporter exit at 7" + startClient(1) +
+            "reims: peer imported event at 7" + computed + rendered + "reims: child normal exited" +
+            "reims: IOSurface CPU frame 2 and padding verified" + "reims: cross-process GPU event notification at 19 verified" +
+            "reims: parent buffer preserved" + computed + frame(2) + rendered + "reims: probe finished"
         assertTrue(MetalMemory.verified(records))
         for (record in records) assertFalse(MetalMemory.verified(records - record))
         assertFalse(MetalMemory.verified(records.drop(1) + "cmdline: hk_reims=1"))
         assertFalse(MetalMemory.verified(records.filterNot { "default=" in it } + "reims: default=nil"))
+        assertFalse(MetalMemory.verified(records + frame(2)))
+        assertFalse(MetalMemory.verified(records - frame(1) + frame(1)))
+        assertFalse(MetalMemory.verified(records.map { if (it == frame(2)) frame(0) else it }))
     }
 
     @Test fun requiresSeparateSessionsAndReclamationBeforeSlotReuse() {

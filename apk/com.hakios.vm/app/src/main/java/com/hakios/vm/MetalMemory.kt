@@ -54,9 +54,16 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                     "blit verified", "1024 compute results verified",
                     "1024 pixels and 2048 guard words verified").all { expected ->
                     lines.count { it == "reims: $expected" } == 3
-                } && listOf("event port sent", "child abrupt exited", "event survived exporter exit at 7",
-                    "peer imported event at 7", "child normal exited", "cross-process GPU event notification at 19 verified",
-                    "parent buffer preserved", "probe finished").all { "reims: $it" in lines }
+                } && listOf("event port sent", "event survived exporter exit at 7", "peer imported event at 7",
+                    "cross-process GPU event notification at 19 verified", "parent buffer preserved",
+                    "probe finished").all { "reims: $it" in lines } && verifiedFrames(lines)
+
+        private fun verifiedFrames(lines: List<String>) =
+            lines.filter { it.startsWith("reims: IOSurface ") || it.startsWith("reims: child ") } == listOf(
+                "reims: IOSurface GPU frame 0 verified", "reims: IOSurface GPU frame 0 verified",
+                "reims: child abrupt exited", "reims: IOSurface CPU frame 1 and padding verified",
+                "reims: IOSurface GPU frame 1 verified", "reims: child normal exited",
+                "reims: IOSurface CPU frame 2 and padding verified", "reims: IOSurface GPU frame 2 verified")
 
         fun verifiedSessions(lines: List<String>): Boolean {
             val event = Regex("""reims vm (opened|closed) slot=(\d+) client=(\d+)""")

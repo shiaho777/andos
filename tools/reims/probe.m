@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>
+#import <IOSurface/IOSurfaceRef.h>
 #import <objc/runtime.h>
 #include <mach/mach.h>
 #include <stdio.h>
@@ -48,14 +49,14 @@ struct EventMessage {
     mach_msg_port_descriptor_t port;
 };
 
-static mach_port_t inheritedPort(void)
+static mach_port_t inheritedPort(unsigned index)
 {
     mach_port_array_t ports = NULL;
     mach_msg_type_number_t count = 0;
     if (mach_ports_lookup(mach_task_self(), &ports, &count) != KERN_SUCCESS || !count) return MACH_PORT_NULL;
-    mach_port_t port = ports[0];
-    for (unsigned i = 1; i < count; i++)
-        if (MACH_PORT_VALID(ports[i])) mach_port_deallocate(mach_task_self(), ports[i]);
+    mach_port_t port = index < count ? ports[index] : MACH_PORT_NULL;
+    for (unsigned i = 0; i < count; i++)
+        if (i != index && MACH_PORT_VALID(ports[i])) mach_port_deallocate(mach_task_self(), ports[i]);
     vm_deallocate(mach_task_self(), (vm_address_t)ports, count * sizeof(*ports));
     return port;
 }
@@ -65,7 +66,7 @@ static BOOL sendEvent(mach_port_t event)
     struct EventMessage message = {0};
     message.header.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0) | MACH_MSGH_BITS_COMPLEX;
     message.header.msgh_size = sizeof(message);
-    message.header.msgh_remote_port = inheritedPort();
+    message.header.msgh_remote_port = inheritedPort(0);
     message.body.msgh_descriptor_count = 1;
     message.port.name = event;
     message.port.disposition = MACH_MSG_TYPE_COPY_SEND;
@@ -74,13 +75,68 @@ static BOOL sendEvent(mach_port_t event)
                     MACH_PORT_NULL, 2000, MACH_PORT_NULL) == KERN_SUCCESS;
 }
 
-static id<MTLSharedEvent> receiveEvent(id<ReimsEventDevice> metal)
+enum Frame { Initial, FirstDraw, SecondDraw };
+
+static BOOL checkFrame(const uint32_t *pixels, size_t stride, enum Frame frame)
+{
+    for (unsigned y = 0; y < 16; ++y) {
+        for (unsigned x = 0; x < stride; ++x) {
+            uint32_t expected = 0xababababu;
+            if (x < 64) {
+                if (frame == Initial) expected = 0xff123400u + 64 * y + x;
+                else expected = ((x < 32) == (frame == FirstDraw)) ? 0xff0000ffu : 0xff00ff00u;
+            }
+            if (pixels[stride * y + x] != expected) {
+                printf("reims: IOSurface frame %u at %u,%u expected %08x got %08x\n",
+                       frame, x, y, expected, pixels[stride * y + x]);
+                return NO;
+            }
+        }
+    }
+    return YES;
+}
+
+static BOOL surfaceFrame(IOSurfaceRef surface, enum Frame frame)
+{
+    IOSurfaceLockOptions options = frame == Initial ? 0 : kIOSurfaceLockReadOnly;
+    if (IOSurfaceLock(surface, options, NULL)) return NO;
+    size_t stride = IOSurfaceGetBytesPerRow(surface) / sizeof(uint32_t);
+    uint32_t *pixels = IOSurfaceGetBaseAddress(surface);
+    BOOL valid = pixels && stride == 80 && IOSurfaceGetAllocSize(surface) >= 16 * 320;
+    if (valid && frame == Initial) {
+        memset(pixels, 0xab, 16 * 320);
+        for (unsigned i = 0; i < 1024; ++i) pixels[i / 64 * stride + i % 64] = 0xff123400u + i;
+    }
+    valid = valid && checkFrame(pixels, stride, frame);
+    return !IOSurfaceUnlock(surface, options, NULL) && valid;
+}
+
+static BOOL runWriter(char *mode, mach_port_t event, IOSurfaceRef surface, enum Frame frame)
+{
+    task_t task = mach_task_self();
+    mach_port_t ports[] = {event, IOSurfaceCreateMachPort(surface)};
+    if (!MACH_PORT_VALID(ports[1])) return NO;
+    BOOL registered = !mach_ports_register(task, ports, 2);
+    mach_port_deallocate(task, ports[1]);
+    if (!registered) return NO;
+    uint32_t seed = IOSurfaceGetSeed(surface);
+    BOOL success = runChild(mode);
+    if (mach_ports_register(task, NULL, 0) || !success || !surfaceFrame(surface, frame)) return NO;
+    if (seed == IOSurfaceGetSeed(surface)) {
+        printf("reims: IOSurface frame %u left the seed unchanged\n", frame);
+        return NO;
+    }
+    printf("reims: IOSurface CPU frame %u and padding verified\n", frame);
+    return YES;
+}
+
+static id<MTLSharedEvent> receiveEvent(id<ReimsEventDevice> metal, IOSurfaceRef surface)
 {
     mach_port_t inbox = MACH_PORT_NULL;
     task_t task = mach_task_self();
     if (mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &inbox) ||
         mach_port_insert_right(task, inbox, inbox, MACH_MSG_TYPE_MAKE_SEND) ||
-        mach_ports_register(task, &inbox, 1) || !runChild("abrupt")) return nil;
+        !runWriter("abrupt", inbox, surface, FirstDraw)) return nil;
     struct {
         struct EventMessage message;
         mach_msg_trailer_t trailer;
@@ -99,8 +155,7 @@ static id<MTLSharedEvent> receiveEvent(id<ReimsEventDevice> metal)
     [event notifyListener:listener atValue:19 block:^(id<MTLSharedEvent> source, uint64_t value) {
         if (value == 19 && source.signaledValue == 19) dispatch_semaphore_signal(notified);
     }];
-    if (mach_ports_register(task, &port, 1) || !runChild("normal") || mach_ports_register(task, NULL, 0))
-        return nil;
+    if (!runWriter("normal", port, surface, SecondDraw)) return nil;
     mach_port_deallocate(task, port);
     mach_port_deallocate(task, inbox);
     mach_port_mod_refs(task, inbox, MACH_PORT_RIGHT_RECEIVE, -1);
@@ -113,8 +168,41 @@ static id<MTLSharedEvent> receiveEvent(id<ReimsEventDevice> metal)
     return event;
 }
 
+static void readFrame(id<MTLBlitCommandEncoder> blit, id<MTLTexture> image, id<MTLBuffer> output)
+{
+    [blit copyFromTexture:image sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(64, 16, 1) toBuffer:output destinationOffset:0
+   destinationBytesPerRow:256 destinationBytesPerImage:4096];
+}
+
 static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *mode)
 {
+    IOSurfaceRef surface;
+    if (mode) {
+        mach_port_t port = inheritedPort(1);
+        if (!MACH_PORT_VALID(port)) return NO;
+        surface = IOSurfaceLookupFromMachPort(port);
+        mach_port_deallocate(mach_task_self(), port);
+    } else {
+        surface = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+            (__bridge NSString *)kIOSurfaceWidth: @64, (__bridge NSString *)kIOSurfaceHeight: @16,
+            (__bridge NSString *)kIOSurfaceBytesPerElement: @4, (__bridge NSString *)kIOSurfaceBytesPerRow: @320,
+            (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'RGBA')
+        });
+    }
+    if (!surface) return NO;
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:texture.pixelFormat
+                                                                                 width:64 height:16 mipmapped:NO];
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+    id<MTLTexture> image = [metal newTextureWithDescriptor:desc iosurface:surface plane:0];
+    CFRelease(surface);
+    if (!image || image.iosurface != surface || image.iosurfacePlane != 0) return NO;
+    if (!mode && !surfaceFrame(surface, Initial)) return NO;
+    id<MTLBuffer> output = [metal newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    if (!output.contents) return NO;
+    BOOL exporting = mode && !strcmp(mode, "abrupt");
+    enum Frame input = mode && !exporting ? FirstDraw : Initial;
     __attribute__((objc_precise_lifetime)) id<MTLCommandQueue> queue = [metal newCommandQueue];
     if (!queue) return NO;
     printf("reims: queue created\n");
@@ -126,15 +214,16 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     id<MTLCommandBuffer> command = [queue commandBuffer];
     id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
     [blit fillBuffer:buffer range:NSMakeRange(0, 4096) value:0xa7];
+    readFrame(blit, image, output);
     [blit endEncoding];
-    if (!finish(command)) return NO;
+    if (!finish(command) || !checkFrame(output.contents, 64, input)) return NO;
+    printf("reims: IOSurface GPU frame %u verified\n", input);
     for (unsigned i = 0; i < 4096; i++)
         if (values[i] != (i < 1024 ? 0xa7a7a7a7u : 0x5a5a5a5au)) return NO;
     printf("reims: blit verified\n");
     id<MTLSharedEvent> event;
-    BOOL exporting = mode && !strcmp(mode, "abrupt");
     if (!mode) {
-        event = receiveEvent((id<ReimsEventDevice>)metal);
+        event = receiveEvent((id<ReimsEventDevice>)metal, surface);
         if (!event) return NO;
         for (unsigned i = 0; i < 4096; i++)
             if (values[i] != (i < 1024 ? 0xa7a7a7a7u : 0x5a5a5a5au)) return NO;
@@ -146,7 +235,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         if (!handle || ![metal newSharedEventWithHandle:handle] || !sendEvent(handle.eventPort)) return NO;
         printf("reims: event port sent\n");
     } else {
-        mach_port_t port = inheritedPort();
+        mach_port_t port = inheritedPort(0);
         event = [(id<ReimsEventDevice>)metal newSharedEventWithMachPort:port];
         mach_port_deallocate(mach_task_self(), port);
         if (!event || event.signaledValue != 7) return NO;
@@ -207,8 +296,20 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
                sourceSize:MTLSizeMake(64, 16, 1) toBuffer:buffer destinationOffset:4096
    destinationBytesPerRow:256 destinationBytesPerImage:4096];
+    if (mode) {
+        for (unsigned x = 0; x < 64; x += 32)
+            [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(x, 0, 0)
+                       sourceSize:MTLSizeMake(32, 16, 1) toTexture:image destinationSlice:0 destinationLevel:0
+                destinationOrigin:MTLOriginMake(exporting ? x : 32 - x, 0, 0)];
+    } else {
+        readFrame(blit, image, output);
+    }
     [blit endEncoding];
     if (!finish(command)) return NO;
+    if (!mode) {
+        if (!checkFrame(output.contents, 64, SecondDraw)) return NO;
+        printf("reims: IOSurface GPU frame 2 verified\n");
+    }
     for (unsigned i = 1024; i < 4096; i++) {
         uint32_t expected = i >= 2048 ? 0x5a5a5a5au : (i % 64 < 32 ? 0xff0000ffu : 0xff00ff00u);
         if (values[i] != expected) {

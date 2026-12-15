@@ -1,0 +1,10 @@
+diff --git a/guest/bundle/src/RgfxIOSurface.mm b/guest/bundle/src/RgfxIOSurface.mm
+--- a/guest/bundle/src/RgfxIOSurface.mm
++++ b/guest/bundle/src/RgfxIOSurface.mm
+@@ -2440,2 +2440,4 @@
+-		ViewLock g(s->lock);
+-		s->writeBack();
++		const bool publish = !s->shared && !s->inPlace;
++		CopyWriteLock write(s->surface, publish);
++		ViewLock g(s->lock);
++		s->writeBack(publish ? &write : nullptr);

@@ -90,7 +90,7 @@ def build_guest(idroid, reims, sdk16, bootstrap, work):
         "-Wl,-pagezero_size,0x100000000", "-o", bootstrap / "sbin/launchd",
         userland / "src/disk_stage0.c", mini / "mini.c", mini / "start.S")
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
-    run("git", "apply", "--unidiff-zero", HERE / "ios-events.patch", cwd=reims)
+    run("git", "apply", "--unidiff-zero", HERE / "ios-events.patch", HERE / "ios-surface.patch", cwd=reims)
     source = reims / "guest/bundle/src"
     flags = ["xcrun", "clang++", *TARGET, "-isysroot", sdk, "-std=c++17", "-Os",
              "-I", idroid / "gpu/bundle/compat", "-I", HERE, "-I", source, "-I", reims / GRAPHICS]
@@ -109,9 +109,9 @@ def build_guest(idroid, reims, sdk16, bootstrap, work):
     bundle = bootstrap / "redwood/lib/Extensions" / BUNDLE
     bundle.mkdir(parents=True)
     binary = bundle / "reims-graphics"
-    frameworks = ["-framework", "Foundation", "-framework", "Metal", "-framework", "IOKit"]
+    frameworks = ["-framework", "Foundation", "-framework", "Metal", "-framework", "IOKit", "-framework", "IOSurface"]
     run("xcrun", "clang++", *TARGET, "-isysroot", sdk16, "-bundle", *frameworks,
-        "-framework", "IOSurface", "-F", sdk16 / "System/Library/PrivateFrameworks",
+        "-F", sdk16 / "System/Library/PrivateFrameworks",
         "-framework", "IOGPU", *objects, "-o", binary)
     info = plistlib.loads((source.parent / "Info.plist").read_bytes())
     info.pop("LSMinimumSystemVersion", None)
@@ -282,6 +282,12 @@ def verify_android(out):
         raise RuntimeError(f"Missing guest event verification, see {out}")
     if "its close was answered" in host:
         raise RuntimeError(f"Host failed to close context, see {log}")
+    frames = [line for line in results if line.startswith(("reims: IOSurface ", "reims: child "))]
+    if frames != ["reims: IOSurface GPU frame 0 verified"] * 2 + [
+            "reims: child abrupt exited", "reims: IOSurface CPU frame 1 and padding verified",
+            "reims: IOSurface GPU frame 1 verified", "reims: child normal exited",
+            "reims: IOSurface CPU frame 2 and padding verified", "reims: IOSurface GPU frame 2 verified"]:
+        raise RuntimeError(f"Unexpected IOSurface readback {frames}, see {out}")
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+)", host)
     if len({c[0] for c in completions}) != 9 or [c[1:] for c in completions] != [
             (str(i), "0", "0") for i in (1, 1, 2, 3, 1, 2, 3, 2, 3)]:
@@ -291,7 +297,7 @@ def verify_android(out):
                 "reims: 1024 compute results verified", "reims: 1024 pixels and 2048 guard words verified"]
     if not all(results.count(line) == 3 for line in expected) or "reims: parent buffer preserved" not in results:
         raise RuntimeError(f"Missing iOS default device or GPU readback, see {out}")
-    print(f"Verified shared GPU events, three Metal clients, nine Vulkan completions and the {capacity}-session limit")
+    print(f"Verified IOSurface sharing, GPU events, three Metal clients, nine Vulkan completions and the {capacity}-session limit")
 
 
 def run_guest(work, bootstrap, disk, out, link, kernel):
