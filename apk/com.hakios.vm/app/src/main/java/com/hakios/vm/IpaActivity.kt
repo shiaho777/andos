@@ -177,21 +177,24 @@ class IpaActivity : Activity() {
                 }
                 val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
                 line.addView(label(info.name, 18f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+                fun selectApp(operation: AppOperation) {
+                    setResult(RESULT_OK, Intent().putExtra("ipaId", info.id).putExtra("appOperation", operation.name)
+                        .putExtra("appContainer", app.container).putExtra("appImage", app.image)
+                        .putExtra("appGeneration", app.generation))
+                    finish()
+                }
                 line.addView(action("卸载") {
                     show(AlertDialog.Builder(this).setTitle("下次启动时卸载？")
                         .setMessage("${info.name}\n${info.id}\n\n将删除当前 iOS 中的应用和应用数据。Android 本地 IPA 会保留。")
                         .setNegativeButton("取消", null)
                         .setPositiveButton("安排卸载") { _, _ ->
-                            val request = app.removal
-                            setResult(RESULT_OK, Intent().putExtra("ipaId", request.id)
-                                .putExtra("removeContainer", request.container).putExtra("removeImage", request.image)
-                                .putExtra("removeGeneration", request.generation))
-                            finish()
+                            selectApp(AppOperation.REMOVE)
                         })
                 })
                 card.addView(line)
                 card.addView(label(info.id, 14f))
                 info.version?.let { card.addView(label("版本 $it", 14f, primary), row(6)) }
+                card.addView(action("下次启动时打开", true) { selectApp(AppOperation.OPEN) }, row(10))
                 items.addView(card, row(10))
             }
         }

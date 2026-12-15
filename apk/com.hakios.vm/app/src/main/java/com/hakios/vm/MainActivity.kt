@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         }
         setup.cancelIpa.setOnClickListener {
             ipaToSend = null
-            setup.status("已取消本次操作，应用包仍在本地。")
+            setup.status("已取消本次操作。")
             updateControls()
         }
         setup.secondary.setOnClickListener { if (selection != null) cancelInstall() else chooseImage() }
@@ -195,11 +195,13 @@ class MainActivity : Activity() {
         if (result != RESULT_OK || importing || running) return
         if (code == ipaRequest) {
             val id = data?.getStringExtra("ipaId") ?: return
-            val container = data.getStringExtra("removeContainer")
+            val container = data.getStringExtra("appContainer")
             if (container != null) {
-                ipaToSend = RemoveApp(id, data.getStringExtra("removeImage") ?: return,
-                    data.getLongExtra("removeGeneration", -1L), container)
-                setup.status("下次启动时会卸载该应用及其数据。卸载后请保存并退出。")
+                val operation = AppOperation.entries.singleOrNull { it.name == data.getStringExtra("appOperation") } ?: return
+                ipaToSend = SavedAppAction(id, data.getStringExtra("appImage") ?: return,
+                    data.getLongExtra("appGeneration", -1L), container, operation)
+                setup.status(if (operation == AppOperation.OPEN) "下次启动 iOS 后会自动请求打开该应用。"
+                    else "下次启动时会卸载该应用及其数据。卸载后请保存并退出。")
                 updateControls()
                 return
             }
@@ -338,7 +340,7 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         if (!isDestroyed && running) {
                             if (ios) guest.update(status) else setup.status(status.text)
-                            if ((ipa is RemoveApp || ipa is IpaSelection && ipa.install) && status.phase == SessionPhase.READY) {
+                            if ((ipa is SavedAppAction || ipa is IpaSelection && ipa.install) && status.phase == SessionPhase.READY) {
                                 android.widget.Toast.makeText(this, status.text.substringAfterLast('\n'), android.widget.Toast.LENGTH_LONG).show()
                             }
                         }

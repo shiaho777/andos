@@ -294,9 +294,9 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                             onStatus(SessionStatus("正在准备传入 ${action.id}…"))
                             IpaLibrary(context.noBackupFilesDir.resolve("ipa")).serve(action, state.disk) { stopped || finishRequested }
                         }
-                        is RemoveApp -> {
-                            onStatus(SessionStatus("正在核对存档并卸载 ${action.id}…"))
-                            RemovalSession.open(state, action) { stopped || finishRequested }
+                        is SavedAppAction -> {
+                            onStatus(SessionStatus("正在核对存档，准备${action.operation.label} ${action.id}…"))
+                            SavedAppSession.open(state, action) { stopped || finishRequested }
                         }
                         null -> null
                     }
@@ -662,10 +662,11 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         var kernelDeadline = started + 45_000
         var kernelReady = false
         var shellReady = false
+        var openAfter = Long.MAX_VALUE
         var ipaPending = state?.ipa != null
-        val installer = state?.app?.takeIf { it.action != null }
-        var installation: String? = null
-        var nextInstallPoll = 0L
+        val appSession = state?.app?.takeIf { it.action != null }
+        var actionResult: String? = null
+        var nextActionPoll = 0L
         val metalStartup = metal?.let { MetalStartup(boardTest) }
         var ready = false
         var wifiFrame: SharedScanout? = null
@@ -690,17 +691,21 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 if (metal != null && !metal.alive()) return "Vulkan 宿主或通信进程提前退出。"
                 if (ipaPending && state?.ipa?.status == IpaTransfer.Status.RECEIVED) {
                     ipaPending = false
-                    onStatus(SessionStatus(if (installer == null) "iOS 已接收并校验 IPA，正在启动桌面…"
+                    onStatus(SessionStatus(if (appSession == null) "iOS 已接收并校验 IPA，正在启动桌面…"
                         else "iOS 已接收并校验 IPA，正在安装应用…"))
                 }
-                if (installer != null && !ipaPending && installation == null && now >= nextInstallPoll) {
-                    nextInstallPoll = now + 250
-                    installation = try {
-                        installer.installResult()
+                if (appSession != null && !ipaPending && actionResult == null && now >= nextActionPoll) {
+                    val output = scanoutStatus.get()
+                    if (appSession is SavedAppSession && now >= openAfter && output != null && output.failure == null) {
+                        appSession.desktopReady()
+                    }
+                    nextActionPoll = now + 250
+                    actionResult = try {
+                        appSession.actionResult()
                     } catch (error: IllegalStateException) {
                         return error.message ?: "应用操作失败。"
                     }
-                    if (installation != null) onStatus(SessionStatus("应用操作成功，正在等待 iOS 桌面…"))
+                    if (actionResult != null) onStatus(SessionStatus("应用操作成功，正在等待 iOS 桌面…"))
                 }
                 val wantsCheckpoint = checkpointRequested && ready
                 if (pausedAt != null) {
@@ -759,9 +764,10 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         }
                         if (!shellReady && expected in recent) {
                             shellReady = true
+                            openAfter = now + if (boardTest?.kvm == false) 5000 else 1000
                             Log.i("HakiOS", "$expected ${now - started} ms")
                             if (!ios) return expected
-                            if (installer == null && scanoutStatus.get() == null) onStatus(SessionStatus("正在等待${mode.label}首帧…"))
+                            if (appSession == null && scanoutStatus.get() == null) onStatus(SessionStatus("正在等待${mode.label}首帧…"))
                         }
                         recent = recent.takeLast(if (metalStartup?.ready == false) 1024 else if (ios || mappingPending || !kernelReady) 160 else expected.length - 1)
                     }
@@ -802,7 +808,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         return "${mode.label}输出失败 · $it$hint"
                     }
                     if (!ready && shellReady && metalStartup?.ready != false && output != null &&
-                        (installer == null || installation != null || ipaPending)) {
+                        (appSession == null || actionResult != null || ipaPending)) {
                         when (state?.ipa?.status) {
                             IpaTransfer.Status.FAILED -> return "IPA 传输中断或校验失败，请重新选择应用包。"
                             IpaTransfer.Status.PENDING -> return "未收到 IPA 校验应答，请检查启动镜像是否支持应用包传输。"
@@ -810,7 +816,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         }
                         if (metal != null) check(metal.hasCompletions()) { "未收到 Metal 命令完成通知。" }
                         ready = true
-                        val receipt = if (installation != null) "\n$installation" else if (state?.ipa != null) " · 已接收 IPA" else ""
+                        val receipt = if (actionResult != null) "\n$actionResult" else if (state?.ipa != null) " · 已接收 IPA" else ""
                         onStatus(SessionStatus("iOS 已启动 · $accelerator + ${mode.label}$receipt", SessionPhase.READY))
                     }
                     val input = synchronized(pendingInput) { pendingInput.removeFirstOrNull() }
@@ -847,7 +853,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             stopped -> "已停止"
             panicAt != null -> "iOS 内核崩溃\n${errorTail(errors, serial)}"
             !vm.isAlive -> "虚拟机已退出\n${errorTail(errors, serial)}"
-            installer != null && installation == null -> "未收到 iOS 应用操作结果，请检查启动镜像是否支持此操作。"
+            appSession != null && actionResult == null -> "未收到 iOS 应用操作结果，请检查启动镜像是否支持此操作。"
             shellReady && metalStartup?.ready == false -> "未确认 Metal 加速渲染器，请使用普通启动。"
             shellReady && mappingPending -> "iOS 已启动，但未收到可用的共享显示缓冲区描述\n${errorTail(errors, serial)}"
             shellReady && !ready -> "客户机已启动，但${mode.label}未在时限内完成首帧绘制\n${errorTail(errors, serial)}"

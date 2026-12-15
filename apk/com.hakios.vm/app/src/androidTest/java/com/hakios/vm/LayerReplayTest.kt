@@ -34,6 +34,7 @@ class LayerReplayTest : Instrumentation() {
     private var ipaId: String? = null
     private var installIpa = false
     private var uninstallIpa = false
+    private var launchOrbit = false
     private var benchmark = false
     private var collectSamples = false
     private val measurements = mutableListOf<String>()
@@ -68,6 +69,8 @@ class LayerReplayTest : Instrumentation() {
         if (installIpa) require(ipaId != null)
         uninstallIpa = arguments?.getString("uninstallIpa") == "true"
         if (uninstallIpa) require(installIpa)
+        launchOrbit = arguments?.getString("launchOrbit") == "true"
+        if (launchOrbit) require(installIpa && ipaId == "org.hakios.orbit" && metalChecks == "springboard")
         refreshCycle = arguments?.getString("refreshCycle")?.split(',')?.map {
             it.toInt().also { hz -> require(hz in 1..240) }
         }.orEmpty()
@@ -128,7 +131,7 @@ class LayerReplayTest : Instrumentation() {
                     verifySoftwareScanout()
                 }
                 metalChecks == "springboard" || metalChecks == "widgets" ->
-                    verifyMetalBoard(metalChecks == "widgets", ipaId, installIpa, uninstallIpa)
+                    verifyMetalBoard(metalChecks == "widgets", ipaId, installIpa, uninstallIpa, launchOrbit)
                 metalChecks == "guest" -> repeat(2) {
                     val mode = QemuLauncher(targetContext).verifyMetalGuest()
                     android.util.Log.i("HakiOSMetal", "iOS GPU readback passed with $mode")
@@ -145,6 +148,7 @@ class LayerReplayTest : Instrumentation() {
                 immersiveChecks -> "Immersive session and touch checks passed"
                 softwareChecks -> "Software scanout pixel checks passed"
                 metalChecks == "unsupported" -> "Vulkan device rejection and software scanout passed"
+                launchOrbit -> "Orbit icon and scheduled launches, UIKit rendering and touch after restart passed"
                 uninstallIpa -> "IPA installation, restored inventory, uninstall and saved removal passed"
                 installIpa -> "IPA installation, save and registration after restart passed"
                 metalChecks == "springboard" -> "SpringBoard Metal display and save passed"

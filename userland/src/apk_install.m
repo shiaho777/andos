@@ -13,6 +13,7 @@
 + (instancetype)defaultWorkspace;
 - (BOOL)installApplication:(NSURL *)url withOptions:(NSDictionary *)options error:(NSError **)error;
 - (BOOL)uninstallApplication:(NSString *)identifier withOptions:(NSDictionary *)options;
+- (BOOL)openApplicationWithBundleID:(NSString *)identifier;
 @end
 
 @interface LSApplicationProxy : NSObject
@@ -22,7 +23,7 @@
 - (BOOL)isInstalled;
 @end
 
-enum Result { Installed = 1, Storage, Unavailable, Rejected, Signature, Unconfirmed, Protected, Removed, Changed };
+enum Result { Installed = 1, Storage, Unavailable, Rejected, Signature, Unconfirmed, Protected, Removed, Changed, OpenRequested };
 
 static BOOL
 user_app(LSApplicationProxy *app, NSString *identifier)
@@ -35,14 +36,18 @@ user_app(LSApplicationProxy *app, NSString *identifier)
 }
 
 static enum Result
-uninstall(LSApplicationWorkspace *ws, Class proxy, NSString *identifier, NSString *container)
+saved_action(LSApplicationWorkspace *ws, Class proxy, NSString *identifier, NSString *container, BOOL opening)
 {
-	if (![ws respondsToSelector:@selector(uninstallApplication:withOptions:)]) return Unavailable;
 	if (![[NSUUID alloc] initWithUUIDString:container]) return Changed;
 	LSApplicationProxy *app = [proxy applicationProxyForIdentifier:identifier];
 	if (!user_app(app, identifier)) return Changed;
 	NSString *path = app.bundleURL.path.stringByResolvingSymlinksInPath;
 	if (![path.stringByDeletingLastPathComponent.lastPathComponent isEqualToString:container]) return Changed;
+	if (opening) {
+		if (![ws respondsToSelector:@selector(openApplicationWithBundleID:)]) return Unavailable;
+		return [ws openApplicationWithBundleID:identifier] ? OpenRequested : Rejected;
+	}
+	if (![ws respondsToSelector:@selector(uninstallApplication:withOptions:)]) return Unavailable;
 	if (![ws uninstallApplication:identifier withOptions:@{}]) return Rejected;
 	for (int i = 0; i < 20; i++) {
 		LSApplicationProxy *current = [proxy applicationProxyForIdentifier:identifier];
@@ -53,7 +58,7 @@ uninstall(LSApplicationWorkspace *ws, Class proxy, NSString *identifier, NSStrin
 }
 
 static enum Result
-apply(NSString *identifier, NSString *removal, uint64_t expanded, int32_t *code)
+apply(NSString *identifier, NSString *container, BOOL opening, uint64_t expanded, int32_t *code)
 {
 	if ([identifier.lowercaseString hasPrefix:@"com.apple."]) return Protected;
 	if (!dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY)) return Unavailable;
@@ -62,7 +67,7 @@ apply(NSString *identifier, NSString *removal, uint64_t expanded, int32_t *code)
 	if (![proxy respondsToSelector:@selector(applicationProxyForIdentifier:)] ||
 	    ![workspace respondsToSelector:@selector(defaultWorkspace)]) return Unavailable;
 	LSApplicationWorkspace *ws = [workspace defaultWorkspace];
-	if (removal) return uninstall(ws, proxy, identifier, removal);
+	if (container) return saved_action(ws, proxy, identifier, container, opening);
 	if (![ws respondsToSelector:@selector(installApplication:withOptions:error:)]) return Unavailable;
 	struct statfs fs;
 	struct stat st;
@@ -115,11 +120,25 @@ main(void)
 			return 1;
 		}
 	}
-	BOOL removing = !memcmp(header, "HKREMOVE", 8);
-	if (!removing && (memcmp(header, "HKIPA001", 8) || memcmp(header + 88, "INST", 4) ||
+	BOOL opening = !memcmp(header, "HKOPEN01", 8);
+	BOOL saved = opening || !memcmp(header, "HKREMOVE", 8);
+	if (!saved && (memcmp(header, "HKIPA001", 8) || memcmp(header + 88, "INST", 4) ||
 	    lstat(INBOX, &st) || !S_ISDIR(st.st_mode) || st.st_uid || (st.st_mode & 077))) {
 		close(disk);
 		return 0;
+	}
+	if (opening && !header[8]) {
+		uint8_t current[512];
+		for (int i = 0; i < 3600 && !header[8]; i++) {
+			usleep(250000);
+			if (pread(disk, current, sizeof(current), 1536) != sizeof(current) ||
+			    memcmp(header, current, 8) || memcmp(header + 9, current + 9, 503)) break;
+			header[8] = current[8];
+		}
+	}
+	if (opening && header[8] != 1) {
+		close(disk);
+		return 1;
 	}
 	@autoreleasepool {
 		uint64_t expanded;
@@ -128,14 +147,14 @@ main(void)
 		enum Result result = Unavailable;
 		int32_t code = 0;
 		header[356] = 0;
-		NSString *container = removing ? [NSString stringWithUTF8String:(char *)header + 320] : nil;
+		NSString *container = saved ? [NSString stringWithUTF8String:(char *)header + 320] : nil;
 		@try {
-			if (identifier.length && (!removing || container.length == 36))
-				result = apply(identifier, container, __builtin_bswap64(expanded), &code);
+			if (identifier.length && (!saved || container.length == 36))
+				result = apply(identifier, container, opening, __builtin_bswap64(expanded), &code);
 		} @catch (NSException *exception) {
 			printf("apk-install: exception %s\n", exception.name.UTF8String);
 		}
-		if (!removing) {
+		if (!saved) {
 			unlink(ARCHIVE);
 			rmdir(INBOX);
 		}
@@ -144,8 +163,9 @@ main(void)
 		uint32_t number = htonl((uint32_t)code);
 		memcpy(reply + 12, &number, sizeof(number));
 		memcpy(reply + 16, header + 24, 32);
-		printf("apk-install: %s %s result=%d\n", result == Installed ? "registered" : result == Removed ? "removed" : "failed",
-		    identifier.UTF8String ?: "unknown", result);
+		const char *status = result == Installed ? "registered" : result == Removed ? "removed" :
+		    result == OpenRequested ? "open-requested" : "failed";
+		printf("apk-install: %s %s result=%d\n", status, identifier.UTF8String ?: "unknown", result);
 		if (pwrite(disk, reply, sizeof(reply), 2048) != sizeof(reply)) {
 			printf("apk-install: reply failed\n");
 			close(disk);

@@ -55,6 +55,14 @@ Android 上的 IPA 和 iOS 里的应用分别保存。应用和数据跟随当�
 
 请只使用有权使用的可信应用。HakiOS 使用自编译 XNU，不能依赖它提供真机的代码签名和数据保护。若系统拒绝签名，请检查整个 `.app` 包的签名和资源完整性。HakiOS 不会修改应用签名。若内存盘空间不足，请换用较小的应用包。收到压缩包后还需留出一份压缩包、展开内容和至少 64 MiB 的系统空间。
 
+### 打开已安装应用
+
+1. 安装后先「保存并退出」。从 HakiOS 主页进入「管理 IPA 应用包」→「查看 iOS 已安装应用」，找到应用并点「下次启动时打开」。
+2. 回到主页，核对「待打开」中的标识符，点「启动 iOS」。启动前可以点待打开项取消。也可以直接进入 iOS，从桌面点应用图标。
+3. HakiOS 会核对镜像、存档代数和安装目录，等 iOS 桌面就绪并收到显示帧后再请求打开应用。为避开桌面启动动画，正常启动时至少等待 1 秒，TCG 测试时至少等待 5 秒。请求只用于这一次启动，无需再次传入 IPA。若应用或存档发生变化，请回到列表重新选择。
+
+「iOS 已接受打开请求」表示系统已受理。应用仍可能在加载时退出或无法绘制。若请求失败，可以正常启动 iOS 后点桌面图标。自行构建旧版 APK 的用户需要同时更新普通和 Metal 启动镜像。
+
 ### 查看和卸载应用
 
 1. 从主页打开「管理 IPA 应用包」，点「查看 iOS 已安装应用」。列表显示当前镜像最后一次成功保存的用户应用名称、版本和标识符。读取存档不需要启动虚拟机。首次使用旧版数据盘时，请先启动 iOS 并完成数据盘选择。
@@ -96,7 +104,21 @@ adb exec-out run-as com.hakios.vm cat cache/installed.log | grep -a 'apk-install
 adb exec-out run-as com.hakios.vm cat cache/qemu/guest.log | grep -a 'apk-install:'
 ```
 
-以下测试会再启动一次，从第二次保存的应用列表里选中刚安装的应用。第三次启动只请求卸载，验证 iOS 注销结果、保存后的列表和原 IPA 的摘要。整套测试仅操作独立的临时数据盘，保留 Android 上的原始应用包。
+使用上面构建的 Orbit 2.1 可以加上 `-e launchOrbit true`。测试会在第二次启动后滑到桌面第二页，点 Orbit 图标，再点「Tap to launch」。第三次启动时，由 Android 从已保存的应用列表选择 Orbit 并请求打开，再次验证触控。测试检查 iOS 进程启动记录、应用标题和按钮所在区域，以及点按后从靛蓝变成青绿色的背景。桌面布局和颜色检查针对 iOS 16.5 默认布局及此示例应用。
+
+```sh
+adb shell am instrument -w -r -e metal springboard -e ipa org.hakios.orbit -e installIpa true -e launchOrbit true com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb exec-out run-as com.hakios.vm cat cache/orbit-open.png > orbit-open.png
+adb exec-out run-as com.hakios.vm cat cache/orbit-touch.png > orbit-touch.png
+adb exec-out run-as com.hakios.vm cat cache/scheduled-open.png > scheduled-open.png
+adb exec-out run-as com.hakios.vm cat cache/scheduled-touch.png > scheduled-touch.png
+```
+
+测试中的「打开」要求 LaunchServices 接受请求，日志中存在 Orbit 的启动记录，并且应用画面和触控检查全部通过。TCG 模拟执行期间，桌面与小组件同时启动可能导致 Metal 通信超时或渲染管线创建失败。遇到这类错误时先保留 `cache/qemu/guest.log` 和 Android 的 `HakiOSMetal` 日志，再用普通启动手动检查同一个应用。TCG 耗时不能用来预测 KVM 真机性能。
+
+在 API 35 ARM64 模拟器上用 TCG 和 Metal → Vulkan 测试 Orbit 2.1 时，从识别首屏到识别变色，桌面图标启动用时约 6 秒，下一次启动自动打开用时约 85 秒。两次都包含点按前的 1.5 秒等待。后一次宿主还记录了 `a draw with no pipeline state set`，卡顿原因待查。单独从安装存档复测自动打开曾用时约 2.5 秒，不能据此判断响应时间已稳定。此测试只覆盖示例应用的 UIKit 界面。
+
+以下测试会在恢复后再启动一次，从保存的应用列表里选中刚安装的应用并请求卸载，验证 iOS 注销结果、保存后的列表和原 IPA 的摘要。整套测试仅操作独立的临时数据盘，保留 Android 上的原始应用包。
 
 ```sh
 adb shell am instrument -w -r -e metal springboard -e ipa org.hakios.orbit -e installIpa true -e uninstallIpa true com.hakios.vm.test/com.hakios.vm.LayerReplayTest

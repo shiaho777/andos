@@ -12,10 +12,16 @@ internal sealed interface AppAction {
     val id: String
 }
 
-internal data class RemoveApp(override val id: String, val image: String, val generation: Long,
-                              val container: String) : AppAction
+internal enum class AppOperation(val command: String, val label: String) {
+    OPEN("HKOPEN01", "打开"), REMOVE("HKREMOVE", "卸载")
+}
 
-internal data class SavedApp(val info: IpaInfo, val removal: RemoveApp)
+internal data class SavedAppAction(override val id: String, val image: String, val generation: Long,
+                                   val container: String, val operation: AppOperation) : AppAction
+
+internal data class SavedApp(val info: IpaInfo, val image: String, val generation: Long, val container: String) {
+    fun request(operation: AppOperation) = SavedAppAction(info.id, image, generation, container, operation)
+}
 
 internal object SavedApps {
     private const val BLOCK = 4096L
@@ -109,7 +115,7 @@ internal object SavedApps {
                         null
                     }
                     if (info != null && !info.id.startsWith("com.apple.", true)) {
-                        apps.add(SavedApp(info, RemoveApp(info.id, image, head.generation, match.groupValues[1])))
+                        apps.add(SavedApp(info, image, head.generation, match.groupValues[1]))
                     }
                 }
                 discard((8 - (head.size - remaining) % 8) % 8)

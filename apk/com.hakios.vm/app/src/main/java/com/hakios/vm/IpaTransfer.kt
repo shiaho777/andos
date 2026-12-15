@@ -27,7 +27,7 @@ internal sealed class AppSession(private val disk: File, val action: AppAction?)
         }
     }
 
-    fun installResult(): String? {
+    fun actionResult(): String? {
         val request = action ?: return null
         if (this is IpaTransfer && status != IpaTransfer.Status.RECEIVED) return null
         val reply = ByteArray(512)
@@ -36,7 +36,14 @@ internal sealed class AppSession(private val disk: File, val action: AppAction?)
             it.readFully(reply)
         }
         if (String(reply, 0, 8) != "HKIRES01" || !MessageDigest.isEqual(secret, reply.copyOfRange(16, 48))) return null
-        if (request is RemoveApp) return when (reply[8].toInt()) {
+        if (request is SavedAppAction && request.operation == AppOperation.OPEN) return when (reply[8].toInt()) {
+            10 -> "iOS 已接受打开 ${request.id} 的请求。"
+            3 -> error("iOS 打开应用服务不可用，请检查启动镜像。")
+            7 -> error("不能通过此入口打开系统应用。")
+            9 -> error("应用已变更，请重新选择要打开的应用。")
+            else -> error("iOS 未确认打开应用，请从 iOS 桌面尝试。")
+        }
+        if (request is SavedAppAction) return when (reply[8].toInt()) {
             8 -> "已卸载 ${request.id}，请保存并退出以保留更改。"
             3 -> error("iOS 卸载服务不可用，请检查启动镜像。")
             7 -> error("不能卸载系统应用。")
@@ -56,27 +63,36 @@ internal sealed class AppSession(private val disk: File, val action: AppAction?)
     }
 }
 
-internal class RemovalSession private constructor(disk: File, request: RemoveApp) : AppSession(disk, request) {
+internal class SavedAppSession private constructor(disk: File, request: SavedAppAction) : AppSession(disk, request) {
+    private val header = ByteBuffer.allocate(512).apply {
+        put(request.operation.command.toByteArray())
+        position(24)
+        put(secret)
+        position(104)
+        put(request.id.toByteArray())
+        position(320)
+        put(request.container.toByteArray())
+    }.array()
+
+    fun desktopReady() {
+        if (action is SavedAppAction && action.operation == AppOperation.OPEN && header[8].toInt() == 0) {
+            header[8] = 1
+            writeHeader(header)
+        }
+    }
+
     override fun close() = writeHeader(ByteArray(1024))
 
     companion object {
-        fun open(state: QemuState, request: RemoveApp, cancelled: () -> Boolean): RemovalSession {
+        fun open(state: QemuState, request: SavedAppAction, cancelled: () -> Boolean): SavedAppSession {
             check(request.image == state.image.sha256 &&
-                SavedApps.read(state.disk, state.image.sha256, cancelled).singleOrNull { it.info.id == request.id }?.removal == request) {
-                "系统镜像或应用已变更，请重新选择要卸载的应用。"
+                SavedApps.read(state.disk, state.image.sha256, cancelled).singleOrNull { it.info.id == request.id }?.request(request.operation) == request) {
+                "系统镜像或应用已变更，请重新选择应用。"
             }
             state.image.checkUnchanged()
-            val session = RemovalSession(state.disk, request)
-            val header = ByteBuffer.allocate(512)
-            header.put("HKREMOVE".toByteArray())
-            header.position(24)
-            header.put(session.secret)
-            header.position(104)
-            header.put(request.id.toByteArray())
-            header.position(320)
-            header.put(request.container.toByteArray())
+            val session = SavedAppSession(state.disk, request)
             try {
-                session.writeHeader(header.array())
+                session.writeHeader(session.header)
                 return session
             } catch (error: Throwable) {
                 session.close()

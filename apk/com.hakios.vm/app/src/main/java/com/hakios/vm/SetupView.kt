@@ -259,7 +259,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         cancelIpa.visibility = if (ready && ipa != null) VISIBLE else GONE
         cancelIpa.isEnabled = idle
         if (ipa != null) cancelIpa.text = when (ipa) {
-            is RemoveApp -> "待卸载 · ${ipa.id}\n点此取消卸载"
+            is SavedAppAction -> "待${ipa.operation.label} · ${ipa.id}\n点此取消${ipa.operation.label}"
             is IpaSelection -> if (ipa.install) "待安装 · ${ipa.id}\n点此取消安装" else "待传入 · ${ipa.id}\n点此取消传入"
         }
         notice.text = when {

@@ -12,10 +12,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
-internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, install: Boolean, uninstall: Boolean) {
+internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, install: Boolean, uninstall: Boolean, launchOrbit: Boolean) {
     val ipa = ipaId?.let { id ->
         val library = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
-        library.select(library.items().single { it.info?.id == id }, install) { false }
+        val item = library.items().single { it.info?.id == id }
+        if (launchOrbit) require(item.info?.version == "2.1") { "请用 build_orbit.py 生成并导入 Orbit 2.1。" }
+        library.select(item, install) { false }
     }
     val scratch = Files.createTempDirectory(targetContext.cacheDir.toPath(), "test-board-").toFile()
     try {
@@ -24,16 +26,21 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
             val cache = targetContext.cacheDir
             cache.resolve("springboard.png").copyTo(cache.resolve("installed.png"), overwrite = true)
             cache.resolve("qemu/guest.log").copyTo(cache.resolve("installed.log"), overwrite = true)
-            bootBoard(widgets, null, scratch, checkNotNull(ipa).id)
-            if (uninstall) {
+            bootBoard(widgets, null, scratch, checkNotNull(ipa).id, launchOrbit)
+            if (uninstall || launchOrbit) {
                 cache.resolve("springboard.png").copyTo(cache.resolve("restored.png"), overwrite = true)
                 cache.resolve("qemu/guest.log").copyTo(cache.resolve("restored.log"), overwrite = true)
                 val disk = scratch.listFiles()!!.single { it.extension == "state" }
                 val image = disk.nameWithoutExtension.removePrefix("ios-v2-")
-                val saved = SavedApps.read(disk, image) { false }.single { it.info.id == ipa.id }
-                Log.i("HakiOSMetal", "Saved application ${saved.info.name} ${saved.info.version} ${saved.info.id}")
-                bootBoard(widgets, saved.removal, scratch, null)
-                check(SavedApps.read(disk, image) { false }.none { it.info.id == ipa.id })
+                fun saved() = SavedApps.read(disk, image) { false }.single { it.info.id == ipa.id }
+                if (launchOrbit) {
+                    bootBoard(widgets, saved().request(AppOperation.OPEN), scratch, null, true)
+                    cache.resolve("qemu/guest.log").copyTo(cache.resolve("scheduled.log"), overwrite = true)
+                }
+                if (uninstall) {
+                    bootBoard(widgets, saved().request(AppOperation.REMOVE), scratch, null)
+                    check(SavedApps.read(disk, image) { false }.none { it.info.id == ipa.id })
+                }
                 val library = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
                 check(library.select(library.items().single { it.info?.id == ipa.id }) { false }.sha256 == ipa.sha256)
             }
@@ -43,10 +50,11 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
     }
 }
 
-private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch: File, verify: String?) {
+private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch: File, verify: String?, launchOrbit: Boolean = false) {
     val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val activity = startActivitySync(intent) as MainActivity
     val launcher = QemuLauncher(targetContext)
+    val orbit = if (launchOrbit) OrbitCheck(launcher, targetContext.cacheDir, ipa is SavedAppAction) else null
     val capture = targetContext.cacheDir.resolve("springboard.png")
     capture.delete()
     val ready = AtomicBoolean()
@@ -81,7 +89,9 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
                             widgetFrames = if (hasWidgetContent(bitmap, widgetPixels)) widgetFrames + 1 else 0
                             if (widgetFrames < 3) return
                         }
-                        if (frames < 3 || !hasIcons(bitmap)) return
+                        if (orbit != null) {
+                            if (!orbit.inspect(bitmap)) return
+                        } else if (frames < 3 || !hasIcons(bitmap)) return
                         snapshot = bitmap.copy(Bitmap.Config.ARGB_8888, false)
                         if (widgets) Log.i("HakiOSMetal", "Weather and Calendar content visible at frame $frames")
                         launcher.closeAfterSave()
@@ -93,14 +103,23 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
         }
         runOnMainSync { output?.pause() }
         val image = checkNotNull(snapshot) {
-            if (widgets && ready.get()) "未检测到连续三帧完整小组件，请检查 guest.log 中的扩展启动记录。$result" else result
+            if (orbit != null) "Orbit 测试停在 ${orbit.step}。$result"
+            else if (widgets && ready.get()) "未检测到连续三帧完整小组件，请检查 guest.log 中的扩展启动记录。$result" else result
         }
         capture.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         Log.i("HakiOSMetal", "SpringBoard ${image.width}x${image.height}, $frames frames, $result")
         check(result == "已保存 iOS 数据") { result }
         val serial = targetContext.cacheDir.resolve("qemu/guest.log")
-        if (ipa is RemoveApp) {
-            check(serial.useLines { it.any { line -> line == "apk-install: removed ${ipa.id} result=8" } })
+        if (orbit != null) {
+            check(serial.useLines { it.any { line -> "Successfully spawned Orbit[" in line && "UIKitApplication:org.hakios.orbit[" in line } })
+            check(serial.useLines { it.none { line -> "userabort: Orbit[" in line } })
+        }
+        if (ipa is SavedAppAction) {
+            val expected = when (ipa.operation) {
+                AppOperation.OPEN -> "apk-install: open-requested ${ipa.id} result=10"
+                AppOperation.REMOVE -> "apk-install: removed ${ipa.id} result=8"
+            }
+            check(serial.useLines { it.any { line -> line == expected } })
             check(serial.useLines { it.none { line -> line.startsWith("apk-ipa: received ") } })
         }
         if (ipa is IpaSelection) {
@@ -131,6 +150,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
     } finally {
         timeout.interrupt()
         runOnMainSync {
+            orbit?.stop()
             output?.pause()
             activity.finish()
         }

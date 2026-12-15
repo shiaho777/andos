@@ -92,18 +92,18 @@ class IpaTransferTest {
                 }
             }
             reply(1)
-            assertNull(transfer.installResult())
+            assertNull(transfer.actionResult())
             reply(1, ByteArray(32))
             deliver(header.getShort(8).toInt() and 65535, token, digest)
-            assertNull(transfer.installResult())
+            assertNull(transfer.actionResult())
             for ((result, reason) in listOf(2 to "空间不足", 3 to "服务不可用", 4 to "-17", 5 to "签名",
                 6 to "未确认", 7 to "系统应用", 99 to "未知")) {
                 reply(result)
-                val error = assertThrows(IllegalStateException::class.java) { transfer.installResult() }
+                val error = assertThrows(IllegalStateException::class.java) { transfer.actionResult() }
                 assertTrue(error.message.orEmpty().contains(reason))
             }
             reply(1)
-            assertTrue(transfer.installResult()!!.contains(request.id))
+            assertTrue(transfer.actionResult()!!.contains(request.id))
         }
         val closed = disk.readBytes()
         assertTrue(closed.sliceArray(1536 until 2560).all { it == 0.toByte() })
