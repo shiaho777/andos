@@ -37,6 +37,9 @@ def digest(path):
     return h.hexdigest()
 
 
+WINDOW_ARGS = ("-framework", "CoreFoundation", "-framework", "QuartzCore", HERE / "UIKitMain.m")
+
+
 def build_atlas(sdk, work, output):
     app = work / "Atlas.app"
     app.mkdir()
@@ -48,7 +51,7 @@ def build_atlas(sdk, work, output):
     shutil.copyfile(HERE / "route.json", app / "route.json")
     run("xcrun", "clang", "-target", "arm64-apple-ios16.5", "-isysroot", sdk,
         "-Wall", "-Wextra", "-Werror", "-O2", "-fobjc-arc", "-framework", "Foundation",
-        "-framework", "UIKit", "-framework", "QuartzCore", "-framework", "CoreGraphics",
+        "-framework", "UIKit", "-framework", "CoreGraphics", *WINDOW_ARGS,
         HERE / "Atlas.m", HERE / "AtlasView.m", "-o", app / "Atlas")
     run("codesign", "--force", "--sign", "-", "--timestamp=none", app)
     run("codesign", "--verify", "--strict", app)
@@ -201,9 +204,12 @@ def main():
             "-Wall", "-Wextra", "-Werror", "-O2", HERE / "probe.c", "-o", assets / "probe")
         run("codesign", "-s", "-", "-f", assets / "probe")
         build_atlas(args.sdk, work, assets / "Atlas.ipa")
+        build_orbit = runpy.run_path(str(REPO / "tools/android/fixtures/build_orbit.py"))["build_orbit"]
+        build_orbit(assets / "Orbit.ipa", args.sdk, WINDOW_ARGS)
         index = index_image(args.image)
         index["kernel"] = digest(kernel)
         index["atlas"] = digest(assets / "Atlas.ipa")
+        index["orbit"] = digest(assets / "Orbit.ipa")
         (assets / "index.json").write_text(json.dumps(index, separators=(",", ":")) + "\n")
         (work / "runtime").rename(args.output)
 

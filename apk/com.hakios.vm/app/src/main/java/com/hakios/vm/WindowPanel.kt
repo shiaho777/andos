@@ -14,8 +14,8 @@ import android.widget.LinearLayout
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 
-internal class AtlasPanel(private val activity: Activity) {
-    private val taps = ArrayBlockingQueue<AtlasTap>(8)
+internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
+    private val taps = ArrayBlockingQueue<WindowTap>(8)
     private val dialog = Dialog(activity)
     private val image = ImageView(activity)
     @Volatile private var closed = false
@@ -23,8 +23,8 @@ internal class AtlasPanel(private val activity: Activity) {
     init {
         val metrics = activity.resources.displayMetrics
         val width = minOf((metrics.widthPixels * .89f).toInt(), (370 * metrics.density).toInt(),
-            (metrics.heightPixels * .63f).toInt())
-        val height = width * AtlasFrames.HEIGHT / AtlasFrames.WIDTH
+            (metrics.heightPixels * .76f * app.width / app.height).toInt())
+        val height = width * app.height / app.width
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -36,12 +36,12 @@ internal class AtlasPanel(private val activity: Activity) {
         val gesture = GestureDetector(activity, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                AtlasFrames.mapTap(image.width, image.height, e.x, e.y)?.let { taps.offer(it) }
+                app.mapTap(image.width, image.height, e.x, e.y)?.let { taps.offer(it) }
                 return true
             }
         })
         image.scaleType = ImageView.ScaleType.FIT_CENTER
-        image.setOnClickListener { taps.offer(AtlasFrames.BUTTON) }
+        image.setOnClickListener { taps.offer(app.button) }
         image.setOnTouchListener { _, event ->
             gesture.onTouchEvent(event)
             true
@@ -61,17 +61,26 @@ internal class AtlasPanel(private val activity: Activity) {
         dialog.setOnDismissListener { close() }
     }
 
-    fun nextTap(): AtlasTap? {
-        if (closed) return null
-        val tap = taps.poll(120, TimeUnit.SECONDS)
-        return if (closed) null else tap
+    fun nextTap(alive: () -> Boolean): WindowTap? {
+        repeat(120) {
+            if (closed) return null
+            val tap = taps.poll(1, TimeUnit.SECONDS)
+            if (closed) return null
+            check(alive()) { "${app.title} 意外退出。" }
+            if (tap != null) return tap
+        }
+        return null
     }
 
     fun show(bitmap: Bitmap) = activity.runOnUiThread {
         if (!closed && !activity.isFinishing && !activity.isDestroyed) {
             image.setImageBitmap(bitmap)
-            val active = bitmap.getPixel(82, 694) and 0xffffff == 0xffbd86
-            image.contentDescription = if (active) "Atlas 路线，徒步中。结束徒步" else "Atlas 路线，待出发。开始徒步"
+            image.contentDescription = when (app) {
+                WindowApp.ATLAS -> if (bitmap.getPixel(82, 694) and 0xffffff == 0xffbd86)
+                    "Atlas 路线，徒步中。结束徒步" else "Atlas 路线，待出发。开始徒步"
+                WindowApp.ORBIT -> if (bitmap.getPixel(40, 40) and 0xffffff == 0x05756b)
+                    "Orbit，已入轨。返回发射台" else "Orbit，准备就绪。发射"
+            }
             if (!dialog.isShowing) dialog.show()
         } else close()
     }
@@ -79,7 +88,7 @@ internal class AtlasPanel(private val activity: Activity) {
     fun close() {
         if (closed) return
         closed = true
-        taps.offer(AtlasFrames.BUTTON)
+        taps.offer(app.button)
         dialog.dismiss()
         image.setImageDrawable(null)
     }

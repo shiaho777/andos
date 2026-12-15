@@ -19,7 +19,7 @@ internal object UserspaceRuntime {
         "System/Library/Fonts/LanguageSupport/PingFang.ttc"
     )
 
-    fun verify(context: Context, disk: File, panel: AtlasPanel?, progress: (String) -> Unit): String {
+    fun verify(context: Context, disk: File, panel: WindowPanel?, progress: (String) -> Unit): Map<WindowApp, String> {
         check(BuildConfig.USERSPACE) { "此构建未包含用户空间运行时。" }
         val kernel = File(context.applicationInfo.nativeLibraryDir, "libhakios_userspace.so")
         check(kernel.canExecute()) { "需要 ARM64 用户空间运行时。" }
@@ -42,9 +42,12 @@ internal object UserspaceRuntime {
                 root.resolve("usr/bin/probe").outputStream().use { input.copyTo(it) }
             }
             val library = IpaLibrary(work.resolve("packages"))
-            val atlas = context.assets.open("userspace/Atlas.ipa").use { input ->
-                library.prepare(input, InstallRequest()).use { pending ->
-                    pending.unpackForUserspace(root, "org.hakios.atlas", index.getString("atlas"))
+            val apps = if (panel == null) WindowApp.values() else arrayOf(panel.app)
+            val executables = apps.associateWith { app ->
+                context.assets.open("userspace/${app.title}.ipa").use { input ->
+                    library.prepare(input, InstallRequest()).use { pending ->
+                        pending.unpackForUserspace(root, app.bundle, index.getString(app.key))
+                    }
                 }
             }
             RandomAccessFile(disk, "r").use { source ->
@@ -75,41 +78,65 @@ internal object UserspaceRuntime {
             val token = UUID.randomUUID().toString()
             execute(kernel, work, root, "/usr/bin/probe", token,
                 listOf("dyld + libSystem OK", "BSD file roundtrip OK", "pthread + Mach IPC OK $token"))
-            progress("正在运行 Atlas，验证 Foundation、UIKit 绘制和按钮响应…")
-            val request = UUID.randomUUID().toString()
-            execute(kernel, work, root, atlas, request,
-                listOf("NSBundle + JSON OK", "Objective-C + NSOperationQueue OK", "Foundation report OK $request",
-                    "UIKit frame 0 OK", "UIKit frame 1 OK", "UIKit frame 2 OK", "UIKit frame 3 OK")) { process ->
-                AtlasFrames(process, root.resolve("private/var/tmp/Atlas")).run(panel)
-                progress("正在退出 Atlas 并清理临时文件…")
+            return executables.mapValues { (app, executable) ->
+                progress("正在运行 ${app.title}，验证 UIKit 窗口和按钮响应…")
+                val request = UUID.randomUUID().toString()
+                val expected = buildList {
+                    if (app == WindowApp.ATLAS) {
+                        add("NSBundle + JSON OK")
+                        add("Objective-C + NSOperationQueue OK")
+                        add("Foundation report OK $request")
+                    }
+                    add("UIKit window ${app.bundle} ${app.viewport} OK $request")
+                    repeat(4) { add("UIKit frame $it OK") }
+                    add("UIKit shutdown OK $request")
+                }
+                execute(kernel, work, root, executable, request, expected, app.viewport) { process ->
+                    WindowFrames(app, process, root.resolve("private/var/tmp")).run(panel)
+                    progress("正在退出 ${app.title}…")
+                }
+                when (app) {
+                    WindowApp.ATLAS -> atlasReport(root, request)
+                    WindowApp.ORBIT -> "${app.width / 2} × ${app.height / 2} 点 · 已验证入轨和返回"
+                }
             }
-            val file = root.resolve("private/var/tmp/Atlas/report.json")
-            check(file.isFile && file.length() in 1..4096) { "未收到 Atlas 运行结果。" }
-            val report = JSONObject(file.readText())
-            val route = report.getString("route")
-            val meters = report.getInt("meters")
-            check(report.getString("request") == request && report.getString("bundle") == "org.hakios.atlas" &&
-                route == "江湾 → 竹林 → 山顶" && meters == 4150) { "Atlas 运行结果与本次请求不符。" }
-            return "$route · $meters 米"
         } finally {
             if (!work.deleteRecursively()) Log.w(TAG, "Temporary files remain")
         }
     }
 
+    private fun atlasReport(root: File, request: String): String {
+        val file = root.resolve("private/var/tmp/Atlas/report.json")
+        check(file.isFile && file.length() in 1..4096) { "未收到 Atlas 运行结果。" }
+        val report = JSONObject(file.readText())
+        val route = report.getString("route")
+        val meters = report.getInt("meters")
+        check(report.getString("request") == request && report.getString("bundle") == "org.hakios.atlas" &&
+            route == "江湾 → 竹林 → 山顶" && meters == 4150) { "Atlas 运行结果与本次请求不符。" }
+        return "$route · $meters 米"
+    }
+
     private fun execute(kernel: File, work: File, root: File, executable: String, token: String,
-                        expected: List<String>, interact: ((Process) -> Unit)? = null) {
+                        expected: List<String>, viewport: String? = null, interact: ((Process) -> Unit)? = null) {
         val name = executable.substringAfterLast('/')
         val log = work.resolve("probe.log")
-        val process = ProcessBuilder(kernel.absolutePath, "--root", root.absolutePath, executable, token)
+        val command = mutableListOf(kernel.absolutePath, "--root", root.absolutePath)
+        if (viewport != null) command.addAll(listOf("-e", "HAKIOS_VIEWPORT=$viewport"))
+        val process = ProcessBuilder(command + listOf(executable, token))
             .directory(work).redirectErrorStream(true).redirectOutput(log).start()
         try {
             process.outputStream.use { interact?.invoke(process) }
             check(process.waitFor(30, TimeUnit.SECONDS)) { "$name 运行超时。" }
-            val lines = log.useLines { it.take(128).map { line -> line.take(256) }.toList() }
-            lines.forEach { Log.i(TAG, it) }
-            check(process.exitValue() == 0 && lines.filter { it in expected } == expected) {
+            val matched = log.useLines { lines ->
+                lines.filter { it in expected }.take(expected.size + 1).toList()
+            }
+            matched.forEach { Log.i(TAG, it) }
+            check(process.exitValue() == 0 && matched == expected) {
                 "$name 自检未通过（退出码 ${process.exitValue()}），请查看 $TAG 日志。"
             }
+        } catch (error: Exception) {
+            if (log.isFile) log.useLines { lines -> lines.take(32).forEach { Log.w(TAG, it.take(256)) } }
+            throw error
         } finally {
             if (process.isAlive && !process.waitFor(1, TimeUnit.SECONDS)) {
                 process.destroyForcibly().waitFor(2, TimeUnit.SECONDS)

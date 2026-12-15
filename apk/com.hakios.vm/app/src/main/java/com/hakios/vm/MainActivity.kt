@@ -49,7 +49,7 @@ class MainActivity : Activity() {
     private var showingIos = false
     private val importing get() = request != null
     private var checking = false
-    private var atlas: AtlasPanel? = null
+    private var userspacePanel: WindowPanel? = null
     private var readiness: LaunchReadiness? = null
     private val pendingFrame = AtomicReference<Bitmap?>()
     private val frameScheduled = AtomicBoolean(false)
@@ -362,21 +362,34 @@ class MainActivity : Activity() {
     }
 
     private fun probeUserspace() {
-        val panel = AtlasPanel(this)
-        atlas = panel
+        val apps = WindowApp.values()
+        AlertDialog.Builder(this)
+            .setTitle("选择无 KVM 示例应用")
+            .setItems(apps.map { "${it.title} · ${it.label}" }.toTypedArray()) { _, index ->
+                runUserspace(apps[index])
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun runUserspace(app: WindowApp) {
+        val panel = WindowPanel(this, app)
+        userspacePanel = panel
         checking = true
         updateControls()
         executor.execute {
             val result = runCatching {
-                launcher.verifyUserspace(panel) { text -> runOnUiThread { if (!isDestroyed) setup.status(text) } }
+                launcher.verifyUserspace(panel) { text ->
+                    runOnUiThread { if (!isDestroyed) setup.status(text) }
+                }.getValue(app)
             }
             runOnUiThread {
                 panel.close()
-                atlas = null
+                userspacePanel = null
                 if (isDestroyed) return@runOnUiThread
                 checking = false
-                result.onSuccess { route ->
-                    setup.status("无 KVM 自检通过。动态链接、文件读写、Mach 通信、Foundation 和 UIKit 交互均已验证。\nAtlas 路线 · $route")
+                result.onSuccess { summary ->
+                    setup.status("无 KVM 自检通过。${app.title} 已完成 UIKit 窗口绘制、按钮交互和退出。\n$summary")
                 }.onFailure {
                     Log.w("HakiOSUserspace", "Probe failed", it)
                     setup.status("用户空间自检失败 · ${it.message ?: it.javaClass.simpleName}", true)
@@ -465,7 +478,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
-        atlas?.close()
+        userspacePanel?.close()
         started = false
         softwareDisplay?.pause()
         gpuDisplay?.onPause()
@@ -477,7 +490,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        atlas?.close()
+        userspacePanel?.close()
         request?.cancel()
         unregisterBack?.invoke()
         softwareDisplay?.pause()

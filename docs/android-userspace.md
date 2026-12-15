@@ -2,24 +2,31 @@
 
 这个实验在 ARM64 Android 上直接运行动态链接的 iOS 16.5 Mach-O 程序。它使用 HakiOS 的系统镜像和独立的 [iDroid ikernel](https://github.com/tiann/iDroid/tree/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/kernel) 进程，不启动 QEMU、TCG、KVM 或 XNU。默认构建不含这个后端。
 
-当前入口运行两个随 APK 构建的程序。第一个是 [C 自检程序](../tools/userspace/probe.c)，第二个是使用 Objective-C、Foundation 和 UIKit 的 [Atlas 应用](../tools/userspace/Atlas.m)。它们在同一个临时系统目录中分别启动。
+手动运行时可选择两个内置应用之一。自动测试会在同一个临时系统目录内依次启动两个应用，分别核对结果。
 
-1. iOS 的 dyld 加载程序，进程枚举到共享缓存里的 `/usr/lib/libSystem.B.dylib`。
-2. 程序分配内存，用 BSD 文件接口写入、读回、比对并删除一次性的随机字符串。
-3. 主线程分配 Mach 接收权，pthread 工作线程发送带有指定消息号和内容的消息。主线程核对消息、回收线程、释放接收权。
-4. Android 核对第一个进程的退出码、三项输出和本次随机字符串，随后启动 Atlas。
+| 应用 | 窗口尺寸 | 可验证的行为 |
+|---|---|---|
+| [Atlas](../tools/userspace/Atlas.m) | 336 × 392 点 | 读取中文路线，显示 4.15 公里，切换「开始徒步」和「结束徒步」 |
+| [Orbit](../tools/android/fixtures/Orbit.m) | 375 × 812 点 | 点按「Tap to launch」，背景从靛蓝变成青绿，按钮变为「In orbit」。再次点按恢复 |
 
-这个入口尚不运行 SpringBoard 或自行导入的 IPA。现有的安装和打开应用功能仍使用 XNU 虚拟机。通过自检只能确认这组系统接口在当前设备上可用。
+此入口只接收随 APK 构建并通过摘要校验的示例。现有 IPA 库、用户导入的应用和 SpringBoard 仍走 XNU 虚拟机。
 
-## Atlas 的验证范围
+## 程序与窗口如何启动
 
-构建工具为 Atlas 生成二进制 `Info.plist`，将主程序与[中文路线数据](../tools/userspace/route.json)一起签名，打包为 `assets/userspace/Atlas.ipa`。运行时复用应用包导入校验，另行核对包标识和构建记录中的 SHA-256，只将 `Payload` 下的应用目录解压到本次自检的临时根目录。自检不读写手机上的 IPA 库。
+1. Android 从 APK 读取所选应用包，复用 IPA 导入校验，另行核对包标识和构建时记录的 SHA-256。通过后只解压 `Payload` 下的应用目录。自检不读写手机上的 IPA 库。
+2. [C 自检程序](../tools/userspace/probe.c)通过 dyld 加载共享缓存中的 libSystem，用 BSD 文件接口写入并读回随机字符串，再让 pthread 工作线程向主线程发送 Mach 消息。Android 核对退出码、阶段输出和随机值。
+3. 每个应用由独立进程运行。应用的 `main` 调用 `UIApplicationMain`，实验构建在链接时使用[项目的兼容实现](../tools/userspace/UIKitMain.m)。它在主屏幕尺寸为空时提供指定的逻辑尺寸和 2 倍缩放，调用 iOS 16.5 的私有接口 `UIApplicationInstantiateSingleton` 创建 UIApplication，并根据应用传入的类名构造委托。
+4. 委托在 `application:didFinishLaunchingWithOptions:` 内创建 UIWindow，设置根控制器并显示窗口。兼容入口检查窗口和控制器，驱动主线程的 CFRunLoop，退出时调用委托已实现的失活、转入后台和终止回调。Android 核对窗口尺寸、包标识、请求随机值及进程的退出记录。
 
-Atlas 从 `NSBundle.mainBundle` 读取标识和资源，使用 `NSJSONSerialization` 解析路线，通过 Objective-C 运行时查找路线类，并在 `NSOperationQueue` 上合计距离。它用 Foundation 原子写入 JSON 报告，再读回比对。Android 核对程序退出码、各阶段输出和报告中的应用标识、随机请求值、中文站点顺序与总距离。界面应显示「江湾 → 竹林 → 山顶 · 4150 米」。
+[Atlas 界面](../tools/userspace/AtlasView.m)由 Core Graphics、UILabel 和 UIButton 绘制。应用从 NSBundle 读取[路线数据](../tools/userspace/route.json)，在 NSOperationQueue 上合计距离，使用 Foundation 原子写入 JSON 报告并读回。Android 另行核对请求值、应用标识和「江湾 → 竹林 → 山顶 · 4150 米」。
 
-[Atlas 界面](../tools/userspace/AtlasView.m)在 iOS 进程里创建 336 × 392 点的 UIView，用 Core Graphics 绘制地图，UILabel 显示中文站点，UIButton 切换徒步状态。每次点按后，Atlas 用 CALayer 离屏绘制一张 672 × 784 像素的 PNG，原子写入临时目录。Android 校验格式和尺寸，读取后删除文件，按比例显示画面，并通过标准输入把点按位置送回同一进程。UIKit 用 `hitTest:withEvent:` 找到控件，再触发 `UIControlEventTouchUpInside`。这一流程只处理单击，尚未实现 `UIApplicationMain`、系统窗口合成或完整的触摸事件分发。
+Orbit 复用了虚拟机安装测试的同一份 Objective-C 源码。单独运行 `tools/android/fixtures/build_orbit.py` 仍生成调用系统入口的虚拟机版本。该版本直接放到当前用户空间环境会因缺少 backboardd 退出，两个版本的 IPA 不能互换。
 
-自检先检查首帧标题和按钮，再依次点按地图、开始徒步、结束徒步。地图点按后画面应保持不变，开始后按钮变为橙色且右上角文字改变，结束后应逐像素恢复首帧。四帧都通过校验后，手动入口才显示卡片。
+## 显示和输入
+
+进程在首帧和每次点按后用 CALayer 离屏绘制整个窗口，原子写入一张 PNG。Android 校验格式、尺寸和长度，读取后删除帧文件，按比例显示画面。点按位置映射回图像像素后通过标准输入传给同一进程。UIKit 使用窗口的 `hitTest:withEvent:` 找到控件，触发 `UIControlEventTouchUpInside`，分别覆盖 Atlas 的 UIAction 和 Orbit 的 target-action 回调。
+
+每个应用先自动检查四帧。首帧必须包含标题和按钮，点按按钮外部后画面应保持不变，点按按钮后应出现对应的颜色与文字变化，再次点按后应逐像素恢复。手动入口随后显示该窗口。当前只支持单窗口和单击，尚未实现系统窗口服务、场景管理、连续动画显示或完整的触摸事件分发。
 
 ## 本机构建
 
@@ -31,11 +38,11 @@ cd apk/com.hakios.vm
 ./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。旧版运行时目录缺少 UIKit 字体索引或新版 `Atlas.ipa`，升级时请在新目录生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
+[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。旧版运行时目录缺少新版窗口入口或 `Orbit.ipa`，升级时请在新目录生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
 
 ## 在手机上验证
 
-安装 `app/build/outputs/apk/debug/app-debug.apk`。从文件选择器导入**构建时使用的同一份** `system.apfs`，再点「无 KVM 自检 · 运行 Atlas（实验）」。手机需在已安装系统镜像之外留出约 2.7 GiB 临时空间。无需 root。在卡片上点「开始徒步」和「结束徒步」切换状态，点「返回 HakiOS」查看自检结果。切到后台或连续 120 秒没有点按时，卡片也会关闭。要重复自动验证，可在同一个 Android 项目目录执行以下命令。
+安装 `app/build/outputs/apk/debug/app-debug.apk`。从文件选择器导入**构建时使用的同一份** `system.apfs`，再点「无 KVM · 运行示例应用（实验）」并选择 Atlas 或 Orbit。手机需在已安装系统镜像之外留出约 2.7 GiB 临时空间。无需 root。在窗口内点按按钮切换状态，点「返回 HakiOS」查看自检结果。切到后台或连续 120 秒没有点按时，窗口也会关闭。要重复自动验证，可在同一个 Android 项目目录执行以下命令。
 
 ```sh
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -43,7 +50,7 @@ adb shell am instrument -w -r -e userspace true com.hakios.vm.test/com.hakios.vm
 adb logcat -d -s HakiOSUserspace
 ```
 
-自动测试完成四帧校验后直接退出，不等待手动点按。要求 `INSTRUMENTATION_CODE: -1` 且临时工作目录已删除。测试读取已安装的 APFS 文件，在应用私有临时目录创建独立根目录，全程不挂载或修改 XNU 虚拟机的数据盘。每帧最多等待 15 秒，关闭输入后最多等待 30 秒让进程退出，镜像校验和解压时间另计。如果系统在运行中强行结束应用，下次自检会先删除残留目录。
+自动测试要求两个应用各完成四帧校验并退出。日志应包含两组 `UIKit window` 和 `UIKit shutdown` 记录，每组随机值一致。测试结果须为 `INSTRUMENTATION_CODE: -1` 且临时工作目录已删除。测试读取已安装的 APFS 文件，在应用私有临时目录创建独立根目录，全程不挂载或修改 XNU 虚拟机的数据盘。每帧最多等待 15 秒，关闭输入后最多等待 30 秒让进程退出，镜像校验和解压时间另计。如果系统在运行中强行结束应用，下次自检会先删除残留目录。
 
 ## 镜像和兼容性边界
 

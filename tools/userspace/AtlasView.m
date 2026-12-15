@@ -86,7 +86,7 @@ static UIImage *landscape(void)
     return image;
 }
 
-static UIView *card(NSDictionary *report, NSUInteger count)
+UIView *atlasCard(NSDictionary *report, NSUInteger count)
 {
     UIView *view = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 336, 392)];
     view.backgroundColor = color(0x102335);
@@ -119,30 +119,4 @@ static UIView *card(NSDictionary *report, NSUInteger count)
     }] forControlEvents:UIControlEventTouchUpInside];
     [view addSubview:button];
     return view;
-}
-
-int showAtlas(NSDictionary *report, NSUInteger count)
-{
-    UIView *view = card(report, count);
-    for (unsigned frame = 0; ; frame++) {
-        @autoreleasepool {
-            [view layoutIfNeeded];
-            UIGraphicsBeginImageContextWithOptions(view.bounds.size, YES, 2);
-            [view.layer renderInContext:UIGraphicsGetCurrentContext()];
-            UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
-            UIGraphicsEndImageContext();
-            NSData *data = UIImagePNGRepresentation(image);
-            NSString *path = [NSString stringWithFormat:@"/private/var/tmp/Atlas/frame-%u.png", frame];
-            if (![data writeToFile:path atomically:YES]) return 10;
-            printf("UIKit frame %u OK\n", frame);
-            fflush(stdout);
-        }
-        int x, y;
-        if (scanf("%d %d", &x, &y) != 2) return feof(stdin) ? 0 : 11;
-        if (x < 0 || x >= 672 || y < 0 || y >= 784) return 12;
-        CGPoint point = CGPointMake(x * 0.5, y * 0.5);
-        UIView *hit = [view hitTest:point withEvent:nil];
-        if ([hit isKindOfClass:UIControl.class])
-            [(UIControl *)hit sendActionsForControlEvents:UIControlEventTouchUpInside];
-    }
 }

@@ -53,7 +53,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
     val cancel = action("取消安装")
     val test = action(context.getString(R.string.xnu_self_test))
     val compatibility = action("兼容性自检")
-    val userspace = action("无 KVM 自检 · 运行 Atlas（实验）")
+    val userspace = action("无 KVM · 运行示例应用（实验）")
     val metal = action("Metal → Vulkan 宿主自检").apply { if (!BuildConfig.METAL_HOST) visibility = GONE }
     val metalBoard = action("使用 Metal 启动 iOS（实验）").apply { if (!BuildConfig.METAL_BOARD) visibility = GONE }
     val guestMetal = action("iOS Metal 计算与显示自检").apply { if (!BuildConfig.METAL_GUEST) visibility = GONE }
@@ -269,7 +269,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
             !enough -> "存储空间不足，请释放空间后重试。"
             state == null && !checking -> "未能检查设备，请在高级选项中重新自检。"
             BuildConfig.USERSPACE && ready && (state?.runtimeAvailable != true || state.kvmIssue != null) ->
-                "可以运行用户空间自检。启动完整 iOS 桌面仍需虚拟机和 KVM。"
+                "可选择 Atlas 或 Orbit 进行自检。启动完整 iOS 桌面仍需虚拟机和 KVM。"
             state?.runtimeAvailable == false -> state.xnuIssue
             state?.kvmIssue != null -> if (ready) "启动 iOS 需要 KVM。请在高级选项中查看自检结果。"
                 else "这台设备暂时无法使用 KVM，可以安装镜像，但无法启动 iOS。"
