@@ -219,7 +219,7 @@ def main():
         index["kernel"] = digest(kernel)
         index["window"] = digest(window)
         index["windowFormat"] = "rgba-v1"
-        index["windowInput"] = "drag-v1"
+        index["windowInput"] = "drag-v2"
         index["atlas"] = digest(assets / "Atlas.ipa")
         index["orbit"] = digest(assets / "Orbit.ipa")
         (assets / "index.json").write_text(json.dumps(index, separators=(",", ":")) + "\n")

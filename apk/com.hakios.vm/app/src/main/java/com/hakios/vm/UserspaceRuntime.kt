@@ -44,7 +44,7 @@ internal object UserspaceRuntime {
         val work = context.noBackupFilesDir.resolve("userspace-probe")
         check(work.deleteRecursively()) { "无法清理上次自检文件。" }
         val index = context.assets.open("userspace/index.json").bufferedReader().use { JSONObject(it.readText()) }
-        check(index.optString("windowFormat") == "rgba-v1" && index.optString("windowInput") == "drag-v1") {
+        check(index.optString("windowFormat") == "rgba-v1" && index.optString("windowInput") == "drag-v2") {
             "窗口运行库版本过旧，请使用 tools/userspace/build.py 重新构建。"
         }
         progress("正在核对用户空间运行时与系统镜像…")

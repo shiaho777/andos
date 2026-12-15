@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "ScrollMotion.h"
 
 extern void UIApplicationInstantiateSingleton(Class principal);
 
@@ -77,6 +78,17 @@ static BOOL publish(UIWindow *window, CGContextRef context, WindowBuffer *buffer
     return YES;
 }
 
+static ScrollRange scrollRange(UIScrollView *view, BOOL vertical)
+{
+    UIEdgeInsets inset = view.adjustedContentInset;
+    double length = vertical ? view.bounds.size.height : view.bounds.size.width;
+    double content = vertical ? view.contentSize.height : view.contentSize.width;
+    double lower = vertical ? -inset.top : -inset.left;
+    double upper = MAX(lower, content - length + (vertical ? inset.bottom : inset.right));
+    BOOL always = vertical ? view.alwaysBounceVertical : view.alwaysBounceHorizontal;
+    return (ScrollRange){lower, upper, length, view.bounces && (upper > lower || always)};
+}
+
 static UIScrollView *scrollTarget(UIWindow *window, CGPoint start, CGPoint point)
 {
     BOOL vertical = fabs(point.y - start.y) >= fabs(point.x - start.x);
@@ -84,32 +96,95 @@ static UIScrollView *scrollTarget(UIWindow *window, CGPoint start, CGPoint point
         if (![hit isKindOfClass:UIScrollView.class]) continue;
         UIScrollView *view = (UIScrollView *)hit;
         if (!view.scrollEnabled) continue;
-        UIEdgeInsets inset = view.adjustedContentInset;
-        if (vertical ? view.contentSize.height + inset.top + inset.bottom > view.bounds.size.height
-                     : view.contentSize.width + inset.left + inset.right > view.bounds.size.width) return view;
+        ScrollRange range = scrollRange(view, vertical);
+        if (range.maximum > range.minimum || range.elastic) return view;
     }
     return nil;
 }
 
-static void scrollWindow(UIWindow *window, UIScrollView *view, CGPoint start, CGPoint point, CGPoint offset)
+@interface HakiOSScroll : NSObject {
+    __weak UIScrollView *_target;
+    unsigned _identifier;
+    CGPoint _initialOffset;
+    ScrollAxis _x, _y;
+    CFTimeInterval _last;
+    BOOL _running;
+}
+@end
+
+@implementation HakiOSScroll
+- (BOOL)stop
 {
+    UIScrollView *view = _target;
+    BOOL interrupted = _running;
+    if (view && view.window) {
+        CGPoint position = view.contentOffset;
+        CGPoint clamped = CGPointMake(scrollLimit(scrollRange(view, NO), position.x),
+                                      scrollLimit(scrollRange(view, YES), position.y));
+        if (!CGPointEqualToPoint(position, clamped)) [view setContentOffset:clamped animated:NO];
+    }
+    _running = NO;
+    _target = nil;
+    _identifier = 0;
+    return interrupted;
+}
+
+- (void)drag:(unsigned)identifier in:(UIWindow *)window from:(CGPoint)start to:(CGPoint)point
+{
+    if (_identifier != identifier) {
+        _identifier = identifier;
+        _target = scrollTarget(window, start, point);
+        _initialOffset = _target.contentOffset;
+    }
+    UIScrollView *view = _target;
     if (!view.scrollEnabled || view.window != window) return;
     CGPoint before = [view convertPoint:start fromView:window];
     CGPoint after = [view convertPoint:point fromView:window];
-    UIEdgeInsets inset = view.adjustedContentInset;
-    CGFloat right = view.contentSize.width + inset.right - view.bounds.size.width;
-    CGFloat bottom = view.contentSize.height + inset.bottom - view.bounds.size.height;
-    offset.x = MAX(-inset.left, MIN(right, offset.x + before.x - after.x));
-    offset.y = MAX(-inset.top, MIN(bottom, offset.y + before.y - after.y));
-    [view setContentOffset:offset animated:NO];
+    CGPoint position = CGPointMake(scrollDrag(scrollRange(view, NO), _initialOffset.x + before.x - after.x),
+                                   scrollDrag(scrollRange(view, YES), _initialOffset.y + before.y - after.y));
+    [view setContentOffset:position animated:NO];
 }
+
+- (void)releaseWithVelocity:(CGPoint)velocity
+{
+    UIScrollView *view = _target;
+    if (!view.scrollEnabled || !view.window) return;
+    CGPoint origin = [view convertPoint:CGPointZero fromView:view.window];
+    CGPoint end = [view convertPoint:velocity fromView:view.window];
+    ScrollRange horizontal = scrollRange(view, NO), vertical = scrollRange(view, YES);
+    _x = scrollRelease(horizontal, view.contentOffset.x, origin.x - end.x);
+    _y = scrollRelease(vertical, view.contentOffset.y, origin.y - end.y);
+    _last = CACurrentMediaTime();
+    _running = _x.velocity != 0 || _y.velocity != 0 ||
+        _x.position != scrollLimit(horizontal, _x.position) || _y.position != scrollLimit(vertical, _y.position);
+    if (!_running) _target = nil;
+}
+
+- (void)advance
+{
+    if (!_running) return;
+    UIScrollView *view = _target;
+    if (!view.scrollEnabled || !view.window) {
+        [self stop];
+        return;
+    }
+    CFTimeInterval now = CACurrentMediaTime();
+    double seconds = MAX(0, now - _last);
+    _last = now;
+    double decay = scrollDecay(view.decelerationRate);
+    BOOL horizontal = scrollAdvance(&_x, scrollRange(view, NO), seconds, decay);
+    BOOL vertical = scrollAdvance(&_y, scrollRange(view, YES), seconds, decay);
+    [view setContentOffset:CGPointMake(_x.position, _y.position) animated:NO];
+    _running = horizontal || vertical;
+    if (!_running) _target = nil;
+}
+@end
 
 static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buffer)
 {
     struct pollfd input = {STDIN_FILENO, POLLIN, 0};
-    __weak UIScrollView *target = nil;
-    unsigned drag = 0;
-    CGPoint initialOffset = CGPointZero;
+    HakiOSScroll *scroll = [HakiOSScroll new];
+    BOOL suppressTap = NO;
     setvbuf(stdin, NULL, _IONBF, 0);
     for (unsigned frame = 0; ; frame++) {
         @autoreleasepool {
@@ -126,24 +201,40 @@ static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buf
         @autoreleasepool {
             char line[64];
             if (!fgets(line, sizeof(line), stdin)) return feof(stdin) ? 0 : 23;
-            if (strcmp(line, "refresh\n") == 0) continue;
-            int x, y, sx, sy;
+            if (strcmp(line, "refresh\n") == 0) {
+                [scroll advance];
+                continue;
+            }
+            if (strcmp(line, "down\n") == 0) {
+                suppressTap = [scroll stop];
+                continue;
+            }
+            if (strcmp(line, "cancel\n") == 0) {
+                [scroll releaseWithVelocity:CGPointZero];
+                suppressTap = NO;
+                continue;
+            }
+            int x, y, sx, sy, vx = 0, vy = 0;
             unsigned identifier;
             char extra;
-            if (sscanf(line, "drag %u %d %d %d %d %c", &identifier, &sx, &sy, &x, &y, &extra) == 5) {
+            BOOL released = sscanf(line, "end %u %d %d %d %d %d %d %c",
+                                   &identifier, &sx, &sy, &x, &y, &vx, &vy, &extra) == 7;
+            if (released || sscanf(line, "drag %u %d %d %d %d %c", &identifier, &sx, &sy, &x, &y, &extra) == 5) {
                 CGPoint start = CGPointMake(sx * 0.5, sy * 0.5);
                 CGPoint point = CGPointMake(x * 0.5, y * 0.5);
                 if (!identifier || !CGRectContainsPoint(window.bounds, start) ||
-                    !CGRectContainsPoint(window.bounds, point)) return 24;
-                if (identifier != drag) {
-                    drag = identifier;
-                    target = scrollTarget(window, start, point);
-                    initialOffset = target.contentOffset;
-                }
-                scrollWindow(window, target, start, point, initialOffset);
+                    !CGRectContainsPoint(window.bounds, point) ||
+                    vx < -12000 || vx > 12000 || vy < -12000 || vy > 12000) return 24;
+                suppressTap = NO;
+                [scroll drag:identifier in:window from:start to:point];
+                if (released) [scroll releaseWithVelocity:CGPointMake(vx * 0.5, vy * 0.5)];
                 continue;
             }
             if (sscanf(line, "%d %d %c", &x, &y, &extra) != 2) return 23;
+            if (suppressTap) {
+                suppressTap = NO;
+                continue;
+            }
             CGPoint point = CGPointMake(x * 0.5, y * 0.5);
             if (!CGRectContainsPoint(window.bounds, point)) return 24;
             UIView *hit = [window hitTest:point withEvent:nil];

@@ -30,9 +30,13 @@ Orbit 与虚拟机安装测试使用同一个[构建脚本](../tools/android/fix
 
 Android 把点按位置映射回图像像素，通过标准输入传给同一进程。UIKit 使用窗口的 `hitTest:withEvent:` 找到控件，触发 `UIControlEventTouchUpInside`，分别覆盖 Atlas 的 UIAction 和 Orbit 的 target-action 回调。普通刷新不会触发控件，也不会重置 120 秒的空闲计时。
 
-[单指输入](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/WindowInput.kt)使用 Android 系统的触摸移动阈值。越过阈值就开始拖动，松手时即使回到起点也不会点按。未越过阈值的长按不触发点击。第二根手指加入或系统取消时，停止处理本次手势。移动事件可以合并，同一次拖动始终携带相同的编号和起点。
+[单指输入](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/WindowInput.kt)使用 Android 系统的触摸移动阈值。越过阈值就开始拖动，松手时即使回到起点也不会点按。未越过阈值的长按不触发点击。第二根手指加入或系统取消时，停止处理本次手势，不再启动惯性滑行。移动事件可以合并，同一次拖动始终携带相同的编号和起点。松手时，Android 的 `VelocityTracker` 估算手指速度，按窗口的显示比例换算为每秒移动的图像像素数。低于设备快速滑动阈值的分量按零处理。
 
-iOS 窗口运行库从起点命中的视图向上查找，选取沿初始移动主方向有滚动空间、已启用的最近一层 UIScrollView。一次拖动始终作用于该视图。每次移动以手指起点和初始内容偏移为基准，按当前手指位置计算目标偏移。窗口运行库根据内容尺寸和 `adjustedContentInset` 限制边界，再调用 `setContentOffset:animated:` 更新画面。可用横向和纵向拖动，暂不支持惯性减速、回弹、分页吸附或自定义手势识别器。
+iOS 窗口运行库从起点命中的视图向上查找，选取沿初始移动主方向有滚动空间、已启用的最近一层 UIScrollView。一次拖动始终作用于该视图。每次移动以手指起点和初始内容偏移为基准，按当前手指位置计算目标偏移。窗口运行库根据内容尺寸和 `adjustedContentInset` 限制边界，再调用 `setContentOffset:animated:` 更新画面。横向和纵向滚动都可用。
+
+[滚动计算](../tools/userspace/ScrollMotion.h)使用视图的 `decelerationRate` 和实际刷新间隔，让松手后的速度按指数衰减。快速滑动后再次按下可停止滑行，这一次点按不会触发按钮。启用 `bounces` 时，越界拖动会遇到逐渐增大的阻力，松手或滑行到边界后通过临界阻尼弹簧回到边界。关闭回弹后，内容停在允许的范围内。内容不足一屏时，`alwaysBounceHorizontal` 和 `alwaysBounceVertical` 分别决定是否允许该方向的回弹。
+
+这些运动由窗口运行库模拟。它直接更新内容偏移，尚未完整模拟 UIKit 手势识别、滚动委托的拖动和减速生命周期、分页吸附或多点触控。
 
 两个示例各检查首帧、点按空白、点按按钮和再次点按这四个状态，最后额外请求一次无输入刷新，确认画面未变。手动入口随后显示该窗口。开发应用直接显示首帧，程序不会模拟点按。当前支持单窗口、点按和单指滚动，尚未实现系统窗口服务、场景管理、Core Animation 系统合成或完整的触摸事件分发。
 
@@ -46,7 +50,7 @@ cd apk/com.hakios.vm
 ./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。`assets/userspace/index.json` 应包含 `windowFormat` 为 `rgba-v1`、`windowInput` 为 `drag-v1` 的两项记录。若缺少任意一项或版本不符，请在新目录重新生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
+[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。`assets/userspace/index.json` 应包含 `windowFormat` 为 `rgba-v1`、`windowInput` 为 `drag-v2` 的两项记录。若缺少任意一项或版本不符，请在新目录重新生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
 
 ## 登记开发应用
 
@@ -128,7 +132,7 @@ cd apk/com.hakios.vm
 ./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug
 ```
 
-安装 APK 后，导入同一份 `Swatch.ipa` 并从应用包列表启动。横拖顶部色卡应只移动色卡，向上拖动同一区域应滚动外层列表。到达底部后点按「青黛」，固定标题栏应显示 `#34455A`。回到顶部时，色卡应保留横向位置。
+安装 APK 后，导入同一份 `Swatch.ipa` 并从应用包列表启动。横拖顶部色卡应只移动色卡，向上拖动同一区域应滚动外层列表。快速滑动后松手，内容应继续滑行。按住列表即可停止。在顶部下拉或底部上拉后松手，内容应回到边界。到达底部后点按「青黛」，固定标题栏应显示 `#34455A`。回到顶部时，色卡应保留横向位置。
 
 也可以使用[端到端测试](../tools/userspace/check_scroll.py)。选择一个已连接的 Android 测试设备，保持 Swatch 窗口在前台且处于刚打开的状态。在安装了 Pillow 的主机上，从仓库根目录执行以下命令。
 
@@ -136,7 +140,15 @@ cd apk/com.hakios.vm
 python3 tools/userspace/check_scroll.py
 ```
 
-脚本通过 ADB 读取窗口位置、发送滑动和点按、比对 Android 截图，包含一次松手前的画面采样。测试期间请勿切换窗口。退出后可在 `HakiOSUserspace` 日志中查看 `taps` 和 `moves`，分别表示点按次数和合并后发送的移动事件数。
+脚本通过 ADB 读取窗口位置，发送按下、移动、松手和快速滑动操作。它比较拖动中、松手后和静止时的截图，检查上下边界、横纵向惯性、按下中断、嵌套列表位置及点按结果。输出中的移动距离是松手后两次采样间的位移，受设备速度和截图耗时影响。测试期间请勿切换窗口。退出后可在 `HakiOSUserspace` 日志中查看 `taps` 和 `moves`，分别表示点按输入次数和合并后发送的移动事件数。中断滑行的那次点按也计入 `taps`。
+
+可在仓库根目录单独验证减速率、不同刷新间隔下的位移、越界阻力和回弹收敛，无需 Android 或 iOS 镜像。
+
+```sh
+mkdir -p out/userspace
+cc -std=c11 -Wall -Wextra -Werror tools/userspace/test_scroll_motion.c -lm -o out/userspace/check-motion
+out/userspace/check-motion
+```
 
 ## 镜像和兼容性边界
 

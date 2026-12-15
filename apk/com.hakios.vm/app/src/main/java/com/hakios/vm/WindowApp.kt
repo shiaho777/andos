@@ -29,9 +29,19 @@ internal data class WindowApp private constructor(
         }
     }
 
+    private fun scale(panelWidth: Int, panelHeight: Int) =
+        minOf(panelWidth.toFloat() / width, panelHeight.toFloat() / height)
+
+    fun mapVelocity(panelWidth: Int, panelHeight: Int, vx: Float, vy: Float, minimum: Int): WindowVelocity {
+        val scale = scale(panelWidth, panelHeight)
+        fun component(value: Float) = if (scale <= 0 || !value.isFinite() || kotlin.math.abs(value) < minimum) 0
+            else (value / scale).toInt().coerceIn(-12000, 12000)
+        return WindowVelocity(component(vx), component(vy))
+    }
+
     fun mapTap(panelWidth: Int, panelHeight: Int, x: Float, y: Float, clamp: Boolean = false): WindowTap? {
         if (panelWidth <= 0 || panelHeight <= 0) return null
-        val scale = minOf(panelWidth.toFloat() / width, panelHeight.toFloat() / height)
+        val scale = scale(panelWidth, panelHeight)
         val u = (x - (panelWidth - width * scale) / 2) / scale
         val v = (y - (panelHeight - height * scale) / 2) / scale
         if (!u.isFinite() || !v.isFinite()) return null
