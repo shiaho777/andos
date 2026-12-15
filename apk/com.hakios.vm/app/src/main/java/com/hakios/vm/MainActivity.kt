@@ -90,6 +90,7 @@ class MainActivity : Activity() {
         updateControls()
 
         setup.choose.setOnClickListener { chooseImage() }
+        setup.apps.setOnClickListener { startActivity(Intent(this, IpaActivity::class.java)) }
         setup.secondary.setOnClickListener { if (selection != null) cancelInstall() else chooseImage() }
         setup.install.setOnClickListener { selection?.let { install(it) } }
         setup.cancel.setOnClickListener { cancelInstall() }

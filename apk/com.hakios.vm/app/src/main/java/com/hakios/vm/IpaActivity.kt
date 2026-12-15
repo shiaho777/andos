@@ -1,0 +1,264 @@
+package com.hakios.vm
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
+import android.text.format.Formatter
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.Executors
+import java.util.zip.ZipException
+
+class IpaActivity : Activity() {
+    private val executor = Executors.newSingleThreadExecutor()
+    private val store by lazy { IpaLibrary(File(noBackupFilesDir, "ipa")) }
+    private val primary = 0xffb8d6ff.toInt()
+    private val muted = 0xffaebbd0.toInt()
+    private val panel = 0xff191f2b.toInt()
+    private lateinit var items: LinearLayout
+    private lateinit var title: TextView
+    private lateinit var status: TextView
+    private lateinit var choose: Button
+    private lateinit var cancel: Button
+    private lateinit var meter: ProgressBar
+    private var job: InstallRequest? = null
+    private var review: IpaLibrary.Pending? = null
+    private var dialog: AlertDialog? = null
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        val content = column().apply { setPadding(dp(22), dp(22), dp(22), dp(32)) }
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(label("IPA 应用包", 25f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(action("返回") { finish() })
+        content.addView(header)
+        content.addView(label("应用包保存在 HakiOS 私有目录中，更换系统镜像后仍会保留。导入后尚未安装到 iOS。"), row(12))
+        choose = action("选择 IPA 文件", true) {
+            try {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1)
+            } catch (_: ActivityNotFoundException) {
+                message("没有找到系统文件选择器。", true)
+            }
+        }
+        content.addView(choose, row(22))
+        meter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true }
+        cancel = action("取消导入") {
+            job?.cancel()
+            cancel.isEnabled = false
+            message("正在取消…")
+        }
+        status = label("").apply { visibility = View.GONE }
+        title = label("", 15f, muted, true)
+        items = column()
+        content.addView(meter, row(10))
+        content.addView(status, row(10))
+        content.addView(cancel, row(10))
+        content.addView(title, row(24))
+        content.addView(items, row(4))
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(0xff0d111a.toInt())
+            addView(content)
+        })
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onResume() {
+        super.onResume()
+        if (job != null || dialog != null) return
+        val shared = intent.action == Intent.ACTION_SEND
+        val uri = if (shared) runCatching { intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: intent.clipData?.getItemAt(0)?.uri }.getOrNull() else null
+        if (shared) intent.action = null
+        refresh {
+            if (shared) {
+                if (uri?.scheme != "content") message("请分享一个可读取的 IPA 文件。", true)
+                else show(AlertDialog.Builder(this).setTitle("检查分享的文件？")
+                    .setMessage("将读取文件并检查应用信息。确认导入前可以取消。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("检查文件") { _, _ -> inspect(uri) })
+            }
+        }
+    }
+
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        super.onActivityResult(code, result, data)
+        if (code == 1 && result == RESULT_OK && job == null) {
+            val uri = data?.data
+            if (uri?.scheme == "content") inspect(uri) else message("请从文件选择器选择 IPA。", true)
+        }
+    }
+
+    private fun inspect(uri: Uri) {
+        runJob("正在读取并校验 IPA…", true, { request ->
+            var last = 0L
+            val input = checkNotNull(contentResolver.openInputStream(uri)) { "无法打开文件。" }
+            input.use {
+                store.prepare(it, request) { bytes ->
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - last >= 200) {
+                        last = now
+                        runOnUiThread {
+                            if (job === request && !request.cancelled) message("正在校验 IPA · ${size(bytes)}")
+                        }
+                    }
+                }
+            }
+        }) { pending ->
+            review = pending
+            val old = pending.previous
+            val note = if (old == null) "请仅导入来源可信的应用包。"
+                else "已有同标识的应用包（${old.info?.version ?: size(old.bytes)}），确认后会替换本地副本。"
+            val info = pending.info
+            show(AlertDialog.Builder(this).setTitle(if (old == null) "确认导入" else "替换应用包")
+                .setMessage("${info.name}\n${info.id}\n${description(info, pending.bytes)}\n\nSHA-256\n${pending.sha256}\n\n$note")
+                .setNegativeButton("取消", null)
+                .setPositiveButton(if (old == null) "导入" else "替换") { _, _ ->
+                    review = null
+                    runJob("正在保存…", false, { pending.use { it.save() } }) {
+                        message("已导入 ${info.name}")
+                        refresh()
+                    }
+                })
+        }
+    }
+
+    private fun refresh(after: () -> Unit = {}) {
+        runJob(null, false, { store.items() }) { files ->
+            title.text = "已导入 · ${files.size}"
+            items.removeAllViews()
+            if (files.isEmpty()) items.addView(label("还没有应用包。也可以从文件管理器分享 IPA 到 HakiOS。"), row(12))
+            for (file in files) {
+                val info = file.info
+                val card = column().apply {
+                    background = shape(panel)
+                    setPadding(dp(16), dp(14), dp(16), dp(10))
+                }
+                val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                val name = info?.name ?: "文件损坏"
+                line.addView(label(name, 18f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+                line.addView(action("删除") {
+                    show(AlertDialog.Builder(this).setTitle("删除应用包？")
+                        .setMessage("只删除 HakiOS 中的「$name」副本。源文件和 iOS 用户数据会保留。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("删除") { _, _ ->
+                            runJob("正在删除…", false, { store.remove(file) }) {
+                                message("已删除应用包")
+                                refresh()
+                            }
+                        })
+                })
+                card.addView(line)
+                card.addView(label(info?.id ?: file.file.name, 14f))
+                card.addView(label(description(info, file.bytes), 14f, primary), row(6))
+                items.addView(card, row(10))
+            }
+            after()
+        }
+    }
+
+    private fun show(builder: AlertDialog.Builder) {
+        dialog = builder.setOnDismissListener {
+            review?.close()
+            review = null
+            dialog = null
+        }.show()
+    }
+
+    private fun <T> runJob(text: String?, canCancel: Boolean, work: (InstallRequest) -> T, done: (T) -> Unit) {
+        val request = InstallRequest()
+        job = request
+        choose.isEnabled = false
+        items.visibility = View.GONE
+        cancel.visibility = if (canCancel) View.VISIBLE else View.GONE
+        cancel.isEnabled = true
+        meter.visibility = if (text != null) View.VISIBLE else View.GONE
+        if (text != null) message(text)
+        executor.execute {
+            val result = runCatching { work(request) }
+            runOnUiThread {
+                if (isDestroyed || isFinishing || request.cancelled) {
+                    (result.getOrNull() as? IpaLibrary.Pending)?.close()
+                    if (isDestroyed || isFinishing) return@runOnUiThread
+                }
+                job = null
+                meter.visibility = View.GONE
+                cancel.visibility = View.GONE
+                items.visibility = View.VISIBLE
+                choose.isEnabled = true
+                if (text != null) message("")
+                if (request.cancelled) message("已取消导入")
+                else result.onSuccess(done).onFailure { error ->
+                    val reason = when (error) {
+                        is SecurityException -> "没有文件读取权限，请重新选择。"
+                        is ZipException -> "文件损坏或使用了不支持的压缩格式。"
+                        is IOException -> "无法读写应用包，请检查文件和可用空间。"
+                        is IllegalArgumentException, is IllegalStateException -> error.message
+                        else -> null
+                    }
+                    message(reason ?: "无法处理该文件，请检查应用包。", true)
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        job?.cancel()
+        dialog?.dismiss()
+        review?.close()
+        executor.shutdown()
+        super.onDestroy()
+    }
+
+    private fun message(value: String, error: Boolean = false) {
+        status.text = value
+        status.visibility = if (value.isEmpty()) View.GONE else View.VISIBLE
+        status.setTextColor(if (error) 0xffffcc8a.toInt() else 0xff88e1c2.toInt())
+    }
+
+    private fun description(info: IpaInfo?, bytes: Long) = listOfNotNull(
+        info?.version?.let { "版本 $it" }, info?.minimumOS?.let { "iOS $it+" }, size(bytes)).joinToString("  ·  ")
+
+    private fun size(bytes: Long) = Formatter.formatFileSize(this, bytes)
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
+    private fun row(gap: Int) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(gap) }
+    private fun shape(color: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(15).toFloat()
+    }
+
+    private fun label(value: String, size: Float = 15f, color: Int = muted, bold: Boolean = false) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        setLineSpacing(0f, 1.12f)
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private fun action(value: String, prominent: Boolean = false, click: () -> Unit) = Button(this).apply {
+        text = value
+        isAllCaps = false
+        textSize = if (prominent) 16f else 14f
+        minWidth = dp(64)
+        minHeight = dp(48)
+        setTextColor(if (prominent) 0xff0d2443.toInt() else primary)
+        background = RippleDrawable(ColorStateList.valueOf(0x33ffffff), shape(if (prominent) primary else panel), null)
+        setOnClickListener { click() }
+    }
+}

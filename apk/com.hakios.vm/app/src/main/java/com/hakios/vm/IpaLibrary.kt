@@ -1,0 +1,218 @@
+package com.hakios.vm
+
+import java.io.DataInputStream
+import java.io.File
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.security.MessageDigest
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+
+internal data class IpaInfo(val id: String, val name: String, val version: String?, val minimumOS: String?)
+
+internal class IpaLibrary(private val folder: File) {
+    internal data class Item(val file: File, val info: IpaInfo?, val bytes: Long, val key: Any?, val modified: Long)
+
+    inner class Pending internal constructor(private val temp: File, val info: IpaInfo,
+                                            val sha256: String, val previous: Item?) : AutoCloseable {
+        val bytes = temp.length()
+
+        fun save(): Unit = synchronized(lock) {
+            val target = target(info.id)
+            check(temp in active && temp.length() == bytes) { "临时文件已失效，请重新选择。" }
+            check(if (previous == null) !target.exists() else unchanged(previous)) { "应用包已变更，请重新导入。" }
+            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            active.remove(temp)
+        }
+
+        override fun close() {
+            synchronized(lock) { if (active.remove(temp)) temp.delete() }
+        }
+    }
+
+    private fun target(id: String) = File(folder, "${id.lowercase()}.ipa")
+
+    private fun item(file: File): Item {
+        val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+        val info = runCatching { inspect(file, null) }.getOrNull()?.takeIf { target(it.id) == file }
+        return Item(file, info, attrs.size(), attrs.fileKey(), attrs.lastModifiedTime().toMillis())
+    }
+
+    private fun unchanged(item: Item): Boolean {
+        if (item.file.parentFile != folder || !item.file.isFile) return false
+        val attrs = Files.readAttributes(item.file.toPath(), BasicFileAttributes::class.java)
+        return attrs.fileKey() == item.key && attrs.size() == item.bytes && attrs.lastModifiedTime().toMillis() == item.modified
+    }
+
+    fun items(): List<Item> = synchronized(lock) {
+        if (!folder.exists()) return emptyList()
+        val files = checkNotNull(folder.listFiles()) { "无法读取应用包目录。" }
+        files.filter { it.name.endsWith(".part") && it !in active }.forEach { it.delete() }
+        files.filter { it.isFile && it.extension == "ipa" }.map(::item).sortedBy { it.info?.name }
+    }
+
+    fun remove(item: Item) = synchronized(lock) {
+        check(unchanged(item) && item.file.delete()) { "应用包已变更或无法删除，请刷新后重试。" }
+    }
+
+    fun prepare(input: InputStream, request: InstallRequest, progress: (Long) -> Unit = {}): Pending {
+        val temp = synchronized(lock) {
+            check(folder.isDirectory || folder.mkdirs()) { "无法创建应用包目录。" }
+            File.createTempFile("ipa-", ".part", folder).also { active.add(it) }
+        }
+        try {
+            val hash = MessageDigest.getInstance("SHA-256")
+            request.checkActive()
+            val source = input.buffered()
+            source.mark(4)
+            require(source.read() == 0x50 && source.read() == 0x4b && source.read() == 3 && source.read() == 4) {
+                "请选择 IPA 文件。系统镜像请从主页面安装。"
+            }
+            source.reset()
+            temp.outputStream().use { output ->
+                val buffer = ByteArray(128 * 1024)
+                var size = 0L
+                while (true) {
+                    request.checkActive()
+                    val n = source.read(buffer)
+                    if (n == -1) break
+                    size += n
+                    require(size <= MAX_BYTES) { "单个 IPA 不能超过 2 GiB。" }
+                    output.write(buffer, 0, n)
+                    hash.update(buffer, 0, n)
+                    progress(size)
+                }
+                output.fd.sync()
+            }
+            request.checkActive()
+            val info = inspect(temp, request)
+            request.checkActive()
+            val old = synchronized(lock) { target(info.id).takeIf { it.exists() }?.let(::item) }
+            return Pending(temp, info, hash.digest().hex(), old)
+        } catch (error: Throwable) {
+            synchronized(lock) { active.remove(temp) }
+            temp.delete()
+            throw error
+        }
+    }
+
+    private fun inspect(file: File, request: InstallRequest?): IpaInfo {
+        val error = "请选择包含一个 Payload/*.app 的有效 IPA 文件。"
+        checkDirectorySize(file)
+        ZipFile(file).use { zip ->
+            val apps = mutableSetOf<String>()
+            val names = mutableSetOf<String>()
+            var total = 0L
+            for (entry in zip.entries()) {
+                request?.checkActive()
+                val path = entry.name.removeSuffix("/")
+                require(path.length <= 1024 && '\\' !in path && '\u0000' !in path &&
+                    path.split('/').none { it.isEmpty() || it == "." || it == ".." } &&
+                    names.add(path)) { "应用包里有重复或不安全的路径。" }
+                if (path.startsWith("Payload/")) {
+                    val app = path.removePrefix("Payload/").substringBefore('/')
+                    if (app.endsWith(".app")) apps.add(app)
+                }
+                require(entry.size in 0..MAX_BYTES - total) { "应用包展开后不能超过 2 GiB。" }
+                total += entry.size
+            }
+            val bundle = apps.singleOrNull()
+            require(bundle != null && bundle.length > 4) { error }
+            val app = "Payload/$bundle/"
+            val plist = requireNotNull(zip.getEntry(app + "Info.plist")) { error }
+            require(plist.size in 1..1048576) { "Info.plist 大小无效。" }
+            val bytes = ByteArray(plist.size.toInt())
+            DataInputStream(zip.getInputStream(plist)).use { it.readFully(bytes) }
+            val fields = IpaPlist.read(bytes)
+            require(fields["CFBundlePackageType"] == "APPL") { "请选择 iOS 应用包。" }
+            val id = fields["CFBundleIdentifier"].orEmpty()
+            require(id.length in 1..200 && id.split('.').all { it.matches(Regex("[A-Za-z0-9-]+")) }) {
+                "应用标识符无效。"
+            }
+            val exe = fields["CFBundleExecutable"].orEmpty()
+            val binary = zip.getEntry(app + exe)
+            require(exe.isNotBlank() && '/' !in exe && '\\' !in exe && binary != null &&
+                !binary.isDirectory && binary.size >= 32) { "找不到有效的应用主程序。" }
+            if (request != null) {
+                zip.getInputStream(binary).use { checkExecutable(DataInputStream(it), binary.size, request) }
+                val buffer = ByteArray(64 * 1024)
+                for (entry in zip.entries()) verify(zip, entry, buffer, request)
+            }
+            fun label(key: String) = fields[key]?.trim()?.takeIf { text ->
+                text.length in 1..128 && text.none { it.isISOControl() || it.category == CharCategory.FORMAT }
+            }
+            return IpaInfo(id, label("CFBundleDisplayName") ?: label("CFBundleName") ?: id,
+                label("CFBundleShortVersionString") ?: label("CFBundleVersion"), label("MinimumOSVersion"))
+        }
+    }
+
+    private fun checkExecutable(input: DataInputStream, length: Long, request: InstallRequest) {
+        val error = "应用需要包含 ARM64 版 Mach-O 主程序。"
+        var magic = input.readInt()
+        if (magic == 0xcafebabe.toInt() || magic == 0xcafebabf.toInt()) {
+            val wide = magic == 0xcafebabf.toInt()
+            val count = input.readInt()
+            require(count in 1..64) { error }
+            val stride = if (wide) 32 else 20
+            val table = ByteBuffer.allocate(count * stride)
+            input.readFully(table.array())
+            val index = (0 until count).firstOrNull { table.getInt(it * stride) == ARM64 }
+            require(index != null) { error }
+            table.position(index * stride + 8)
+            val offset = if (wide) table.long else table.int.toLong()
+            val size = if (wide) table.long else table.int.toLong()
+            var remaining = offset - 8 - table.capacity()
+            require(remaining >= 0 && offset <= length && size in 32..length - offset) { error }
+            while (remaining > 0) {
+                request.checkActive()
+                val skipped = input.skip(minOf(remaining, 65536))
+                require(skipped > 0) { error }
+                remaining -= skipped
+            }
+            magic = input.readInt()
+        }
+        require(magic == 0xcffaedfe.toInt() && Integer.reverseBytes(input.readInt()) == ARM64) { error }
+        input.readInt()
+        require(Integer.reverseBytes(input.readInt()) == 2) { error }
+    }
+
+    private fun checkDirectorySize(file: File) {
+        val tail = ByteArray(minOf(file.length(), 65557).toInt())
+        RandomAccessFile(file, "r").use { it.seek(file.length() - tail.size); it.readFully(tail) }
+        val data = ByteBuffer.wrap(tail).order(ByteOrder.LITTLE_ENDIAN)
+        val pos = (tail.size - 22 downTo 0).firstOrNull {
+            data.getInt(it) == 0x06054b50 && (data.getShort(it + 20).toInt() and 65535) == tail.size - it - 22
+        } ?: throw IllegalArgumentException("文件不是完整的 IPA 压缩包。")
+        require((data.getShort(pos + 10).toInt() and 65535) in 1..50000 &&
+            data.getInt(pos + 12) in 1..16 * 1024 * 1024) { "应用包目录太大或使用了不支持的 ZIP 格式。" }
+    }
+
+    private fun verify(zip: ZipFile, entry: ZipEntry, buffer: ByteArray, request: InstallRequest) {
+        val crc = CRC32()
+        var length = 0L
+        zip.getInputStream(entry).use { source ->
+            while (true) {
+                request.checkActive()
+                val n = source.read(buffer)
+                if (n < 0) break
+                length += n
+                require(length <= entry.size) { "文件大小超出应用包声明的长度。" }
+                crc.update(buffer, 0, n)
+            }
+        }
+        require(length == entry.size && crc.value == entry.crc) { "应用包校验失败，请重新获取文件。" }
+    }
+
+    private companion object {
+        const val ARM64 = 0x0100000c
+        const val MAX_BYTES = 2L * 1024 * 1024 * 1024
+        val lock = Any()
+        val active = mutableSetOf<File>()
+    }
+}

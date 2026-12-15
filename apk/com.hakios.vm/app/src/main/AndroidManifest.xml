@@ -11,6 +11,20 @@
         android:label="HakiOS"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity
+            android:name=".IpaActivity"
+            android:label="HakiOS · 导入 IPA"
+            android:exported="true"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-itunes-ipa" />
+                <data android:mimeType="application/x-ios-app" />
+            </intent-filter>
+        </activity>
+        <activity
             android:name=".MainActivity"
             android:enableOnBackInvokedCallback="true"
             android:exported="true"

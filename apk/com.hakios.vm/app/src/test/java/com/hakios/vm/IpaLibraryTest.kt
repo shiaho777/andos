@@ -1,0 +1,163 @@
+package com.hakios.vm
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InterruptedIOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class IpaLibraryTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val store by lazy { IpaLibrary(folder.root) }
+    private val app = "Payload/Orbit.app/"
+    private val binary = Base64.getDecoder().decode(
+        "YnBsaXN0MDDcAQIDBAUGBwgJCgsMDQ4PDhAREhQVFhcZXxATQ0ZCdW5kbGVEaXNwbGF5TmFtZV8QEkNGQnVuZGxl" +
+        "RXhlY3V0YWJsZV8QEkNGQnVuZGxlSWRlbnRpZmllclxDRkJ1bmRsZU5hbWVfEBNDRkJ1bmRsZVBhY2thZ2VUeXBl" +
+        "XxAaQ0ZCdW5kbGVTaG9ydFZlcnNpb25TdHJpbmdfEBpDRkJ1bmRsZVN1cHBvcnRlZFBsYXRmb3Jtc18QD0NGQnVu" +
+        "ZGxlVmVyc2lvbl8QEkxTUmVxdWlyZXNJUGhvbmVPU18QEE1pbmltdW1PU1ZlcnNpb25eVUlEZXZpY2VGYW1pbHle" +
+        "VUlMYXVuY2hTY3JlZW5qj2iQUwAgALcAIABPAHIAYgBpAHRVT3JiaXRfEBBvcmcuaGFraW9zLm9yYml0VEFQUExT" +
+        "MS4woRNYaVBob25lT1NRMQlUMTYuMKEYEAHQAAgAIQA3AEwAYQBuAIQAoQC+ANAA5QD4AQcBFgErATEBRAFJAU0B" +
+        "TwFYAVoBWwFgAWIBZAAAAAAAAAIBAAAAAAAAABoAAAAAAAAAAAAAAAAAAAFl")
+    private val xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+        <key>CFBundleIdentifier</key><string>org.hakios.orbit</string>
+        <key>CFBundleDisplayName</key><string>Orbit &amp; Sun</string>
+        <key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleExecutable</key><string>Orbit</string>
+        <key>CFBundleVersion</key><string>2</string>
+        <key>Other</key><dict><key>CFBundleIdentifier</key><string>other</string></dict>
+        </dict></plist>
+    """.trimIndent()
+    private val arm = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        .putInt(0xfeedfacf.toInt()).putInt(0x0100000c).putInt(0).putInt(2).array()
+
+    private fun ipa(info: ByteArray = xml.toByteArray(), exe: ByteArray = arm, extra: String? = null) =
+        ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { stream ->
+                fun add(path: String, data: ByteArray) {
+                    stream.putNextEntry(ZipEntry(path))
+                    stream.write(data)
+                    stream.closeEntry()
+                }
+                add(app + "Info.plist", info)
+                add(app + "Orbit", exe)
+                add(app + "PlugIns/Widget.appex/Info.plist", binary)
+                if (extra != null) add(extra, byteArrayOf(1))
+            }
+        }.toByteArray()
+
+    private fun stage(bytes: ByteArray) = store.prepare(bytes.inputStream(), InstallRequest())
+    private fun reject(bytes: ByteArray) {
+        assertThrows(IllegalArgumentException::class.java) { stage(bytes).close() }
+        assertTrue(folder.root.listFiles()!!.isEmpty())
+    }
+
+    @Test fun binaryAndXmlPreviewAndReplaceOnlyAfterConfirmation() {
+        val original = ipa(binary)
+        stage(original).use {
+            assertEquals(IpaInfo("org.hakios.orbit", "轨道 · Orbit", "1.0", "16.0"), it.info)
+            assertEquals(MessageDigest.getInstance("SHA-256").digest(original).hex(), it.sha256)
+            assertNull(it.previous)
+            assertTrue(store.items().isEmpty())
+            it.save()
+        }
+        val old = store.items().single()
+        val replacement = ipa()
+        stage(replacement).use {
+            assertEquals(old, it.previous)
+            assertEquals(IpaInfo("org.hakios.orbit", "Orbit & Sun", "2", null), it.info)
+        }
+        assertArrayEquals(original, old.file.readBytes())
+        stage(replacement).use { it.save() }
+        val saved = IpaLibrary(folder.root).items().single()
+        assertArrayEquals(replacement, saved.file.readBytes())
+        assertEquals("2", saved.info?.version)
+        assertThrows(IllegalStateException::class.java) { store.remove(old) }
+        store.remove(saved)
+        assertTrue(folder.root.listFiles()!!.isEmpty())
+    }
+
+    @Test fun staleApprovalCannotOverwriteAnotherImport() {
+        stage(ipa()).use { first ->
+            stage(ipa(binary)).use { it.save() }
+            assertThrows(IllegalStateException::class.java) { first.save() }
+        }
+        assertEquals("1.0", store.items().single().info?.version)
+    }
+
+    @Test fun cancellationAndFailedCopyDoNotTouchSavedArchive() {
+        val original = ipa()
+        stage(original).use { it.save() }
+        val request = InstallRequest()
+        assertThrows(InterruptedIOException::class.java) {
+            store.prepare(ipa(binary).inputStream(), request) { request.cancel() }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            store.prepare(original.inputStream(), InstallRequest()) { error("interrupted") }
+        }
+        assertArrayEquals(original, folder.root.listFiles()!!.single().readBytes())
+    }
+
+    @Test fun cleansAbandonedCopiesAndCanRemoveCorruptItems() {
+        File(folder.root, "unfinished.part").writeText("unfinished")
+        File(folder.root, "broken.ipa").writeText("broken")
+        val item = store.items().single()
+        assertNull(item.info)
+        store.remove(item)
+        assertTrue(folder.root.listFiles()!!.isEmpty())
+    }
+
+    @Test fun rejectsAmbiguousPackagesAndUnsafeNames() {
+        for (name in listOf("Payload/Second.app/Info.plist", "../outside", "/root", "Payload\\bad", "foo//bar"))
+            reject(ipa(extra = name))
+        reject(ipa(xml.replace("org.hakios.orbit", "../outside").toByteArray()))
+        reject(ipa(xml.replace("<string>Orbit</string>", "<string>Missing</string>").toByteArray()))
+        reject(ipa(xml.replace("APPL", "XPC!").toByteArray()))
+    }
+
+    @Test fun rejectsTruncatedArchiveAndBadCentralCrc() {
+        val bytes = ipa()
+        reject(bytes.copyOf(bytes.size - 4))
+        val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val pos = data.getInt(bytes.size - 6)
+        data.putInt(pos + 16, data.getInt(pos + 16) xor 1)
+        reject(bytes)
+    }
+
+    @Test fun rejectsSystemImageBeforeCopyingIt() {
+        val stream = ByteArray(1024 * 1024).inputStream()
+        assertThrows(IllegalArgumentException::class.java) {
+            store.prepare(stream, InstallRequest()) { fail("Non-ZIP data was copied") }
+        }
+        assertTrue(stream.available() > 0)
+        assertTrue(folder.root.listFiles()!!.isEmpty())
+    }
+
+    @Test fun rejectsBrokenOffsetsDuplicateKeysAndEntities() {
+        reject(ipa(binary.copyOf().apply { fill(0xff.toByte(), size - 8) }))
+        reject(ipa(xml.replace("<key>Other</key>", "<key>CFBundleIdentifier</key>").toByteArray()))
+        reject(ipa(xml.replace("1.0.dtd\">", "1.0.dtd\" [<!ENTITY test 'x'>]>").toByteArray()))
+    }
+
+    @Test fun checksArm64ThinAndUniversalExecutableHeaders() {
+        reject(ipa(exe = ByteArray(48)))
+        val intel = arm.copyOf().apply { this[4] = 7 }
+        reject(ipa(exe = intel))
+        val fat = ByteBuffer.allocate(112).putInt(0xcafebabe.toInt()).putInt(2)
+            .putInt(0x01000007).putInt(0).putInt(48).putInt(32).putInt(0)
+            .putInt(0x0100000c).putInt(0).putInt(80).putInt(32).putInt(0)
+            .put(intel).put(arm)
+        stage(ipa(exe = fat.array())).use { assertEquals("org.hakios.orbit", it.info.id) }
+        reject(ipa(exe = fat.putInt(36, Int.MAX_VALUE).array()))
+    }
+}

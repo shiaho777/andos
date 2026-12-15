@@ -47,6 +47,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
     val choose = action("选择镜像文件", true)
     val install = action("确认安装", true)
     val start = action(context.getString(R.string.start_ios), true)
+    val apps = action("管理 IPA 应用包")
     val secondary = action("更换镜像")
     val cancel = action("取消安装")
     val test = action(context.getString(R.string.xnu_self_test))
@@ -104,7 +105,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         header.addView(action("帮助").apply {
             setOnClickListener {
                 AlertDialog.Builder(activity).setTitle("准备系统镜像")
-                    .setMessage("在电脑上按项目说明运行 make fetch 和 make images，将 userland/system.apfs 传到手机。也可以用 GZIP 压缩，或制作仅含 system.apfs 的 ZIP。\n\n应用会在手机上解压并校验镜像。原始 IPSW、DMG 和 IPA 不能直接安装。请使用你有权使用的镜像。\n\n安装后，启动 iOS 仍需要系统允许应用使用 KVM。")
+                    .setMessage("在电脑上按项目说明运行 make fetch 和 make images，将 userland/system.apfs 传到手机。也可以用 GZIP 压缩，或制作仅含 system.apfs 的 ZIP。\n\n应用会在手机上解压并校验镜像。原始 IPSW 和 DMG 不能直接安装。IPA 请从「管理 IPA 应用包」导入。请使用你有权使用的文件。\n\n安装后，启动 iOS 仍需要系统允许应用使用 KVM。")
                     .setPositiveButton("知道了", null).show()
             }
         })
@@ -129,7 +130,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         meter.progressTintList = ColorStateList.valueOf(primary)
         column.addView(meter, row(14))
         column.addView(progress, row(6))
-        for (button in listOf(choose, install, start, secondary, cancel)) column.addView(button, row(12))
+        for (button in listOf(choose, install, start, secondary, cancel, apps)) column.addView(button, row(12))
         column.addView(notice, row(12))
         column.addView(message, row(12))
         column.addView(metalPreview, row(12).apply { height = dp(180) })
@@ -252,6 +253,8 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         secondary.text = if (ready) "更换镜像" else "返回"
         cancel.visibility = if (busy) VISIBLE else GONE
         cancel.isEnabled = !cancelling
+        apps.visibility = if (busy || reviewing) GONE else VISIBLE
+        apps.isEnabled = idle
         notice.text = when {
             !enough -> "存储空间不足，请释放空间后重试。"
             state == null && !checking -> "未能检查设备，请在高级选项中重新自检。"
@@ -278,7 +281,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         metal.isEnabled = idle && !reviewing
         guestMetal.isEnabled = idle && ready && state?.runtimeAvailable == true
         avf.isEnabled = idle && state != null && state.avfIssue == null && !reviewing
-        for (button in listOf(choose, install, start, secondary, cancel, compatibility, metalBoard, metal, guestMetal, test, avf)) {
+        for (button in listOf(choose, install, start, secondary, cancel, apps, compatibility, metalBoard, metal, guestMetal, test, avf)) {
             button.alpha = if (button.isEnabled) 1f else .48f
         }
     }
