@@ -20,8 +20,11 @@ internal data class WindowApp private constructor(
         val ORBIT = WindowApp("org.hakios.orbit", "Orbit", "轨道切换", 750, 1624, WindowTap(375, 884), null)
         val samples = listOf(ATLAS, ORBIT)
 
+        fun validBundle(bundle: String) = bundle.length <= 200 &&
+            bundle.split('.').all { it.matches(Regex("[A-Za-z0-9-]+")) }
+
         fun developer(bundle: String, title: String, width: Int, height: Int, digest: String): WindowApp {
-            require(bundle.length <= 200 && bundle.split('.').all { it.matches(Regex("[A-Za-z0-9-]+")) })
+            require(validBundle(bundle))
             require(!bundle.startsWith("com.apple.", true) && samples.none { it.bundle.equals(bundle, true) })
             require(title.isNotBlank() && title.length <= 200 && title.none { it.isISOControl() })
             require(width in 1..1024 && height in 1..1024 && digest.matches(Regex("[a-f0-9]{64}")))

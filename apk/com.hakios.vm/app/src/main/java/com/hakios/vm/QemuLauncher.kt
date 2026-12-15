@@ -88,6 +88,14 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         UserspaceRuntime.verify(context, disk, panel, selected, verifyMotion, progress)
     }
 
+    internal fun savedUserspaceApps() = synchronized(runtimeLock) {
+        UserspaceStorage(context.noBackupFilesDir).recover()
+    }
+
+    internal fun clearUserspaceData(bundle: String) = synchronized(runtimeLock) {
+        UserspaceStorage(context.noBackupFilesDir).clear(bundle)
+    }
+
     internal fun installedApps(cancelled: () -> Boolean): List<SavedApp> = synchronized(runtimeLock) {
         val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
         val image = SystemImage(disk, cancelled = cancelled)

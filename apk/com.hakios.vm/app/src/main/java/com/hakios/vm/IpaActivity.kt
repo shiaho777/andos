@@ -202,7 +202,10 @@ class IpaActivity : Activity() {
     }
 
     private fun refresh(after: () -> Unit = {}) {
-        runJob(null, false, { store.items() to WindowCatalog.load(this) }) { (files, catalog) ->
+        runJob(null, false, {
+            val saved = if (BuildConfig.USERSPACE) QemuLauncher(this).savedUserspaceApps() else emptyList()
+            Triple(store.items(), WindowCatalog.load(this), saved)
+        }) { (files, catalog, saved) ->
             showingInstalled = false
             switchList.text = "查看 iOS 已安装应用"
             choose.visibility = View.VISIBLE
@@ -220,7 +223,7 @@ class IpaActivity : Activity() {
                 line.addView(label(name, 18f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
                 line.addView(action("删除") {
                     show(AlertDialog.Builder(this).setTitle("删除应用包？")
-                        .setMessage("只删除 HakiOS 中的「$name」副本。源文件和 iOS 用户数据会保留。")
+                        .setMessage("只删除 HakiOS 中的「$name」副本。源文件和应用数据会保留。")
                         .setNegativeButton("取消", null)
                         .setPositiveButton("删除") { _, _ ->
                             runJob("正在删除…", false, { store.remove(file) }) {
@@ -238,7 +241,7 @@ class IpaActivity : Activity() {
                         card.addView(action("核对并运行 · 无 KVM（实验）", true) {
                             if (window.sample) select(file, install = false, userspace = true)
                             else show(AlertDialog.Builder(this).setTitle("运行已登记的开发应用？")
-                                .setMessage("${window.title}\n${window.bundle}\n\n此应用与 HakiOS 共享 Android 权限，可以访问应用内数据。请仅运行自己构建并信任的版本。")
+                                .setMessage("${window.title}\n${window.bundle}\n\n此应用与 HakiOS 共享 Android 权限，可以访问应用内数据。请仅运行自己构建并信任的版本。应用文件按包标识保留，可在应用包列表底部清除。")
                                 .setNegativeButton("取消", null)
                                 .setPositiveButton("核对并运行") { _, _ -> select(file, install = false, userspace = true) })
                         }, row(12))
@@ -252,6 +255,23 @@ class IpaActivity : Activity() {
                     card.addView(action("仅传入临时目录") { select(file, false) }, row(6))
                 }
                 items.addView(card, row(10))
+            }
+            if (saved.isNotEmpty()) {
+                items.addView(label("无 KVM 应用数据", 16f, Color.WHITE, true), row(18))
+                for (bundle in saved) {
+                    val name = catalog.find { it.bundle == bundle }?.title ?: bundle
+                    items.addView(action("清除「$name」的数据") {
+                        show(AlertDialog.Builder(this).setTitle("清除无 KVM 应用数据？")
+                            .setMessage("$name\n$bundle\n\n将永久删除这个应用在无 KVM 模式下保存的数据。IPA 和虚拟机数据会保留。")
+                            .setNegativeButton("取消", null)
+                            .setPositiveButton("清除") { _, _ ->
+                                runJob("正在清除…", false, { QemuLauncher(this).clearUserspaceData(bundle) }) {
+                                    message("已清除「$name」的数据")
+                                    refresh()
+                                }
+                            })
+                    }, row(8))
+                }
             }
             after()
         }

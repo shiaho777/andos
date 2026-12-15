@@ -41,8 +41,9 @@ internal object UserspaceRuntime {
         }
         val kernel = File(context.applicationInfo.nativeLibraryDir, "libhakios_userspace.so")
         check(kernel.canExecute()) { "需要 ARM64 用户空间运行时。" }
-        val work = context.noBackupFilesDir.resolve("userspace-probe")
-        check(work.deleteRecursively()) { "无法清理上次自检文件。" }
+        val storage = UserspaceStorage(context.noBackupFilesDir)
+        val persistent = imported?.takeIf { panel != null && !it.sample }
+        val work = storage.start(persistent)
         val index = context.assets.open("userspace/index.json").bufferedReader().use { JSONObject(it.readText()) }
         check(index.optString("windowFormat") == "rgba-v2" && index.optString("windowInput") == "input-v3") {
             "窗口运行库版本过旧，请使用 tools/userspace/build.py 重新构建。"
@@ -133,6 +134,7 @@ internal object UserspaceRuntime {
                     repeat(if (app.sample) 4 else 1) { add("UIKit frame $it OK") }
                     add("UIKit shutdown OK $request")
                 }
+                storage.prepareHome(root)
                 WindowStream(root.resolve("private/var/tmp/window.rgba"), app).use { stream ->
                     execute(kernel, work, root, executable, request, expected, app.viewport) { process ->
                         WindowFrames(app, process, stream).run(panel, verifyMotion)
@@ -142,11 +144,12 @@ internal object UserspaceRuntime {
                 when (app) {
                     WindowApp.ATLAS -> atlasReport(root, request)
                     WindowApp.ORBIT -> "${app.width / 2} × ${app.height / 2} 点 · 已验证入轨和返回"
-                    else -> "${app.width / 2} × ${app.height / 2} 点 · 已验证首帧和退出"
+                    else -> if (persistent != null) "应用写入主目录的文件已保留。" else
+                        "${app.width / 2} × ${app.height / 2} 点 · 已验证首帧和退出"
                 }
             }
         } finally {
-            if (!work.deleteRecursively()) Log.w(TAG, "Temporary files remain")
+            storage.finish(persistent)
         }
     }
 
@@ -167,7 +170,8 @@ internal object UserspaceRuntime {
         val log = work.resolve("probe.log")
         val command = mutableListOf(kernel.absolutePath, "--root", root.absolutePath)
         if (viewport != null) {
-            command.addAll(listOf("-e", "HAKIOS_VIEWPORT=$viewport", "-e", "DYLD_INSERT_LIBRARIES=$WINDOW"))
+            command.addAll(listOf("-e", "HAKIOS_VIEWPORT=$viewport", "-e", "DYLD_INSERT_LIBRARIES=$WINDOW",
+                "-e", "CFFIXED_USER_HOME=${UserspaceStorage.HOME}"))
         }
         val process = ProcessBuilder(command + listOf(executable, token))
             .directory(work).redirectErrorStream(true).redirectOutput(log).start()

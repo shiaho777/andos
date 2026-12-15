@@ -1,3 +1,4 @@
+import argparse
 from io import BytesIO
 import re
 import subprocess
@@ -56,9 +57,22 @@ def key(code):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--restored", action="store_true", help="Check the saved postcard after a relaunch")
+    args = parser.parse_args()
     initial = state(None, False)
     original = screenshot(initial)
     color(original, 295, 188, "ffffff")
+    if args.restored:
+        color(original, 270, 50, "87d5b1")
+        tap(initial, 142, 189)
+        place = state("杭Wet", True)
+        tap(place, 130, 300)
+        state("Lake day", True)
+        key("ENTER")
+        state(None, False)
+        print("Postcard passed restored status, Unicode place and note")
+        return
     color(original, 270, 50, "e4e7df")
     tap(initial, 142, 189)
     place = state("杭州", True)
@@ -94,7 +108,7 @@ def main():
     check(ImageChops.difference(original.crop(box), result.crop(box)).getbbox(), "Preview did not update")
     tap(closed, 173, 502)
     color(screenshot(closed), 270, 50, "87d5b1")
-    print("Postcard passed keyboard visibility, Unicode, deletion, field switch, validation, preview and submit")
+    print("Postcard passed keyboard visibility, Unicode, deletion, field switch, validation, preview and save")
 
 
 if __name__ == "__main__":

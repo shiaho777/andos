@@ -64,9 +64,36 @@ static UIColor *ink(unsigned rgb) {
     return field.text.length > 0;
 }
 
+- (NSURL *)fileURL {
+    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    return [documents URLByAppendingPathComponent:@"Postcard.json"];
+}
+
+- (void)showSaved:(BOOL)saved error:(NSString *)error {
+    self.status.text = saved ? @"已保存" : error;
+    self.status.backgroundColor = ink(saved ? 0x87d5b1 : 0xff9986);
+}
+
+- (void)restore {
+    NSURL *file = self.fileURL;
+    if (!file || ![NSFileManager.defaultManager fileExistsAtPath:file.path]) return;
+    NSData *data = [NSData dataWithContentsOfURL:file];
+    id card = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    BOOL valid = [card isKindOfClass:NSDictionary.class] && [card[@"place"] isKindOfClass:NSString.class]
+        && [card[@"note"] isKindOfClass:NSString.class];
+    if (valid) {
+        self.place.text = card[@"place"];
+        self.note.text = card[@"note"];
+    }
+    [self showSaved:valid error:@"读取失败"];
+}
+
 - (void)finish {
-    self.status.text = @"已完成";
-    self.status.backgroundColor = ink(0x87d5b1);
+    NSURL *file = self.fileURL;
+    NSDictionary *card = @{@"place": self.place.text ?: @"", @"note": self.note.text ?: @""};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:card options:0 error:nil];
+    BOOL saved = file && [data writeToURL:file options:NSDataWritingAtomic error:nil];
+    [self showSaved:saved error:@"保存失败"];
 }
 
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
@@ -87,12 +114,13 @@ static UIColor *ink(unsigned rgb) {
     [self label:@"预览" box:CGRectMake(24, 354, 120, 24) size:14 color:0x52645e];
     self.preview = [self label:@"" box:CGRectMake(24, 382, width - 48, 60) size:19 color:0x193b39];
     self.preview.numberOfLines = 2;
+    [self restore];
     [self update];
     UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
     button.backgroundColor = ink(0x156454);
     button.frame = CGRectMake(22, 470, width - 44, 62);
     button.layer.cornerRadius = 16;
-    [button setTitle:@"完成明信片" forState:UIControlStateNormal];
+    [button setTitle:@"保存明信片" forState:UIControlStateNormal];
     [button addTarget:self action:@selector(finish) forControlEvents:UIControlEventTouchUpInside];
     [self.window.rootViewController.view addSubview:button];
     [self.window makeKeyAndVisible];

@@ -9,7 +9,7 @@
 | [Atlas](../tools/userspace/Atlas.m) | 336 × 392 点 | 读取中文路线，显示 4.15 公里，切换「开始徒步」和「结束徒步」 |
 | [Orbit](../tools/android/fixtures/Orbit.m) | 375 × 812 点 | 点按「Tap to launch」，背景从靛蓝变成青绿，按钮变为「In orbit」。再次点按恢复 |
 
-无 KVM 运行使用临时目录，退出后清除应用数据。常规安装、持久化和 SpringBoard 仍走 XNU 虚拟机。
+从应用包列表手动启动已登记的开发应用时，HakiOS 会[保留应用主目录](#管理无-kvm-应用数据)。内置示例和 Android 仪器测试使用临时目录。常规安装和 SpringBoard 仍走 XNU 虚拟机。
 
 ## 程序与窗口如何启动
 
@@ -88,6 +88,16 @@ cd apk/com.hakios.vm
 3. 验证通过后运行导入的副本。退出后临时系统目录会被删除，应用包仍保留在列表中。
 
 按钮按应用标识显示。开发应用须确认共享权限提示并匹配登记时的完整文件摘要。内置示例的导入包则会检查整个归档的条目数、每个条目的完整路径、大小和解压内容的 SHA-256。允许 ZIP 时间戳、排列顺序和压缩方式不同。主程序、资源或签名发生变化，即使包名和版本号相同也会拒绝运行。此时可用当前构建输出的 IPA 再试。校验失败会直接报告错误。
+
+### 管理无 KVM 应用数据
+
+手动运行的开发应用可以通过 Foundation 的标准目录接口读写文件。HakiOS 为每个应用标识准备独立的 `/var/root`，包括 `Documents`、`Library/Application Support`、`Library/Preferences` 和 `Library/Caches`。Android 端文件位于 HakiOS 私有的 `no_backup/userspace-apps/<应用标识>/root/var/root`，不参与系统自动备份。
+
+- 文件直接写入主目录。强制停止 HakiOS 后，已成功写入的文件仍可读取。未保存的编辑不会自动恢复。退出时会清除应用程序副本、系统库、窗口帧和临时目录。若进程中断，下次打开应用包列表或启动用户空间运行时会回收残留的临时文件。
+- 删除导入的 IPA 会保留主目录。重新导入原包，或登记并验证同一标识的新版本后，可继续使用已有文件。更换应用来源前请先核实开发者，应用标识本身不能证明开发者身份。
+- 在「管理 IPA 应用包」底部找到「无 KVM 应用数据」，选择对应应用并确认清除。此操作无法撤销，会保留 IPA、其他应用的文件和 XNU 虚拟机数据。清除 HakiOS 的 Android 应用存储或卸载 HakiOS 会同时移除所有主目录。
+
+这里仅保证主目录内的普通文件跨会话保留。尚未验证 `NSUserDefaults` 和钥匙串。应用仍与 HakiOS 共享 Android 权限，独立目录无法提供安全隔离。请仅运行自己构建并信任的开发应用。
 
 ### 自动验证
 
@@ -169,15 +179,23 @@ cd apk/com.hakios.vm
 ./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug
 ```
 
-安装 APK 并导入登记的 `Postcard.ipa`，从应用包列表启动。点按「旅行地点」，编辑栏应显示「杭州」。修改地点后切换到「一句话」，预览应随文字更新。该示例拒绝井号、超过 24 个 UTF-16 代码单元的内容和空白字段的回车提交。键盘完成键结束编辑，点「完成明信片」后状态变为「已完成」。示例不发送内容。
+安装 APK 并导入登记的 `Postcard.ipa`，从应用包列表启动。首次打开时点按「旅行地点」，编辑栏应显示「杭州」。修改地点后切换到「一句话」，预览应随文字更新。该示例拒绝井号、超过 24 个 UTF-16 代码单元的内容和空白字段的回车提交。键盘完成键结束编辑，点「保存明信片」后，应用通过 `NSDocumentDirectory` 定位文稿目录，原子写入 `Postcard.json`。写入成功后状态变为「已保存」。再次启动时，应用会从文件恢复地点和留言。示例不发送内容。
 
-在启用了屏幕键盘的 Android 测试设备上，保持刚打开的 Postcard 窗口在前台。在装有 Pillow 的主机上，从仓库根目录运行[自动检查](../tools/userspace/check_keyboard.py)。
+在启用了屏幕键盘的 Android 测试设备上，使用尚未保存过明信片的测试副本，保持刚打开的 Postcard 窗口在前台。在装有 Pillow 的主机上，从仓库根目录运行[自动检查](../tools/userspace/check_keyboard.py)。
 
 ```sh
 python3 tools/userspace/check_keyboard.py
 ```
 
-测试使用 ADB 发送按键和点按，读取 Android 界面树、键盘状态和截图，检查中文初始值、删除和中间编辑、切换字段后的内容、输入校验、收起与重开键盘、视口恢复、预览和完成按钮。测试期间请勿切换应用。
+测试使用 ADB 发送按键和点按，读取 Android 界面树、键盘状态和截图，检查中文初始值、删除和中间编辑、切换字段后的内容、输入校验、收起与重开键盘、视口恢复、预览和保存按钮。测试期间请勿切换应用。
+
+保存测试通过后退出并重新启动 Postcard。也可在专用测试设备上先执行 `adb shell am force-stop com.hakios.vm`，再打开 HakiOS 并启动同一应用。保持窗口在前台，运行以下命令检查保存状态和两个字段的实际内容。
+
+```sh
+python3 tools/userspace/check_keyboard.py --restored
+```
+
+若要重复首次启动测试，可在应用包列表底部清除 Postcard 的测试数据。
 
 ## 镜像和兼容性边界
 
