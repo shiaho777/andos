@@ -44,7 +44,7 @@ open "$work/board/springboard.ppm"
 
 测试遍历全部 1,101 个名称，检查顶点和片元函数类型、颜色附件以及重复读取时的描述符独立性。表中最后一列列出了实际创建的状态。测试还检查文件缺失、长度正确但摘要错误、名称不存在、请求计算管线、禁止特化和两种不支持的渲染状态。成功时 `guest.log` 会出现 `reims: pipeline libraries verified`。这项测试没有逐条绘制全部管线。
 
-在 `--springboard` 测试中，日志必须确认 QuartzCore 创建了命名管线。`--widgets` 还要求 RenderBox 创建命名管线、FitnessWidget 向 launchd 报到，并检查天气、日历像素。即使命令缓冲区返回成功，宿主报告 `rt-refused-metal` 或缺少管线状态也会让测试失败。以下两种情况会返回错误，让系统框架改用其他管线。
+在 `--springboard` 测试中，日志必须确认 QuartzCore 创建了命名管线。`--widgets` 还要求 RenderBox 创建命名管线、FitnessWidget 向 launchd 报到，并检查天气、日历和活动圆环的像素。即使命令缓冲区返回成功，宿主报告 `rt-refused-metal` 或缺少管线状态也会让测试失败。以下两种情况会返回错误，让系统框架改用其他管线。
 
 - QuartzCore 使用 `fixed_vert_lph_gen` 的通用管线在测试中出现了后续请求超时。该路径可以读出描述符，创建命名状态时会要求框架改用特化版本。日志中仍可能出现单条 `Metal failed to load render pipeline`。如果回退也未能构建管线，测试会失败。
 - RenderBox 的 `34121e00000000:1` 从双平面颜色附件读取已有像素。当前转换器拒绝在这种情况下使用格式 542。驱动让 RenderBox 回退，保留其他绘制中双平面纹理的使用。
@@ -53,7 +53,18 @@ open "$work/board/springboard.ppm"
 
 用同一份含 ActivityRingsUI 着色器的系统盘对照验证。原加载器会因缺少 `functions` 返回空管线，宿主只打印一次 `a draw with no pipeline state set`，但汇总计数为 `rt-refused-metal 18`。在测试中跟踪命令队列，修复后 12 次使用 180 个索引、3 次使用 6 个索引、3 次使用 42 个索引的绘制都绑定了管线，宿主未再报告拒绝。
 
-Mac HVF 连接 API 35 ARM64 模拟器的 Vulkan 宿主，两次冷启动分别提交 139 帧和 150 帧，收到 168 次和 180 次成功的命令完成回报。两次都验证了天气和日历内容。默认桌面没有显示活动圆环，这项验证不覆盖圆环的最终像素。
+### 活动圆环的像素回读
+
+默认首屏显示天气和日历，FitnessWidget 会在后台生成圆环纹理。只有 `--widgets` 会启用[圆环回读](../tools/reims/ring_readback.hpp)。转发器在每个 Metal 会话内跟踪 `ARUIRingsEmptyState` 和 `ARUIRingsFillState`，识别向同一张 BGRA8 纹理提交的三次 180 索引绘制。它跟随扩展自身的纹理到缓冲区复制命令，核对目标缓冲区在共享堆中的范围，等对应的命令缓冲区完成后再取像素。
+
+输出目录的 `rings.bgra` 按完成顺序保存每次回读。每条记录以一个字节 `E` 或 `F` 开头，后面是 258 × 258 个紧密排列的 BGRA 像素。测试要求两种记录都出现，逐张检查三圈的颜色、透明度、圆心、间隙、背景和六条边缘的抗锯齿覆盖。边缘允许 1.5 像素的偏差，各通道允许 2 个量化级的误差。
+
+| 管线 | 首次启动时的环内 BGRA | 首张纹理的透明度预览 |
+|---|---|---|
+| 空环 | 38, 38, 38, 38 | `rings-empty-alpha.pgm` |
+| 填充 | 0, 0, 0, 255 | `rings-fill-alpha.pgm` |
+
+Mac HVF 连接 API 35 ARM64 模拟器的 Vulkan 宿主，三次冷启动各读回三张空环纹理、一张填充纹理，三份原始记录逐字节一致。该测试覆盖 iOS 16.5 首次启动时的离屏纹理。它没有验证带用户健康数据的彩色圆环或圆环在桌面的最终合成。运行 `python3 -B tools/reims/test_ring_readback.py` 可以离线检查缺帧、截断、缺圈、颜色错误和边缘异常。
 
 ## 连接 Android 验证命令队列和回读
 

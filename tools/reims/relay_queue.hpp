@@ -1,5 +1,6 @@
 #pragma once
 #include "mirror.h"
+#include "ring_readback.hpp"
 #include <map>
 
 struct RelayQueue {
@@ -33,7 +34,7 @@ struct RelayQueue {
         }
     }
 
-    void finish(HkMirror &mirror)
+    void finish(HkMirror &mirror, RingReadback *rings = nullptr)
     {
         auto *tx = ring(mirror, submit, txSize);
         auto *rx = ring(mirror, complete, rxSize);
@@ -65,6 +66,7 @@ struct RelayQueue {
                     cb.op_bytes == length - sizeof(cb) && cb.queue_obj_id == id &&
                     pending.emplace(cb.cb_obj_id, seqno).second,
                     "queue command identity");
+            if (rings) rings->commands(cb.cb_obj_id, data + sizeof(cb), length - sizeof(cb));
         });
         for (unsigned i = 0; i < 6500; ++i) {
             scan(rx, received, rxSize, [&](const uint8_t *data, uint32_t type, uint32_t length) {
@@ -73,6 +75,7 @@ struct RelayQueue {
                 auto event = readValue<RgfxCbComplete>(data);
                 auto entry = pending.find(event.cb_obj_id);
                 require(entry != pending.end() && entry->second == event.header.seqno, "completion identity");
+                if (rings) rings->complete(mirror, event);
                 pending.erase(entry);
                 fprintf(stderr, "reims host completed id=%llu seq=%llu status=%u error=%u\n",
                         static_cast<unsigned long long>(event.cb_obj_id),
@@ -139,7 +142,7 @@ struct RelayMemory {
         it->received = posted;
     }
 
-    uint64_t update(Link &link, const linkabi::Request &rq, const linkabi::Reply &rp)
+    uint64_t update(Link &link, const linkabi::Request &rq, const linkabi::Reply &rp, RingReadback *rings)
     {
         if (rp.result) return 0;
         const auto &in = rq.in;
@@ -161,7 +164,7 @@ struct RelayMemory {
             if (rp.out[0] == RGFX_STATUS_OK) {
                 require(in[3] <= UINT32_MAX && in[4] <= UINT32_MAX, "queue sizes");
                 queues.push_back({in[0], in[1], in[2], static_cast<uint32_t>(in[3]), static_cast<uint32_t>(in[4])});
-                queues.back().finish(mirror);
+                queues.back().finish(mirror, rings);
             }
             break;
         case kRgfxAccelMethodQueueDestroy:
@@ -171,7 +174,7 @@ struct RelayMemory {
         case kRgfxAccelMethodDoorbell:
             for (auto &queue : queues) {
                 if (queue.submit == (in[0] & ~uint64_t{RGFX_DOORBELL_ASKS})) {
-                    queue.finish(mirror);
+                    queue.finish(mirror, rings);
                     return queue.complete;
                 }
             }

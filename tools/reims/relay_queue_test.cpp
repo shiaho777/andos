@@ -8,7 +8,7 @@
 #include <sys/mman.h>
 #include <vector>
 #include "gpu_link.h"
-#include "reims_graphics_wire.h"
+#include "wire_bytes.hpp"
 #include "RgfxUserClientABI.hpp"
 
 namespace linkabi = idroid::gpulink;
@@ -19,18 +19,99 @@ static void require(bool ok, const char *reason)
     if (!ok) throw reason;
 }
 
-template <typename T>
-static T readValue(const uint8_t *p)
-{
-    T result;
-    memcpy(&result, p, sizeof(result));
-    return result;
-}
-
 #include "relay_queue.hpp"
+
+static void testRingReadback()
+{
+    constexpr uint32_t size = 258 * 258 * 4;
+    constexpr uint64_t base = HK_REIMS_FIRST_BLOCK;
+    HkMirror mirror{};
+    std::vector<uint8_t> pixels((size + 64 + HK_REIMS_PAGE - 1) & ~(HK_REIMS_PAGE - 1));
+    mirror.limit = base + pixels.size();
+    assert(hk_add(&mirror, base, pixels.size(), pixels.data()));
+    pixels[64] = 123;
+    FILE *out = tmpfile();
+    assert(out);
+    RingReadback rings(out);
+    auto submit = [&](auto &record, uint32_t type) {
+        record.header.type = type;
+        rings.submit(reinterpret_cast<const uint8_t *>(&record), sizeof(record));
+    };
+    RgfxHeapOverHostMemory heap{};
+    heap.obj_id = 10;
+    heap.region_offset = base;
+    heap.size_bytes = pixels.size();
+    submit(heap, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+    RgfxBufferAtOffset buffer{};
+    buffer.obj_id = 11;
+    buffer.heap_obj_id = heap.obj_id;
+    buffer.offset = 64;
+    buffer.length = size;
+    submit(buffer, RGFX_CMD_BUFFER_AT_OFFSET);
+    RgfxTextureCreate texture{};
+    texture.obj_id = 12;
+    texture.desc.width = texture.desc.height = 258;
+    texture.desc.pixel_format = 80;
+    submit(texture, RGFX_CMD_TEXTURE_CREATE);
+    struct Pipeline {
+        RgfxRenderPipelineCreate create;
+        char label[24];
+    } pipeline{{}, "ARUIRingsFillState"};
+    pipeline.create.header.type = RGFX_CMD_RENDER_PIPELINE_CREATE;
+    pipeline.create.obj_id = 13;
+    pipeline.create.label_offset = offsetof(Pipeline, label);
+    pipeline.create.label_len = strlen(pipeline.label);
+    rings.submit(reinterpret_cast<const uint8_t *>(&pipeline), sizeof(pipeline));
+    RgfxRenderPassDesc pass{};
+    pass.color_count = 1;
+    RgfxRenderPassColorAttachment color{};
+    color.texture_obj_id = texture.obj_id;
+    Bytes ops;
+    encode(ops, RGFX_OP_ENCODER_BEGIN_RENDER, pass, color);
+    encode(ops, RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RgfxOpSetRenderPipelineState{pipeline.create.obj_id});
+    RgfxOpDrawIndexedPrimitives draw{};
+    draw.index_count = 180;
+    for (int i = 0; i < 3; ++i) encode(ops, RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES, draw);
+    encode(ops, RGFX_OP_ENCODER_END);
+    rings.commands(1, ops.data(), ops.size());
+    RgfxBlitOpCopyTextureToBuffer copy{};
+    copy.source_texture_obj_id = texture.obj_id;
+    copy.destination_buffer_obj_id = buffer.obj_id;
+    copy.source_size_width = copy.source_size_height = 258;
+    copy.source_size_depth = 1;
+    copy.destination_bytes_per_row = 258 * 4;
+    auto readback = [&] {
+        ops.clear();
+        encode(ops, RGFX_OP_ENCODER_BEGIN_BLIT);
+        encode(ops, RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER, copy);
+        encode(ops, RGFX_OP_ENCODER_END);
+        rings.commands(2, ops.data(), ops.size());
+    };
+    copy.destination_offset = 1;
+    try {
+        readback();
+        assert(false);
+    } catch (const char *failure) {
+        assert(!strcmp(failure, "ring readback bounds"));
+    }
+    copy.destination_offset = 0;
+    readback();
+    RgfxCbComplete event{};
+    event.cb_obj_id = 1;
+    rings.complete(mirror, event);
+    assert(ftell(out) == 0);
+    event.cb_obj_id = 2;
+    rings.complete(mirror, event);
+    assert(ftell(out) == size + 1);
+    rewind(out);
+    assert(fgetc(out) == 'F' && fgetc(out) == 123);
+    fclose(out);
+    hk_drop(&mirror, hk_find(&mirror, base, 1));
+}
 
 int main()
 {
+    testRingReadback();
     constexpr uint64_t base = HK_REIMS_FIRST_BLOCK;
     alignas(64) uint8_t data[HK_REIMS_PAGE] = {};
     HkMirror mirror{};

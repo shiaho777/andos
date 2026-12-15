@@ -1,8 +1,10 @@
 import argparse
+from bisect import bisect_left
 import concurrent.futures
 from contextlib import contextmanager
 import hashlib
 import json
+import math
 import re
 import secrets
 import select
@@ -226,7 +228,7 @@ until grep -q 'listening on @{name}' host.log; do
     i=$((i+1))
     sleep 0.1
 done
-./relay @{name} --relay
+./relay @{name} {"--relay-widgets" if args.widgets else "--relay"}
 """
     run(*adb, "shell", "mkdir", "-m", "700", remote)
     try:
@@ -252,6 +254,8 @@ done
                         if line.startswith(("gpu-host: device released", "gpu-host: quiesced ("))]
             if shutdown != ["gpu-host: device released", "gpu-host: quiesced (clean)"]:
                 raise RuntimeError(f"Vulkan host did not confirm device release and clean shutdown, see {log}")
+            if args.widgets:
+                run(*adb, "pull", remote + "/rings.bgra", args.out / "rings.bgra")
     finally:
         run(*adb, "shell", "rm", "-rf", remote)
     if args.springboard:
@@ -300,6 +304,42 @@ def check_board_shaders(disk, pipelines_only=False, widgets=False):
         container.close()
 
 
+def verify_rings(out):
+    side = 258
+    radii = (26, 54.5, 63.5, 92, 101, 129.5)
+    counts = {b"E": 0, b"F": 0}
+    with (out / "rings.bgra").open("rb") as capture:
+        while kind := capture.read(1):
+            pixels = capture.read(side * side * 4)
+            if kind not in counts or len(pixels) != side * side * 4:
+                raise RuntimeError(f"Malformed ActivityRingsUI readback in {out}")
+            name, opacity = ("empty", 38) if kind == b"E" else ("fill", 255)
+            edges = [0] * len(radii)
+            for i, (b, g, r, alpha) in enumerate(struct.iter_unpack("4B", pixels)):
+                x, y = i % side, i // side
+                radius = math.hypot(x + 0.5 - side / 2, y + 0.5 - side / 2)
+                color = alpha if kind == b"E" else 0
+                if abs(b - color) > 2 or abs(g - color) > 2 or abs(r - color) > 2 or alpha > opacity + 2:
+                    raise RuntimeError(f"Unexpected {name} ring color at ({x}, {y}) in {out}")
+                index = bisect_left(radii, radius - 1.5)
+                if index < len(radii) and radii[index] <= radius + 1.5:
+                    if 2 < alpha < opacity - 2:
+                        edges[index] += 1
+                else:
+                    expected = opacity if index % 2 else 0
+                    if abs(alpha - expected) > 2:
+                        raise RuntimeError(f"Unexpected {name} ring opacity at ({x}, {y}) in {out}")
+            if min(edges) < 20:
+                raise RuntimeError(f"Missing {name} ring edge coverage {edges} in {out}")
+            if not counts[kind]:
+                header = f"P5\n{side} {side}\n255\n".encode()
+                (out / f"rings-{name}-alpha.pgm").write_bytes(header + pixels[3::4])
+            counts[kind] += 1
+    if not all(counts.values()):
+        raise RuntimeError(f"Missing empty or filled ActivityRingsUI readback in {out}")
+    print(f"Verified ActivityRingsUI pixels across {counts[b'E']} empty and {counts[b'F']} filled textures")
+
+
 def verify_springboard(out, widgets=False):
     guest = (out / "guest.log").read_text(errors="replace")
     host = (out / "android.log").read_text(errors="replace")
@@ -323,6 +363,8 @@ def verify_springboard(out, widgets=False):
         raise RuntimeError(f"SpringBoard could not present accelerated frames, see {out}")
     if "rt-refused-metal" in host or "a draw with no pipeline state set" in host:
         raise RuntimeError(f"Metal runtime refused a command, see {out / 'android.log'}")
+    if widgets:
+        verify_rings(out)
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+)", host)
     if (len(completions) < 3 or host.count("reims host completed ") != len(completions) or
             len({c[0] for c in completions}) != len(completions) or
@@ -491,7 +533,7 @@ def main():
     parser = argparse.ArgumentParser(description="Test loading the reims Metal bundle in HakiOS on Apple Silicon")
     parser.add_argument("--android", metavar="SERIAL", help="Run Metal commands and verify Vulkan readback via adb")
     parser.add_argument("--springboard", action="store_true", help="Boot the packaged Metal SpringBoard image via HVF")
-    parser.add_argument("--widgets", action="store_true", help="Boot SpringBoard and wait for Weather and Calendar content")
+    parser.add_argument("--widgets", action="store_true", help="Check Weather, Calendar and FitnessWidget ring pixels")
     parser.add_argument("--pipelines", action="store_true", help="Exercise the iOS 16.5 Metal pipeline libraries")
     parser.add_argument("--kernel", type=Path, help="Boot a local XNU kernel in place of the APK kernel")
     parser.add_argument("--apk", type=Path, required=True)

@@ -16,11 +16,10 @@
 #include <vector>
 #include "gpu_link.h"
 #include "../../xnu/files/bsd/sys/hakios.reims.h"
-#include "reims_graphics_wire.h"
+#include "wire_bytes.hpp"
 #include "RgfxUserClientABI.hpp"
 
 namespace linkabi = idroid::gpulink;
-using Bytes = std::vector<uint8_t>;
 constexpr uint64_t page = 16384;
 constexpr uint32_t ringSize = 32768;
 constexpr uint32_t rgba8Unorm = 70;
@@ -35,21 +34,6 @@ static void require(bool ok, const char *reason)
         fprintf(stderr, "HakiOS Metal check failed: %s\n", reason);
         exit(1);
     }
-}
-
-template <typename T>
-static T readValue(const uint8_t *bytes)
-{
-    T value;
-    memcpy(&value, bytes, sizeof(value));
-    return value;
-}
-
-template <typename T>
-static void append(Bytes &bytes, const T &value)
-{
-    const auto *data = reinterpret_cast<const uint8_t *>(&value);
-    bytes.insert(bytes.end(), data, data + sizeof(value));
 }
 
 struct Link {
@@ -305,15 +289,6 @@ static void loadPipelines(Link &link, uint64_t library, uint64_t pipeline, uint6
     puts("compiled hakios_vertex and hakios_fragment");
 }
 
-template <typename... Fields>
-static void encode(Bytes &ops, uint16_t tag, const Fields &...fields)
-{
-    constexpr uint32_t size = (sizeof(RgfxOpHeader) + ... + sizeof(Fields));
-    static_assert(size % 8 == 0);
-    append(ops, RgfxOpHeader{tag, 0, size});
-    (append(ops, fields), ...);
-}
-
 static void execute(Link &link, Block &submit, Block &complete, uint64_t queue, uint64_t cb, const Bytes &ops)
 {
     RgfxCommandBuffer command{};
@@ -426,12 +401,13 @@ static void shareEvent(Link &link, HkReimsMessage &m)
 struct RelaySession {
     Link link;
     RelayMemory memory;
+    std::unique_ptr<RingReadback> rings;
     uint64_t texture = 0;
 
     RelaySession(const char *socket, const Link &device) : link(socket, device), memory(device.regionSize) {}
 };
 
-static int relay(const char *socket, Link &device)
+static int relay(const char *socket, Link &device, FILE *widgets)
 {
     HkReimsHello hello{HK_REIMS_MAGIC, HK_REIMS_VERSION, device.regionSize};
     require(fwrite(&hello, sizeof(hello), 1, stdout) == 1, "hello");
@@ -457,6 +433,7 @@ static int relay(const char *socket, Link &device)
         }
         if (!session) {
             session = std::make_unique<RelaySession>(socket, device);
+            if (widgets) session->rings = std::make_unique<RingReadback>(widgets);
             fprintf(stderr, "reims relay opened slot=%u client=%llu\n", m.slot,
                     static_cast<unsigned long long>(session->link.client));
         }
@@ -493,10 +470,11 @@ static int relay(const char *socket, Link &device)
         }
         linkabi::Request request{};
         auto reply = forwardMethod(link, m, request);
-        uint64_t producer = memory.update(link, request, reply);
+        uint64_t producer = memory.update(link, request, reply, session->rings.get());
         fprintf(stderr, "reims relay selector=%#x result=%#x input=%u output=%zu\n",
                 m.selector, reply.result, m.bytes, link.answer.size());
         if (!reply.result && m.selector == kRgfxAccelMethodSubmit && m.bytes >= sizeof(RgfxMsgHeader)) {
+            if (session->rings) session->rings->submit(m.data, m.bytes);
             uint32_t type = readValue<uint32_t>(m.data);
             if (type == RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN) {
                 require(link.answer.size() == sizeof(RgfxSizeAndAlign), "layout reply length");
@@ -528,9 +506,16 @@ int main(int argc, char **argv)
     require(argc == 3, "usage: host-check socket check.metallib");
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!strcmp(argv[2], "--vm")) return runVm(argv[1]);
-    bool bridge = !strcmp(argv[2], "--relay");
+    bool widgets = !strcmp(argv[2], "--relay-widgets");
+    bool bridge = widgets || !strcmp(argv[2], "--relay");
     Link link(argv[1], bridge);
-    if (bridge) return relay(argv[1], link);
+    if (bridge) {
+        FILE *output = widgets ? fopen("rings.bgra", "wbx") : nullptr;
+        require(!widgets || output, "open ring capture");
+        int result = relay(argv[1], link, output);
+        if (output) require(!fclose(output), "close ring capture");
+        return result;
+    }
     auto context = link.method(kRgfxAccelMethodOpenContext, {}, 6);
     const uint64_t base = context.out[1];
     require(base && base == context.out[0] << RGFX_CONTEXT_OBJ_ID_SHIFT && context.out[4] == link.regionSize,
