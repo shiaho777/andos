@@ -301,6 +301,29 @@ has_color(const unsigned char *fb, unsigned stride)
 	return colored > 1500;
 }
 
+static int
+has_widget_content(const unsigned char *fb, unsigned stride)
+{
+	unsigned sky = 0, weather_text = 0, weekday = 0, date = 0, agenda = 0;
+	for (unsigned y = 200; y < 508; y += 4) {
+		for (unsigned x = 136; x < 466; x += 4) {
+			const unsigned char *p = fb + y * stride + x * 4;
+			if (p[0] - p[2] > 55 && p[0] - p[1] > 20) sky++;
+			if (y >= 276 && y <= 432 && p[2] > 145 && p[1] > 155 && p[0] > 170) weather_text++;
+		}
+	}
+	if (sky < 4500 || weather_text < 55) return 0;
+	for (unsigned y = 168; y < 504; y += 4) {
+		for (unsigned x = 632; x < 932; x += 4) {
+			const unsigned char *p = fb + y * stride + x * 4;
+			if (y < 236 && p[2] > 165 && p[2] - p[1] > 75 && p[2] - p[0] > 55) weekday++;
+			if (y >= 236 && y <= 336 && p[0] < 110 && p[1] < 110 && p[2] < 110) date++;
+			if (y >= 364 && p[2] >= 90 && p[2] <= 212 && abs(p[2] - p[1]) < 18) agenda++;
+		}
+	}
+	return weekday >= 18 && date >= 20 && agenda >= 75;
+}
+
 static void
 write_panel(const unsigned char *fb)
 {
@@ -1427,6 +1450,7 @@ main(int argc, char **argv)
 	const char *reims = disk_boot ? getenv("HAKIOS_REIMS_FD") : NULL;
 	const char *panel_dir = reims ? getenv("HAKIOS_REIMS_PANEL") : NULL;
 	int metal_board = panel_dir && getenv("HAKIOS_REIMS_SPRINGBOARD");
+	int widgets = metal_board && getenv("HAKIOS_REIMS_WIDGETS");
 	unsigned fb_row = FB_ROW + (metal_board ? 8 : 0);
 	size_t fb_size = (fb_row * FB_HEIGHT + PAGE - 1) & ~(PAGE - 1);
 	if (disk_boot) {
@@ -1719,7 +1743,7 @@ main(int argc, char **argv)
 	vk_host_init();
 #endif
 	signal(SIGALRM, on_alarm);
-	alarm(root_pair && mem_size > 0x40000000ULL ? 420 : disk_boot || root_pair ? 90 : disk_path ? 45 : 25);
+	alarm(widgets ? 180 : root_pair && mem_size > 0x40000000ULL ? 420 : disk_boot || root_pair ? 90 : disk_path ? 45 : 25);
 	{
 	time_t draw_at = 0;
 	int saw_draw = 0;
@@ -1727,6 +1751,7 @@ main(int argc, char **argv)
 	uint32_t screen_seq = 0;
 	int board_ready = 0;
 	unsigned colored_frames = 0;
+	time_t widget_snapshot = time(NULL) + 30;
 	for (steps = 0; steps < 40000000; steps++) {
 		uint64_t esr, pc = 0;
 		uint32_t ec;
@@ -1750,7 +1775,15 @@ main(int argc, char **argv)
 				screen_seq = seq;
 				if (board_ready) {
 					snapped++;
-					colored_frames = has_color(fb, fb_row) ? colored_frames + 1 : 0;
+					int visible = has_color(fb, fb_row) && (!widgets || has_widget_content(fb, fb_row));
+					colored_frames = visible ? colored_frames + 1 : 0;
+					if (widgets && !visible && time(NULL) >= widget_snapshot) {
+						char path[PATH_MAX];
+						int n = snprintf(path, sizeof(path), "%s/widgets-pending.ppm", panel_dir);
+						if (n < 0 || (size_t)n >= sizeof(path)) die("widget path", -1);
+						write_panel_to(fb, path, fb_row);
+						widget_snapshot = time(NULL) + 30;
+					}
 				}
 			}
 			capture = colored_frames >= 3;
@@ -1762,6 +1795,7 @@ main(int argc, char **argv)
 			if (n < 0 || (size_t)n >= sizeof(path)) die("panel path", -1);
 			write_panel_to(fb, path, fb_row);
 			if (metal_board) {
+				if (widgets) fprintf(stderr, "\n[ok] Weather and Calendar content visible for three frames\n");
 				fprintf(stderr, "\n[ok] SpringBoard submitted %u display frames\n", snapped);
 				return 0;
 			}

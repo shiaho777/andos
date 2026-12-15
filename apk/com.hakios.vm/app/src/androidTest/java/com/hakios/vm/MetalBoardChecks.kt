@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
-internal fun Instrumentation.verifyMetalBoard() {
+internal fun Instrumentation.verifyMetalBoard(widgets: Boolean = false) {
     val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val activity = startActivitySync(intent) as MainActivity
     val launcher = QemuLauncher(targetContext)
@@ -20,9 +20,11 @@ internal fun Instrumentation.verifyMetalBoard() {
     var output: SoftwareScanout? = null
     var snapshot: Bitmap? = null
     var frames = 0
+    var widgetFrames = 0
+    val widgetPixels = if (widgets) IntArray(563 * 300) else null
     val timeout = thread {
         try {
-            Thread.sleep(900_000)
+            Thread.sleep(if (widgets) 1_200_000 else 900_000)
             launcher.stop()
         } catch (_: InterruptedException) {
             return@thread
@@ -41,8 +43,14 @@ internal fun Instrumentation.verifyMetalBoard() {
                         super.setImageBitmap(bitmap)
                         if (bitmap == null || snapshot != null) return
                         frames++
-                        if (!ready.get() || frames < 3 || !hasIcons(bitmap)) return
+                        if (!ready.get()) return
+                        if (widgetPixels != null) {
+                            widgetFrames = if (hasWidgetContent(bitmap, widgetPixels)) widgetFrames + 1 else 0
+                            if (widgetFrames < 3) return
+                        }
+                        if (frames < 3 || !hasIcons(bitmap)) return
                         snapshot = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                        if (widgets) Log.i("HakiOSMetal", "Weather and Calendar content visible at frame $frames")
                         launcher.closeAfterSave()
                     }
                 }
@@ -51,10 +59,23 @@ internal fun Instrumentation.verifyMetalBoard() {
             }
         }
         runOnMainSync { output?.pause() }
-        val image = checkNotNull(snapshot) { result }
+        val image = checkNotNull(snapshot) {
+            if (widgets && ready.get()) "未检测到连续三帧完整小组件，请检查 guest.log 中的扩展启动记录。$result" else result
+        }
         capture.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         Log.i("HakiOSMetal", "SpringBoard ${image.width}x${image.height}, $frames frames, $result")
         check(result == "已保存 iOS 数据") { result }
+        if (widgets) {
+            var createdSurface = false
+            val aborts = listOf("userabort: chronod[", "userabort: WeatherWidget[", "userabort: CalendarWidget")
+            targetContext.cacheDir.resolve("qemu/guest.log").forEachLine { line ->
+                if ("MiniIOSurface: chronod[" in line) createdSurface = true
+                check(aborts.none { it in line }) { "小组件进程异常退出。\n${line.take(512)}" }
+            }
+            check(createdSurface) {
+                "未确认小组件服务正常绘制，请检查 guest.log 和系统盘中的 RenderBox 着色器。"
+            }
+        }
     } finally {
         timeout.interrupt()
         runOnMainSync {
@@ -62,6 +83,43 @@ internal fun Instrumentation.verifyMetalBoard() {
             activity.finish()
         }
     }
+}
+
+private fun hasWidgetContent(bitmap: Bitmap, pixels: IntArray): Boolean {
+    if (bitmap.width != 563 || bitmap.height != 1218) return false
+    bitmap.getPixels(pixels, 0, 563, 0, 50, 563, 300)
+    val top = (0..80).firstOrNull { y ->
+        val pixel = pixels[y * 563 + 415]
+        minOf(Color.red(pixel), Color.green(pixel), Color.blue(pixel)) > 230
+    } ?: return false
+    var sky = 0
+    var weatherText = 0
+    var weekday = 0
+    var date = 0
+    var agenda = 0
+    for (y in 33 until 187 step 2) {
+        for (x in 68 until 233 step 2) {
+            val pixel = pixels[(top + y) * 563 + x]
+            val r = Color.red(pixel)
+            val g = Color.green(pixel)
+            val b = Color.blue(pixel)
+            if (b - r > 55 && b - g > 20) sky++
+            if (y in 71..149 && r > 145 && g > 155 && b > 170) weatherText++
+        }
+    }
+    if (sky < 4500 || weatherText < 55) return false
+    for (y in 17 until 185 step 2) {
+        for (x in 316 until 466 step 2) {
+            val pixel = pixels[(top + y) * 563 + x]
+            val r = Color.red(pixel)
+            val g = Color.green(pixel)
+            val b = Color.blue(pixel)
+            if (y < 51 && r > 165 && r - g > 75 && r - b > 55) weekday++
+            if (y in 51..101 && maxOf(r, g, b) < 110) date++
+            if (y >= 115 && r in 90..212 && abs(r - g) < 18) agenda++
+        }
+    }
+    return weekday >= 18 && date >= 20 && agenda >= 75
 }
 
 private fun hasIcons(bitmap: Bitmap): Boolean {

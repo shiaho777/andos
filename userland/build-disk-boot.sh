@@ -102,12 +102,36 @@ fi
 if [ "${HAKIOS_APK_LATENCY:-0}" = 1 ]; then
     timing_args="$timing_args apk_latency=1"
 fi
-python3 - "$work/root/redwood/LaunchDaemons" <<'PY'
+python3 - "$work/root/redwood/LaunchDaemons" "${7:-}" <<'PY'
 import plistlib
 import sys
 from pathlib import Path
 
 jobs = Path(sys.argv[1])
+if sys.argv[2]:
+    def widget_job(label, executable, services, **options):
+        path = jobs / (label + ".plist")
+        if path.exists():
+            return
+        job = {
+            "Label": label,
+            "ProgramArguments": ["/System/Library/PrivateFrameworks/" + executable],
+            "MachServices": dict.fromkeys(services, True),
+            "StandardErrorPath": "/dev/console",
+            "UserName": "mobile",
+            "EnablePressuredExit": True,
+            **options,
+        }
+        path.write_bytes(plistlib.dumps(job))
+
+    widget_job("com.apple.chronod", "ChronoCore.framework/Support/chronod",
+               ["com.apple.chronoservices", "com.apple.chrono.widgetcenterconnection"],
+               POSIXSpawnType="Interactive", ThrottleInterval=3)
+    widget_job("com.apple.email.maild", "EmailDaemon.framework/maild",
+               ["com.apple.email.maild"], POSIXSpawnType="Adaptive", EnableTransactions=True)
+    widget_job("com.apple.weatherd", "WeatherDaemon.framework/weatherd",
+               ["com.apple.weatherd.weatherkit"], ProcessType="Adaptive", EnableTransactions=True)
+
 path = jobs / "com.hakios.wifi.plist"
 job = plistlib.loads(path.read_bytes())
 job["ProgramArguments"][-1] = "virtio"

@@ -152,6 +152,7 @@ def wanted_file(path, size):
         if path in (
             'System/Library/Frameworks/QuartzCore.framework/default.metallib',
             'System/Library/Frameworks/MetalPerformanceShaders.framework/Frameworks/MPSImage.framework/default.metallib',
+            'System/Library/PrivateFrameworks/RenderBox.framework/default.metallib',
             'System/Library/PrivateFrameworks/SiriUICore.framework/default.metallib',
         ):
             return True

@@ -244,7 +244,7 @@ done
     finally:
         run(*adb, "shell", "rm", "-rf", remote)
     if args.springboard:
-        verify_springboard(args.out)
+        verify_springboard(args.out, args.widgets)
     else:
         verify_android(args.out)
 
@@ -254,6 +254,8 @@ def check_board_shaders(disk):
         "Frameworks/QuartzCore.framework": "d7cdaaaf3e496bbed67ca83193075e2e0f040aee6567a278587cd81dbd5c4eb9",
         "Frameworks/MetalPerformanceShaders.framework/Frameworks/MPSImage.framework":
             "1d7052b40e8e1dcb4cd918039636626f233b7e5d516cb123dc5054ad84afe30d",
+        "PrivateFrameworks/RenderBox.framework":
+            "e8f7055c1603842bd8c63b5e2e2b1687db34b29008816977dd7409f71a29c2aa",
         "PrivateFrameworks/SiriUICore.framework":
             "8238c879231e88a6f538ff1c963a18879fa6039990e673046876ea1043d4bd17",
     }
@@ -272,13 +274,17 @@ def check_board_shaders(disk):
         container.close()
 
 
-def verify_springboard(out):
+def verify_springboard(out, widgets=False):
     guest = (out / "guest.log").read_text(errors="replace")
     host = (out / "android.log").read_text(errors="replace")
     required = ["Darwin Bootstrapper Version", "MiniIOSurface: SpringBoard[", "MiniIOSurface: backboardd[",
                 "hakios: the server has an accelerated renderer"]
     failed = ["Metal failed to build render pipeline", "OS_REASON_COREANIMATION", "panic(cpu ",
               "hakios: no accelerated renderer"]
+    if widgets:
+        required.extend(["MiniIOSurface: chronod[", "[ok] Weather and Calendar content visible for three frames"])
+        failed.extend(["userabort: chronod[", "userabort: WeatherWidget[", "userabort: CalendarWidget",
+                       "RenderBox: unable to find default.metallib"])
     frames = re.search(r"\[ok\] SpringBoard submitted (\d+) display frames", guest)
     if (not frames or int(frames[1]) < 3 or any(item not in guest for item in required) or
             any(item in guest for item in failed)):
@@ -407,6 +413,10 @@ def run_guest(args, work, link):
             extra["env"]["HAKIOS_REIMS_SPRINGBOARD"] = "1"
         else:
             extra["env"].pop("HAKIOS_REIMS_SPRINGBOARD", None)
+        if args.widgets:
+            extra["env"]["HAKIOS_REIMS_WIDGETS"] = "1"
+        else:
+            extra["env"].pop("HAKIOS_REIMS_WIDGETS", None)
     command = [work / "xnu_boot", "--disk-boot", args.kernel or work / "kernel", work / "test.apfs", args.system_disk]
     log = out / "guest.log"
     finished = False
@@ -426,6 +436,9 @@ def run_guest(args, work, link):
                     break
             if args.springboard:
                 if vm.wait() != 0:
+                    pending = out / "widgets-pending.ppm"
+                    if args.widgets and pending.is_file():
+                        raise RuntimeError(f"Widget check failed, inspect the last pending frame {pending} and {log}")
                     raise RuntimeError(f"SpringBoard boot failed, see {log}")
                 return
         finally:
@@ -440,6 +453,7 @@ def main():
     parser = argparse.ArgumentParser(description="Test loading the reims Metal bundle in HakiOS on Apple Silicon")
     parser.add_argument("--android", metavar="SERIAL", help="Run Metal commands and verify Vulkan readback via adb")
     parser.add_argument("--springboard", action="store_true", help="Boot the packaged Metal SpringBoard image via HVF")
+    parser.add_argument("--widgets", action="store_true", help="Boot SpringBoard and wait for Weather and Calendar content")
     parser.add_argument("--kernel", type=Path, help="Boot a local XNU kernel in place of the APK kernel")
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--system-disk", type=Path, default=ROOT / "userland/system.apfs")
@@ -448,12 +462,14 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--archives", type=Path, help="Directory of pinned iDroid.tar.gz and reims-vgpu.tar.gz")
     args = parser.parse_args()
+    if args.widgets:
+        args.springboard = True
     for path in (args.apk, args.system_disk, None if args.springboard else args.sdk16, args.ndk, args.kernel):
         if path is not None and not path.exists():
             parser.error(f"Missing input: {path}")
     if args.springboard:
         if not args.android:
-            parser.error("--springboard requires --android SERIAL")
+            parser.error("SpringBoard tests require --android SERIAL")
         check_board_shaders(args.system_disk)
     args.out.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="hakios-reims-") as tmp:

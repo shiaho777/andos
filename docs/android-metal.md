@@ -73,13 +73,13 @@ API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连�
 
 使用上面的 `--springboard-root` 构建选项。在单独的工作目录按项目说明运行 `make fetch` 和 `SHARE=1 make images`，保留原有系统盘和用户数据。导入更新后的 `userland/system.apfs`，在提供 KVM 的设备上打开「高级选项」，点「使用 Metal 启动 iOS（实验）」。普通启动的自动选择和手动软件渲染保持原样。
 
-系统盘应包含 iOS 16.5 20F66 的 QuartzCore、MPSImage 和 SiriUICore 三个框架的 `default.metallib`。前两个库用于启动渲染器，SpringBoard 初始化 Siri 界面时还会加载第三个库。旧盘仅缺 SiriUICore 时仍能进入桌面，但会有 6 次管线创建失败。旧盘可继续普通启动。系统盘内容变化会改变 SHA-256，新镜像使用独立的用户数据盘。同一系统镜像的普通启动与 Metal 启动共用数据盘。
+系统盘应包含 iOS 16.5 20F66 的 QuartzCore、MPSImage、SiriUICore 和 RenderBox 四个框架的 `default.metallib`。SpringBoard 初始化 Siri 界面时会加载 SiriUICore，小组件服务使用 RenderBox。缺少 RenderBox 时，服务会反复崩溃，因此新版 Metal 启动镜像会提前提示更新系统盘。旧盘可继续普通启动。系统盘内容变化会改变 SHA-256，新镜像使用独立的用户数据盘。同一系统镜像的普通启动与 Metal 启动共用数据盘。
 
 QEMU 与 Android Vulkan 宿主在同一台设备上运行。加载器从 `opt/hakios/reims` 获取启动开关。Metal 控制区和数据区与只读系统盘映射可同时使用，系统盘映射失败时重试 VirtIO 块设备。Android 从共享帧缓冲读取 iOS 合成的结果，沿用现有的输入、网络、暂停和保存流程。启动器只有在确认原生 Metal 启动参数、加速渲染器、GPU 完成通知、SpringBoard 启动和首帧输出后才报告就绪。
 
 ### 在调试构建中验证桌面
 
-安装下节的两个调试 APK，导入新版系统盘后执行。测试启动完整的 iOS 服务，连接临时数据盘，结束时删除该盘。设备不提供 KVM 时，只有测试入口可使用 TCG，首次启动可能需要数分钟。脚本等待多个显示更新和足够的彩色像素，截图后请求保存，检查 iOS 的保存应答。测试还会读取完整宿主日志，缺少启动记录或出现 `pipeline refused:` 都会使测试失败。图标和小组件内容需结合截图人工判断。
+安装下节的两个调试 APK，导入新版系统盘后执行。测试启动完整的 iOS 服务，连接临时数据盘，结束时删除该盘。设备不提供 KVM 时，只有测试入口可使用 TCG，首次启动可能需要数分钟。`springboard` 检查桌面显示和保存，最多等待 15 分钟。两种桌面测试都会检查 iOS 的保存应答和完整宿主日志。缺少启动记录或出现 `pipeline refused:` 都会使测试失败。
 
 ```sh
 adb shell am instrument -w -r -e metal springboard com.hakios.vm.test/com.hakios.vm.LayerReplayTest
@@ -87,11 +87,19 @@ adb exec-out run-as com.hakios.vm cat cache/springboard.png > springboard.png
 adb logcat -d -s HakiOS:I HakiOSMetal:I
 ```
 
-在 Apple M4 Pro 上使用 API 35 ARM64 Android 模拟器和硬件 Vulkan 实测，Android 内的 QEMU 以两个 TCG 虚拟 CPU 启动 iOS 16.5，无需 ADB 转发图形命令。加入 SiriUICore 着色器库的这次测试中，SpringBoard 约 306 秒后报告启动完成。Android 收到 21 帧 563 × 1218 的画面，截图中可见桌面图标和底栏。临时数据盘保存了 11,079 个条目，客体返回 `apk-state: saved`。测试没有重新挂载该盘验证恢复。
+将命令中的 `-e metal springboard` 换成 `-e metal widgets` 可验证小组件，最多等待 20 分钟。此测试针对首次启动的 563 × 1218 浅色桌面，先定位日历卡片，再检查日期、日程、天气背景和文字的像素特征。连续三帧符合条件才会截图并请求保存。测试还会检查 `chronod` 创建显示表面的记录和小组件异常退出记录。实际文字内容仍需结合截图人工判断。
 
 使用同一调试构建对照两份系统盘，旧盘中 SiriUICore 的六个管线描述符都缺少顶点和片段函数。加入 `System/Library/PrivateFrameworks/SiriUICore.framework/default.metallib` 后，宿主接受了这些请求。[宿主日志补丁](../tools/reims/pipeline-label.patch)会在没有片段函数名时依次尝试管线标签和顶点函数名，便于定位类似问题。
 
-本次没有管线被拒绝，天气和日历小组件仍显示为白块。系统盘上有两个小组件扩展和 `chronod` 程序，启动镜像缺少 `com.apple.chronod` 的服务配置，launchd 多次报告找不到该任务。客体还报告了 `IOSurfaceSharedEventAddEventListener failed`。这两项与小组件的关系仍待验证。模拟器未提供 KVM，真机启动、交互和性能仍待验证。
+### 天气和日历小组件
+
+系统盘包含小组件扩展和 `chronod`，精简启动镜像可能缺少相应的 launchd 配置。[构建脚本](../userland/build-disk-boot.sh)在 Metal 桌面镜像中补齐缺失的 `chronod`、`weatherd` 和 `maild` 按需任务。首次启动时系统还会枚举邮件等扩展，缺少 `maild` 会导致邮件扩展退出。脚本保留已有任务，沿用原来的优先级调整。普通启动和计算自检不添加这些任务。
+
+在 [HVF 联合测试](reims-vgpu.md#用-android-vulkan-绘制-springboard)中，只注册 `chronod` 会使它在找不到 RenderBox 着色器时退出。加入该库后，小组件能在图标出现后继续加载。一次使用系统原有服务配置的延时截图中，天气显示“No weather data”，日历显示日期和“No events today”。冷启动复测时天气有时停在加载画面，日历文字也可能被截断。尚未稳定通过连续三帧检查。该测试不验证在线天气预报、定位或账户同步。
+
+在 Apple M4 Pro 的 API 35 ARM64 Android 模拟器上，双核 TCG 运行 iOS 16.5 约 215 秒后进入桌面。`springboard` 测试收到 35 帧，临时数据盘保存了 11,092 个条目，客体返回 `apk-state: saved`。测试未重新挂载数据盘验证恢复。
+
+单独等待小组件时，部分扩展启动超过约 5 秒，iOS 的 launchd 记录 `killing extension hanging on launch`，天气和日历仍可能是白块。Android 直跑尚未通过 `widgets`。模拟器没有 KVM，尚未验证真机表现。
 
 ## 验证
 

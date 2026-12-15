@@ -40,7 +40,8 @@ class MetalMemoryTest {
         assertNull(startup.inspect("$cmdline\r\n"))
         assertTrue(startup.ready)
         for (error in listOf("cmdline: rd=md0\n", "$cmdline gl=1\n", "hakios: no accelerated renderer",
-                "disk-stage0: missing or invalid MPSImage default.metallib", "Metal failed to build render pipeline",
+                "disk-stage0: missing or invalid MPSImage default.metallib",
+                "disk-stage0: missing or invalid RenderBox default.metallib", "Metal failed to build render pipeline",
                 "userabort: SpringBoard[8]", "userabort: backboardd[10]")) {
             assertNotNull(MetalStartup().inspect(error))
         }

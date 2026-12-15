@@ -43,6 +43,11 @@ main(int argc, char **argv, char **envp)
 		printf("disk-stage0: missing or invalid MPSImage default.metallib, rebuild the iOS 16.5 system disk\n");
 		return 1;
 	}
+	if (stat("/System/Library/PrivateFrameworks/RenderBox.framework/default.metallib", &st) != 0 ||
+	    st.st_size != 655304) {
+		printf("disk-stage0: missing or invalid RenderBox default.metallib, rebuild the iOS 16.5 system disk\n");
+		return 1;
+	}
 #endif
 	if (stat("/redwood/lib/Extensions/reims-graphics.bundle", &st) == 0 &&
 	    mount("bindfs", "/System/Library/Extensions", MNT_RDONLY | MNT_UNION,
