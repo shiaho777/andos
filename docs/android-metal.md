@@ -46,7 +46,7 @@ cd apk/com.hakios.vm
 
 要在 Android 本机启动 SpringBoard，或运行 [HVF 联合测试](reims-vgpu.md#用-android-vulkan-绘制-springboard)，还需添加 `--springboard-root "$PWD/userland/root"`，生成单独的 `assets/reims/springboard.bin`。
 
-新版客体驱动会从系统盘读取 QuartzCore 和 RenderBox 的 `default.pipelinelib`。请保留两套库的 `pipelines.desc`、`functions` 和同级框架中的 `default.metallib`。用[管线库专项测试](reims-vgpu.md#验证-metal-管线库)核对描述符和回退行为。FitnessWidget 还会读取 ActivityRingsUI 的 `ARUIPrecompiledPipeline.pipelinelib/pipelines.desc`。这个库直接引用框架自己的着色器。桌面测试会检查宿主日志中的 `rt-refused-metal`，以识别命令缓冲区已完成但部分绘制被拒绝的情况。
+新版客体驱动会从系统盘读取 QuartzCore 和 RenderBox 的 `default.pipelinelib`。请保留两套库的 `pipelines.desc`、`functions` 和同级框架中的 `default.metallib`。用[管线库专项测试](reims-vgpu.md#验证-metal-管线库)核对描述符和回退行为。RenderBox 的[双平面颜色附件读取](reims-vgpu.md#renderbox-双平面颜色附件)需要同时更新 APK 内的 Vulkan 后端和客体驱动。系统盘已有这两个框架的完整管线库和着色器时，无需为此项更新重新生成系统盘。FitnessWidget 还会读取 ActivityRingsUI 的 `ARUIPrecompiledPipeline.pipelinelib/pipelines.desc`。这个库直接引用框架自己的着色器。桌面测试会检查宿主日志中的 `rt-refused-metal`，以识别命令缓冲区已完成但部分绘制被拒绝的情况。
 
 ### 共享内存和完成通知
 

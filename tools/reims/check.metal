@@ -15,3 +15,8 @@ fragment float4 hakios_fragment(float4 position [[position]])
 {
     return position.x < 32.0f ? float4(1, 0, 0, 1) : float4(0, 1, 0, 1);
 }
+
+fragment half4 hakios_fetch(half4 previous [[color(0)]])
+{
+    return previous.gbra;
+}

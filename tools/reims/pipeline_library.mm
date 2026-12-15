@@ -37,7 +37,6 @@ static bool matches(NSData *data, NSUInteger size, NSString *digest)
 namespace {
 using Bytes = const uint8_t *;
 enum Section : uint32_t { Libraries = 0, FunctionNames = 1, RenderNames = 3, Functions = 5, Renders = 7 };
-constexpr NSUInteger rgb8_444_2p = 542;
 
 uint32_t word(Bytes p)
 {
@@ -179,6 +178,7 @@ MTLFunctionConstantValues *vertexConstants(Bytes table)
     NSDictionary<NSString *, NSNumber *> *_renders;
     NSString *_framework;
     BOOL _reported;
+    BOOL _reportedRGB444;
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device path:(NSString *)path error:(NSError **)error
@@ -265,10 +265,6 @@ MTLFunctionConstantValues *vertexConstants(Bytes table)
         if (error) *error = pipelineError(@"Generic framebuffer read requires a specialized pipeline");
         return nil;
     }
-    if (descriptor.colorAttachments[0].pixelFormat == rgb8_444_2p) {
-        if (error) *error = pipelineError(@"Framebuffer fetch unavailable for this format");
-        return nil;
-    }
     id<MTLRenderPipelineState> state = [_device newRenderPipelineStateWithDescriptor:descriptor
         options:options reflection:reflection error:error];
     if (state) {
@@ -276,6 +272,10 @@ MTLFunctionConstantValues *vertexConstants(Bytes table)
             if (!_reported)
                 fprintf(stderr, "reims: %s named pipeline created: %s\n", _framework.UTF8String, name.UTF8String);
             _reported = YES;
+            if (!_reportedRGB444 && descriptor.colorAttachments[0].pixelFormat == (MTLPixelFormat)542) {
+                fprintf(stderr, "reims: %s RGB8_444_2P pipeline created: %s\n", _framework.UTF8String, name.UTF8String);
+                _reportedRGB444 = YES;
+            }
         }
     }
     return state;

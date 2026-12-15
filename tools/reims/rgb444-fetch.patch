@@ -1,0 +1,51 @@
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 6906c6b..a657036 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -2289,3 +2289,13 @@ impl RenderCompiled {
+             .map_err(Error::translation)?;
+-        let bare = match !core.feedback_loop && reads_input_attachments(&pipeline.layout.sets) {
++        let needs_rgb444_input = pipeline.stages.iter().any(|stage| {
++            stage.in_place_colors.iter().any(|&slot| {
++                lowered.color_attachments.get(slot as usize).is_some_and(|color| {
++                    color.is_some_and(|c| c.pixel_format == crate::PixelFormat::RGB84442P)
++                })
++            })
++        });
++        let bare = match !core.feedback_loop
++            && !needs_rgb444_input
++            && reads_input_attachments(&pipeline.layout.sets)
++        {
+             true => match bare() {
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 8c58d98..48cde27 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -5550,2 +5550,4 @@ impl RenderCommandEncoder {
+                 matches!(held, FormatEmulation::Direct | FormatEmulation::AlphaInRed)
++                    || (pf == crate::PixelFormat::RGB84442P
++                        && target.ycbcr.as_ref().is_some_and(|y| y.floats.is_some()))
+                     || (held == FormatEmulation::ExtendedRangeUnorm
+diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
+index daf3703..1ba8cbe 100644
+--- a/crates/metal2vulkan/src/pipeline/color_writes.rs
++++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
+@@ -519,3 +519,4 @@ pub(crate) fn input_attachments(
+                     || metal::format::ExtendedRange::of(pf).is_some()
+-                    || metal::format::ycbcr_format(pf).is_some()
++                    || (metal::format::ycbcr_format(pf).is_some()
++                        && pf != metal::PixelFormat::RGB84442P)
+                     || metal::format::packed_codes(pf);
+diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+index c70085f..6ecc98c 100644
+--- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
++++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+@@ -228,3 +228,7 @@ fn textured_fetches(r: &RenderLinkInputs, fs: Option<&StageInterface>) -> Result
+         if metal::format::rotated_channels(pf)
+-            || metal::format::ycbcr_renders(pf)
++            || (metal::format::ycbcr_renders(pf)
++                && !(pf == metal::PixelFormat::RGB84442P
++                    && r.raster_sample_count == 1
++                    && texels == SampledType::Float
++                    && fs.is_some_and(|f| f.in_place_colors.contains(&color))))
+             || metal::format::ycbcr_pass_refused(pf)

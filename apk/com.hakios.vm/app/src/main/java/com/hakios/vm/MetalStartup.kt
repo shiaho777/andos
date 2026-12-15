@@ -5,6 +5,9 @@ internal fun verifyBoardPipelines(lines: Sequence<String>) {
     for (line in lines) {
         if ("gpu-host: listening on " in line) started = true
         check("pipeline refused:" !in line) { "Metal 管线创建失败，请检查系统镜像和着色器。\n${line.take(512)}" }
+        check("Draw-FetchedAttachment" !in line && "a draw with FetchedAttachment" !in line) {
+            "Metal 无法读取当前颜色附件，请检查渲染管线和 Vulkan 支持。\n${line.take(512)}"
+        }
         check("rt-refused-metal" !in line && "a draw with no pipeline state set" !in line) {
             "Metal 运行时拒绝了绘制命令，请检查管线状态和系统镜像。\n${line.takeLast(512)}"
         }

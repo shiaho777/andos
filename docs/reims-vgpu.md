@@ -35,19 +35,26 @@ open "$work/board/springboard.ppm"
 | 框架 | 渲染描述符 | 内嵌 Metal 函数库 | 测试实际创建的管线 |
 |---|---:|---:|---|
 | QuartzCore | 1,079 | 451 | `PBGRAXm_A2Xhf` |
-| RenderBox | 15 | 7 | `34105000000000:1` |
+| RenderBox | 15 | 7 | `34105000000000:1`、`34121e00000000:1` |
 | ActivityRingsUI | 7 | 0 | 全部 7 个，包括 `ARUIRingsFillState` |
 
 [加载器](../tools/reims/pipeline_library.mm)按长度和 SHA-256 核对 `pipelines.desc`，仅接受表中的三个版本。QuartzCore 和 RenderBox 的 `default.pipelinelib` 还需要核对配套的 `functions`。ActivityRingsUI 的 `ARUIPrecompiledPipeline.pipelinelib` 没有这个文件，所有函数直接来自框架的 `default.metallib`。
 
 描述文件内的函数名、管线名、函数定义和渲染描述符分别位于第 1、3、5、7 号表，编号从零开始。客体 Metal 框架负责解码渲染描述符。驱动按函数引用查找同目录框架的 `default.metallib` 或读取 `functions` 中对应的 MTLB。两份 `functions` 文件中，MTLB 按函数定义的顺序紧密排列，RenderBox 的三个 `uber_vertex` 变体没有内嵌库，需要从描述文件读取整数常量进行特化。禁用运行时编译时，驱动拒绝缺少现成实现且尚未缓存的特化请求。Vulkan 后端仍需翻译 Metal 程序。
 
-测试遍历全部 1,101 个名称，检查顶点和片元函数类型、颜色附件以及重复读取时的描述符独立性。表中最后一列列出了实际创建的状态。测试还检查文件缺失、长度正确但摘要错误、名称不存在、请求计算管线、禁止特化和两种不支持的渲染状态。成功时 `guest.log` 会出现 `reims: pipeline libraries verified`。这项测试没有逐条绘制全部管线。
+测试遍历全部 1,101 个名称，检查顶点和片元函数类型、颜色附件以及重复读取时的描述符独立性。表中最后一列列出了实际创建的状态。测试还检查文件缺失、长度正确但摘要错误、名称不存在、请求计算管线、禁止特化和 QuartzCore 通用管线的回退。成功时 `guest.log` 会出现 `reims: pipeline libraries verified`。这项测试没有逐条绘制全部管线。
 
-在 `--springboard` 测试中，日志必须确认 QuartzCore 创建了命名管线。`--widgets` 还要求 RenderBox 创建命名管线、FitnessWidget 向 launchd 报到，并检查天气、日历和活动圆环的像素。即使命令缓冲区返回成功，宿主报告 `rt-refused-metal` 或缺少管线状态也会让测试失败。以下两种情况会返回错误，让系统框架改用其他管线。
+在 `--springboard` 测试中，日志必须确认 QuartzCore 创建了命名管线。`--widgets` 还要求 RenderBox 创建命名管线、FitnessWidget 向 launchd 报到，并检查天气、日历和活动圆环的像素。即使命令缓冲区返回成功，宿主报告 `rt-refused-metal` 或缺少管线状态也会让测试失败。
 
-- QuartzCore 使用 `fixed_vert_lph_gen` 的通用管线在测试中出现了后续请求超时。该路径可以读出描述符，创建命名状态时会要求框架改用特化版本。日志中仍可能出现单条 `Metal failed to load render pipeline`。如果回退也未能构建管线，测试会失败。
-- RenderBox 的 `34121e00000000:1` 从双平面颜色附件读取已有像素。当前转换器拒绝在这种情况下使用格式 542。驱动让 RenderBox 回退，保留其他绘制中双平面纹理的使用。
+QuartzCore 使用 `fixed_vert_lph_gen` 的通用管线在测试中出现了后续请求超时。该路径可以读出描述符，创建命名状态时会要求框架改用特化版本。日志中仍可能出现 `Metal failed to load render pipeline`。如果回退也未能构建管线，测试会失败。
+
+### RenderBox 双平面颜色附件
+
+RenderBox 的 `34121e00000000:1` 会读取颜色附件 0 已有的像素。Metal 格式 542（`RGB8_444_2P`）用一个字节存绿色，另一个平面的两个字节依次存蓝色和红色。渲染期间，运行时使用同尺寸的 RGBA16Float 图像保存各通道。[转换器补丁](../tools/reims/rgb444-fetch.patch)让片元函数从这张图像原位读取当前像素，沿用 Vulkan 输入附件或受支持的片上读取路径以及绘制间的同步。此支持限于单采样、浮点读取且能生成原位读取代码的管线。不具备该能力时仍会拒绝管线，其他双平面格式的限制保持不变。
+
+`--pipelines` 分别验证 RenderBox 命名管线创建和[双平面像素读写](../tools/reims/rgb444_test.h)。后者使用 APK 内的[测试着色器](../tools/reims/check.metal)，需要重新构建 Vulkan 后端、驱动和 APK。第一轮在 64 × 16 的 `444f` IOSurface 上画出左红右绿，再在同一渲染过程中读取原颜色并轮换通道，结果应为左蓝右红。第二轮从两张平面重新加载并再次轮换，结果应为左绿右蓝。每轮完成后，测试锁定 IOSurface，按各自的行跨度比对两个平面的每个像素。两轮都通过时 `guest.log` 出现 `RGB444 fetch and reload verified across 2048 pixels`。
+
+`--widgets` 还会检查 `guest.log` 中的 `RenderBox RGB8_444_2P pipeline created: 34121e00000000:1`，并要求 `android.log` 记录实际写入格式 542 的纹理。Mac HVF 连接 API 35 ARM64 模拟器时，两次冷启动分别记录 10 次和 8 次写入，天气和日历通过了连续三帧的像素检查。
 
 ### 活动圆环的索引绘制
 
@@ -125,7 +132,7 @@ Verified IOSurface sharing, GPU events, three Metal clients, nine Vulkan complet
 
 父进程完成填充后保留队列和缓冲区，依次启动两个子进程。每个子进程独立创建默认 Metal 设备，完成填充、计算和离屏绘制。第一个在队列和共享缓冲区仍然存活时调用 `_exit`，第二个正常退出。脚本检查第一个子进程的宿主上下文退出时仍有计算绘制队列和事件监听队列待回收，第二个子进程复用同一槽位并获得新客户端 ID。父进程检查原有缓冲区，随后在原队列上完成计算和绘制。
 
-三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。脚本检查九个命令缓冲区全部成功完成，并核对三组回读结果。
+三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。默认测试检查九个命令缓冲区全部成功完成，并核对三组回读结果。启用 `--pipelines` 时，父进程额外提交两个双平面颜色测试，脚本还会核对第 4 和第 5 条父队列完成记录。
 
 | 提交 | iOS 端校验 |
 | --- | --- |

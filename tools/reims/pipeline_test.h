@@ -60,6 +60,14 @@ static BOOL checkLibrary(id<HKTestPipelineDevice> device, NSString *framework, N
     id<MTLRenderPipelineState> state = [library newRenderPipelineStateWithName:pipeline options:0
                                                                   reflection:NULL error:&error];
     if (state.device != device || error) return NO;
+    if ([framework.lastPathComponent isEqualToString:@"RenderBox"]) {
+        NSString *name = @"34121e00000000:1";
+        MTLRenderPipelineDescriptor *desc = [library newRenderPipelineDescriptorWithName:name error:&error];
+        if (desc.colorAttachments[0].pixelFormat != (MTLPixelFormat)542 || error) return NO;
+        state = [library newRenderPipelineStateWithName:name options:0 reflection:NULL error:&error];
+        if (state.device != device || error) return NO;
+        printf("reims: RenderBox RGB8_444_2P pipeline verified\n");
+    }
     printf("reims: verified %lu %s descriptors\n", (unsigned long)count, framework.lastPathComponent.UTF8String);
     return YES;
 }
@@ -73,7 +81,7 @@ static BOOL checkPipelineLibraries(id<MTLDevice> metal)
     }
     if (!checkLibrary(device, @"Frameworks/QuartzCore", @"default", 1079, @"PBGRAXm_A2Xhf", @"PBGRAXm_A2Xghfc",
                       @"fixed_vert_lph_spc", @"fixed_frag_lph_cph")) return NO;
-    if (!checkLibrary(device, @"PrivateFrameworks/RenderBox", @"default", 15, @"34105000000000:1", @"34121e00000000:1",
+    if (!checkLibrary(device, @"PrivateFrameworks/RenderBox", @"default", 15, @"34105000000000:1", nil,
                       @"uber_vertex", @"uber_fragment")) return NO;
     if (!checkLibrary(device, @"PrivateFrameworks/ActivityRingsUI", @"ARUIPrecompiledPipeline", 7,
                       @"ARUIRingsEmptyState", nil, @"vertex_shader", @"fragment_emptycolor")) return NO;

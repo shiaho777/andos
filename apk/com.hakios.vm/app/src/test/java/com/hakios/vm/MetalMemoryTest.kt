@@ -124,6 +124,17 @@ class MetalMemoryTest {
         }
     }
 
+    @Test fun boardRejectsFailedFramebufferFetchAfterPipelineCreation() {
+        val start = "gpu-host: listening on /tmp/gpu.sock"
+        verifyBoardPipelines(sequenceOf(start, "reims-vgpu: rt-attachment-in-place-reads 2"))
+        for (line in listOf("rt-diag gaps: Draw-FetchedAttachment 1", "a draw with FetchedAttachment is not built")) {
+            val failure = assertThrows(IllegalStateException::class.java) {
+                verifyBoardPipelines(sequenceOf(start, "reims host completed id=10 seq=4 status=0 error=0", line))
+            }
+            assertTrue(failure.message.orEmpty().contains("颜色附件"))
+        }
+    }
+
     @Test fun requiresNativeBootAndAllGuestResults() {
         fun frame(index: Int) = "reims: IOSurface GPU frame $index verified"
         fun startClient(index: Int) = listOf("reims: device=RgfxMetalDevice name=GPU",

@@ -51,6 +51,7 @@ def build(work, args):
         "-c", HERE / "check.metal", "-o", work / "check.air")
     run("xcrun", "-sdk", "iphoneos", "metallib", work / "check.air", "-o", assets / "check.metallib")
     run("git", "apply", HERE / "android-region.patch", cwd=reims)
+    run("git", "apply", HERE / "rgb444-fetch.patch", cwd=work / "metal2vulkan")
     cxx = build_backend(work, reims, llvm, libs)
     compile_host(idroid, reims, cxx, work / "host.o")
     run(llvm / f"{TARGET}31-clang", "-O2", "-Wall", "-Werror", "-c", HERE / "parent_guard.c", "-o", work / "guard.o")

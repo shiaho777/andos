@@ -24,6 +24,10 @@ static BOOL finish(id<MTLCommandBuffer> command)
     return NO;
 }
 
+#ifdef HK_TEST_PIPELINES
+#include "rgb444_test.h"
+#endif
+
 static BOOL runChild(char *mode)
 {
     char *args[] = {"/redwood/bin/reims-probe", mode, NULL};
@@ -387,6 +391,9 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         }
     }
     printf("reims: 1024 pixels and 2048 guard words verified\n");
+#ifdef HK_TEST_PIPELINES
+    if (!mode && !checkRGB444(queue, library)) return NO;
+#endif
     if (mode && !strcmp(mode, "abrupt")) _exit(0);
     return YES;
 }

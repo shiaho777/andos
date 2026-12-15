@@ -350,6 +350,7 @@ def verify_springboard(out, widgets=False):
               "Metal failed to load pipeline library", "hakios: no accelerated renderer"]
     if widgets:
         required.extend(["MiniIOSurface: chronod[", "reims: RenderBox named pipeline created:",
+                         "reims: RenderBox RGB8_444_2P pipeline created: 34121e00000000:1",
                          "[ok] Weather and Calendar content visible for three frames"])
         if not re.search(r"com\.apple\.Fitness\.FitnessWidget\.[^\n]+extension checked in as alive", guest):
             raise RuntimeError(f"FitnessWidget did not check in, see {out}")
@@ -361,9 +362,12 @@ def verify_springboard(out, widgets=False):
     if (not frames or int(frames[1]) < 3 or any(item not in guest for item in required) or
             any(item in guest for item in failed)):
         raise RuntimeError(f"SpringBoard could not present accelerated frames, see {out}")
-    if "rt-refused-metal" in host or "a draw with no pipeline state set" in host:
+    if any(reason in host for reason in ("rt-refused-metal", "a draw with no pipeline state set",
+                                         "Draw-FetchedAttachment", "a draw with FetchedAttachment")):
         raise RuntimeError(f"Metal runtime refused a command, see {out / 'android.log'}")
     if widgets:
+        if not re.search(r"over-texture: format 542 .* rendered [1-9]\d*\b", host):
+            raise RuntimeError(f"No rendering to RGB8_444_2P textures, see {out / 'android.log'}")
         verify_rings(out)
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+)", host)
     if (len(completions) < 3 or host.count("reims host completed ") != len(completions) or
@@ -408,10 +412,13 @@ def verify_android(out, pipelines=False):
     results = (out / "guest.log").read_text(errors="replace").splitlines()
     if pipelines:
         expected = ["reims: verified 1079 QuartzCore descriptors", "reims: verified 15 RenderBox descriptors",
+                    "reims: RenderBox RGB8_444_2P pipeline verified",
+                    "reims: RGB444 fetch and reload verified across 2048 pixels",
                     "reims: verified 7 ActivityRingsUI descriptors", "reims: pipeline libraries verified"]
-        if any(results.count(line) != 1 for line in expected) or "pipeline refused:" in host:
+        if (any(results.count(line) != 1 for line in expected) or "pipeline refused:" in host or
+                "rt-refused-gap" in host or "rt-refused-metal" in host):
             raise RuntimeError(f"Metal pipeline library verification failed, see {out}")
-        print("Verified 1101 descriptors, named states and unsupported pipeline fallbacks")
+        print("Verified 1101 descriptors, named states, RGB444 framebuffer fetch and the QuartzCore fallback")
     verify_panels(out, results)
     layouts = re.findall(r"reims host (size=\d+ alignment=\d+)", host)
     if (len(layouts) != 3 or [f"reims: texture {layout}" for layout in layouts] !=
@@ -467,15 +474,19 @@ def verify_android(out, pipelines=False):
             "reims: IOSurface CPU frame 2 and padding verified", "reims: IOSurface GPU frame 2 verified"]:
         raise RuntimeError(f"Unexpected IOSurface readback {frames}, see {out}")
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+)", host)
-    if len({c[0] for c in completions}) != 9 or [c[1:] for c in completions] != [
-            (str(i), "0", "0") for i in (1, 1, 2, 3, 1, 2, 3, 2, 3)]:
+    sequences = [1, 1, 2, 3, 1, 2, 3, 2, 3]
+    if pipelines:
+        sequences.extend([4, 5])
+    if len({c[0] for c in completions}) != len(sequences) or [c[1:] for c in completions] != [
+            (str(i), "0", "0") for i in sequences]:
         raise RuntimeError(f"Unexpected command completions {completions}, see {log}")
     expected = ["reims: default=RgfxMetalDevice registry verified", "reims: private texture 64x16 RGBA8",
                 "reims: queue created", "reims: blit verified",
                 "reims: 1024 compute results verified", "reims: 1024 pixels and 2048 guard words verified"]
     if not all(results.count(line) == 3 for line in expected) or "reims: parent buffer preserved" not in results:
         raise RuntimeError(f"Missing iOS default device or GPU readback, see {out}")
-    print(f"Verified IOSurface sharing, GPU events, three Metal clients, nine Vulkan completions and the {capacity}-session limit")
+    print(f"Verified IOSurface sharing, GPU events, three Metal clients, {len(sequences)} Vulkan completions "
+          f"and the {capacity}-session limit")
 
 
 def run_guest(args, work, link):
