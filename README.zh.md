@@ -56,6 +56,8 @@ HakiOS 在搭载高通 SoC 的 Android 手机上运行开源的 XNU 内核（xnu
 
 [基准测试指南](docs/android-benchmarks.md) 包含图层回放、上屏帧率、冷启动、触摸延迟、长时间运行与跨版本结果对比。
 
+[reims-vgpu 接入实验](docs/reims-vgpu.md) 已验证 iOS 16.5 可以加载 arm64 Metal 驱动。当前内核尚未实现它需要的用户客户端，APK 仍使用原有图形路径。
+
 ## QEMU 快速开始
 
 Linux x86-64，约 12 GB 磁盘，7-Zip 23 或更新，`lz4`，`qemu-system-aarch64`，`edk2-aarch64`。

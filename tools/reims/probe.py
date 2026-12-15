@@ -1,0 +1,183 @@
+import argparse
+import concurrent.futures
+import hashlib
+import os
+from pathlib import Path
+import plistlib
+import runpy
+import struct
+import subprocess
+import sys
+import tempfile
+from zipfile import ZipFile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+HVF = ROOT / "tools/hvf-boot"
+APFS = ROOT / "tools/apfs"
+sys.path.insert(0, str(APFS))
+import apfs
+
+SOURCES = {
+    "tiann/iDroid": ("b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5",
+                     "1374e709b61018763d7516c275b6d107b459a673e8a72c69994f21010006df5a"),
+    "steelbrain/reims-vgpu": ("abc5591f05303feed659d4236edfdef15c03aec7",
+                              "81e8d69daa936369f26b4efc193229b6b9c085201441b92d4408cc2b6a148d1f"),
+}
+TARGET = ["-target", "arm64-apple-ios16.5"]
+GRAPHICS = "crates/reims-vgpu-graphics/include"
+BUNDLE = "reims-graphics.bundle"
+
+
+def run(*args, **kwargs):
+    subprocess.run(args, check=True, **kwargs)
+
+
+def prepare(work, archives):
+    for repo, (rev, digest) in SOURCES.items():
+        name = repo.split("/")[1]
+        archive = (archives or work) / (name + ".tar.gz")
+        if not archives:
+            run("curl", "-fsSL", "--retry", "2", f"https://codeload.github.com/{repo}/tar.gz/{rev}", "-o", archive)
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Unexpected source archive: {archive} ({rev})")
+        (work / name).mkdir()
+        run("tar", "-xzf", archive, "--strip-components", "1", "-C", work / name)
+    idroid, reims = work / "iDroid", work / "reims-vgpu"
+    series = idroid / "gpu/patches/reims-vgpu"
+    run("bash", series / "prepare.sh", cwd=reims, stdout=subprocess.DEVNULL)
+    run("git", "init", "-q", cwd=reims)
+    for patch in sorted(series.glob("*.patch")):
+        run("git", "apply", "--whitespace=nowarn", patch, cwd=reims)
+    return idroid, reims
+
+
+def build_host(idroid, reims, ndk, out):
+    compiler = ndk / "toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android33-clang++"
+    run(compiler, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+        "-I", reims / "crates/reims-vgpu-c/include", "-I", reims / GRAPHICS,
+        "-I", reims / "guest/kext/src", "-I", idroid / "kernel",
+        "-c", idroid / "gpu/host/gpu-host.cpp", "-o", out / "gpu-host.o")
+    run("file", out / "gpu-host.o")
+    record = (idroid / "gpu/record/adreno840.igdv").read_bytes()
+    magic, wire, region, info, video = struct.unpack_from("<4sIQ20xII", record)
+    if magic != b"IGDV" or wire != 3 or len(record) != 48 + info + video:
+        raise ValueError("Unexpected iDroid device record")
+    print(f"iDroid Adreno 840 recording: wire {wire}, region {region} bytes, info {info}, video {video}")
+
+
+def build_guest(idroid, reims, sdk16, bootstrap, work):
+    sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
+    source = reims / "guest/bundle/src"
+    flags = ["xcrun", "clang++", *TARGET, "-isysroot", sdk, "-std=c++17", "-Os",
+             "-I", idroid / "gpu/bundle/compat", "-I", source, "-I", reims / GRAPHICS]
+    objc = ["-fobjc-arc", "-Wno-unguarded-availability-new", "-Wno-deprecated-declarations",
+            "-Wno-objc-protocol-method-implementation", "-Wno-protocol", "-Wno-incomplete-implementation",
+            "-Wno-objc-protocol-property-synthesis", "-include", HERE / "domains.h"]
+
+    def compile_source(path):
+        obj = work / (path.name + ".o")
+        run(*flags, *(objc if path.suffix == ".mm" else []), "-c", path, "-o", obj)
+        return obj
+
+    files = sorted(source.glob("*.cpp")) + sorted(source.glob("*.mm"))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        objects = list(pool.map(compile_source, files))
+    bundle = bootstrap / "redwood/lib" / BUNDLE
+    bundle.mkdir(parents=True)
+    binary = bundle / "reims-graphics"
+    frameworks = ["-framework", "Foundation", "-framework", "Metal", "-framework", "IOKit"]
+    run("xcrun", "clang++", *TARGET, "-isysroot", sdk16, "-bundle", *frameworks,
+        "-framework", "IOSurface", "-F", sdk16 / "System/Library/PrivateFrameworks",
+        "-framework", "IOGPU", *objects, "-o", binary)
+    info = plistlib.loads((source.parent / "Info.plist").read_bytes())
+    info.pop("LSMinimumSystemVersion", None)
+    info.update(MinimumOSVersion="16.5", CFBundleSupportedPlatforms=["iPhoneOS"])
+    (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
+    run("codesign", "--force", "--sign", "-", bundle)
+    run("codesign", "--verify", bundle)
+    run("file", binary)
+    print(f"Compiled and linked {len(objects)} translation units")
+    probe = bootstrap / "redwood/bin/reims-probe"
+    run("xcrun", "clang", *TARGET, "-isysroot", sdk16, "-fobjc-arc", "-Os", "-Wall", "-Werror",
+        "-I", reims / "guest/kext/src", *frameworks, "-framework", "CoreFoundation",
+        HERE / "probe.m", "-o", probe)
+    run("codesign", "--force", "--sign", "-", probe)
+
+
+def unpack_bootstrap(apk, bootstrap, work):
+    read_payload = runpy.run_path(str(HVF / "apk-smoke.py"))["read_payload"]
+    with ZipFile(apk) as package:
+        kernel, ramdisk = read_payload(package, "assets/qemu/ios.bin", b"kernel", b"ramdisk")
+    print("XNU SHA-256", hashlib.sha256(kernel).hexdigest())
+    (work / "kernel").write_bytes(kernel)
+    (work / "boot.apfs").write_bytes(ramdisk)
+    for name in ("dev", "private", "system"):
+        (bootstrap / name).mkdir(parents=True)
+    container = apfs.Container(work / "boot.apfs")
+    try:
+        volume = container.volumes()[0]
+        for name in ("sbin/launchd", "redwood/sbin/init", "redwood/etc/var.skel",
+                     "redwood/bin/hello_dyn", "redwood/bin/child"):
+            entry = volume.lookup(name)
+            if not entry:
+                raise ValueError(f"Missing {name} in APK bootstrap")
+            inode = volume.inode(entry[0])
+            dest = bootstrap / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(inode.contents())
+            dest.chmod(inode.mode & 0o777)
+    finally:
+        container.close()
+    (bootstrap / "redwood/etc/rc").write_text("/redwood/bin/reims-probe\n")
+
+
+def run_guest(work, bootstrap, disk, out):
+    run(sys.executable, "-B", APFS / "mkapfs.py", "-z", "-o", work / "test.apfs", f"Bootstrap={bootstrap}")
+    run("bash", HVF / "build.sh", env={**os.environ, "OUT": str(work), "HVF_VULKAN": "0"})
+    command = [work / "xnu_boot", "--disk-boot", work / "kernel", work / "test.apfs", disk]
+    log = out / "guest.log"
+    finished = False
+    with log.open("wb") as output, subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as vm:
+        try:
+            for line in vm.stdout:
+                output.write(line)
+                if line.startswith(b"reims: "):
+                    print(line.decode(errors="replace").strip(), flush=True)
+                if line.strip() == b"reims: probe finished":
+                    finished = True
+                if line.strip() == b"=== init: done ===":
+                    break
+        finally:
+            if vm.poll() is None:
+                vm.terminate()
+    if not finished:
+        raise RuntimeError(f"Guest driver probe did not complete, see {log}")
+    print(f"Bundle loaded. Device availability is reported separately above. Log: {log}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Test loading the reims Metal bundle in HakiOS on Apple Silicon")
+    parser.add_argument("--apk", type=Path, required=True)
+    parser.add_argument("--system-disk", type=Path, default=ROOT / "userland/system.apfs")
+    parser.add_argument("--sdk16", type=Path, default=ROOT / "xnu-deps/theos-mac/sdks/iPhoneOS16.5.sdk")
+    parser.add_argument("--ndk", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--archives", type=Path, help="Directory of pinned iDroid.tar.gz and reims-vgpu.tar.gz")
+    args = parser.parse_args()
+    for path in (args.apk, args.system_disk, args.sdk16, args.ndk):
+        if not path.exists():
+            parser.error(f"Missing input: {path}")
+    args.out.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory(prefix="hakios-reims-") as tmp:
+        work = Path(tmp)
+        bootstrap = work / "bootstrap"
+        unpack_bootstrap(args.apk, bootstrap, work)
+        idroid, reims = prepare(work, args.archives)
+        build_host(idroid, reims, args.ndk, args.out)
+        build_guest(idroid, reims, args.sdk16, bootstrap, work)
+        run_guest(work, bootstrap, args.system_disk, args.out)
+
+
+if __name__ == "__main__":
+    main()
