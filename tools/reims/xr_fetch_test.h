@@ -1,4 +1,5 @@
 #include "xr_mip_test.h"
+#include "xr_write_test.h"
 
 static float xrChannel(unsigned code, unsigned x, unsigned y, unsigned lane)
 {
@@ -153,10 +154,17 @@ static BOOL checkXRFetch(id<MTLCommandQueue> queue, id<MTLLibrary> library)
         printf("reims: XR library failed %s\n", error.description.UTF8String ?: "unknown");
         return NO;
     }
+    NSURL *writeURL = [NSURL fileURLWithPath:@"/redwood/lib/xr_write.metallib"];
+    id<MTLLibrary> writes = [queue.device newLibraryWithURL:writeURL error:&error];
+    if (!writes) {
+        printf("reims: XR write library failed %s\n", error.description.UTF8String ?: "unknown");
+        return NO;
+    }
     const unsigned formats[] = {550, 551, 553, 555};
     for (unsigned i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i) {
         if (!checkXRFormat(queue, library, xr, formats[i])) return NO;
         if (formats[i] != 550 && !checkXRMips(queue, library, xr, formats[i], 7)) return NO;
+        if (formats[i] != 550 && !checkXRWrites(queue, library, writes, formats[i])) return NO;
     }
     return YES;
 }

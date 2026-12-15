@@ -13,6 +13,7 @@ static BOOL finish(id<MTLCommandBuffer> command)
 }
 
 #include "xr_mip_test.h"
+#include "xr_write_test.h"
 
 int main(int argc, const char **argv)
 {
@@ -29,7 +30,7 @@ int main(int argc, const char **argv)
         NSString *directory = [NSString stringWithUTF8String:argv[1]];
         NSMutableString *source = [NSMutableString string];
         NSError *error = nil;
-        for (NSString *name in @[@"check.metal", @"xr_fetch.metal"]) {
+        for (NSString *name in @[@"check.metal", @"xr_fetch.metal", @"xr_write.metal"]) {
             NSString *path = [directory stringByAppendingPathComponent:name];
             NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&error];
             if (!text) {
@@ -47,6 +48,7 @@ int main(int argc, const char **argv)
         if (full) ok &= checkXRMips(queue, lib, lib, 551, 7);
         ok &= checkXRMips(queue, lib, lib, 553, 7);
         ok &= checkXRMips(queue, lib, lib, 555, 7);
+        for (unsigned code = 551; code <= 555; code += 2) ok &= checkXRWrites(queue, lib, lib, code);
         return ok ? 0 : 1;
     }
 }

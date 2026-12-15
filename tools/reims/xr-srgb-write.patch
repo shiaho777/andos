@@ -1,0 +1,183 @@
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index 2730d99..46c4f42 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -1047,3 +1047,3 @@ impl ComputeCommandEncoder {
+                 }
+-                if texture.sampled_xr().is_some() {
++                if texture.shader_xr().is_some() {
+                     return Err(texture.xr_conversion_gap());
+@@ -1395,7 +1395,4 @@ impl ComputeCommandEncoder {
+                 };
+-                if let Some(form) = texture.sampled_xr() {
+-                    if stored {
+-                        return Err(texture.xr_conversion_gap());
+-                    }
+-                    aliases.push((slot, crate::texture::AliasForm::Sampled(form)));
++                if let Some(form) = texture.shader_xr() {
++                    aliases.push((slot, texture.xr_binding(form, stored)?));
+                     xr_gap = Some(texture.xr_conversion_gap());
+diff --git a/crates/metal2vulkan-runtime/src/facts.rs b/crates/metal2vulkan-runtime/src/facts.rs
+index 0bfd181..c464011 100644
+--- a/crates/metal2vulkan-runtime/src/facts.rs
++++ b/crates/metal2vulkan-runtime/src/facts.rs
+@@ -92,2 +92,3 @@ pub(crate) struct FormKey {
+     pub(crate) texture_type: TextureType,
++    pub(crate) storage_mode: crate::StorageMode,
+     /// The usage taken (Metal's unknown usage already its four bits).
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 946bdf8..970feaa 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -1865,9 +1865,7 @@ impl RenderCommandEncoder {
+             };
+-            if let Some(form) = texture.sampled_xr() {
+-                let (true, false, Some(slots)) =
+-                    (lowered[table], stored, aliases.slots.get_mut(table))
+-                else {
++            if let Some(form) = texture.shader_xr() {
++                let (true, Some(slots)) = (lowered[table], aliases.slots.get_mut(table)) else {
+                     return Err(texture.xr_conversion_gap());
+                 };
+-                slots.push((slot, crate::texture::AliasForm::Sampled(form)));
++                slots.push((slot, texture.xr_binding(form, stored)?));
+                 continue;
+@@ -3566,3 +3564,3 @@ impl RenderCommandEncoder {
+                 }
+-                if texture.sampled_xr().is_some() {
++                if texture.shader_xr().is_some() {
+                     return Err(texture.xr_conversion_gap());
+diff --git a/crates/metal2vulkan-runtime/src/tests/sampled_view.rs b/crates/metal2vulkan-runtime/src/tests/sampled_view.rs
+index aae5e72..3c7b397 100644
+--- a/crates/metal2vulkan-runtime/src/tests/sampled_view.rs
++++ b/crates/metal2vulkan-runtime/src/tests/sampled_view.rs
+@@ -111 +111,47 @@ fn a_compressed_texture_with_render_target_usage_keeps_its_sampled_view() {
+ }
++
++#[test]
++fn xr_shader_writes_require_integer_storage_and_preserve_sampled_reads() {
++    use super::{listed, shader_xr, AliasForm, StorageMode};
++    use ash::vk::{ImageLayout, ImageUsageFlags};
++    use metal2vulkan::vk::FormatFeatureFlags2 as F;
++    let (description, profile) = profile("lavapipe");
++    for pf in [
++        PixelFormat::RGB10A82PXR10SRGB,
++        PixelFormat::BGRA10XRSRGB,
++        PixelFormat::BGR10XRSRGB,
++    ] {
++        let codes = shader_xr(pf).expect("raw texels");
++        let raw = codes.raw_format();
++        let mut edited = description.clone();
++        let properties = edited.formats.formats.get_mut(&raw).expect("format");
++        properties.optimal_tiling = properties.optimal_tiling.difference(F::STORAGE_IMAGE);
++        let limited = Device::from_queries(edited).expect("profile");
++        let write = TextureUsage::SHADER_WRITE;
++        let read = TextureUsage::SHADER_READ;
++        let target = TextureUsage::RENDER_TARGET;
++        for usage in [write, read | write, target | write, target | read | write] {
++            let mut d = TextureDescriptor::new(TextureType::Type2D, pf, 64, 16);
++            d.storage_mode = StorageMode::Private;
++            d.usage = usage;
++            let base = form(&profile, &d, usage).expect("writable XR");
++            let plan = listed(&profile, &d, usage, base, true);
++            let alias = plan.alias.expect("storage alias");
++            assert_eq!(alias.form, AliasForm::Codes(codes));
++            assert!(alias.format == plan.format);
++            assert!(plan.usage.contains(ImageUsageFlags::STORAGE));
++            assert!(plan.home() == ImageLayout::GENERAL);
++            assert_eq!(plan.read, usage.contains(read));
++            assert!(form(limited.profile(), &d, usage).is_err());
++            d.storage_mode = StorageMode::Shared;
++            assert!(form(&profile, &d, usage).is_err());
++        }
++        let mut d = TextureDescriptor::new(TextureType::Type2D, pf, 64, 16);
++        d.storage_mode = StorageMode::Private;
++        d.usage = target | read;
++        assert!(form(limited.profile(), &d, d.usage).is_ok());
++        assert!(form(&profile, &d, write | TextureUsage::PIXEL_FORMAT_VIEW).is_err());
++        d.texture_type = TextureType::Type2DArray;
++        assert!(form(&profile, &d, write).is_err());
++    }
++}
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 1bb55dd..bd0f5c2 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -1942,4 +1942,6 @@ impl Device {
+     ) -> Result<Source<'static>, Error> {
+-        if descriptor.usage.contains(TextureUsage::SHADER_READ)
+-            && sampled_xr(descriptor.pixel_format).is_some()
++        if descriptor
++            .usage
++            .intersects(TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE)
++            && shader_xr(descriptor.pixel_format).is_some()
+         {
+@@ -3934,2 +3936,5 @@ fn plan_from(
+ ) -> Result<Plan, Error> {
++    if usage.contains(TextureUsage::SHADER_WRITE) && shader_xr(d.pixel_format).is_some() {
++        return planned(core, kept, d, usage, shape, true);
++    }
+     match planned(core, kept, d, usage, shape, true) {
+@@ -3966,2 +3971,3 @@ fn planned(
+     let key = crate::facts::FormKey {
++        storage_mode: d.storage_mode,
+         pixel_format: pf,
+@@ -4296,3 +4302,3 @@ pub(crate) enum AliasForm {
+
+-fn sampled_xr(pf: PixelFormat) -> Option<ExtendedRange> {
++fn shader_xr(pf: PixelFormat) -> Option<ExtendedRange> {
+     match pf {
+@@ -4321,3 +4327,3 @@ fn storage_alias(
+ ) -> Option<StorageAlias> {
+-    if let Some(codes) = ExtendedRange::of_codes(pf) {
++    if let Some(codes) = ExtendedRange::of_codes(pf).or_else(|| shader_xr(pf)) {
+         let raw = codes.raw_format();
+@@ -4413,2 +4419,6 @@ fn form(
+     let mut usages = formats::texture_usages(pf, usage);
++    let xr = shader_xr(pf).is_some();
++    if xr && usage.contains(TextureUsage::SHADER_WRITE) {
++        usages.insert(FormatUsage::StorageImage);
++    }
+     let render = usages.contains(&FormatUsage::ColorAttachment)
+@@ -4424,3 +4434,3 @@ fn form(
+     let raw_target = mapping.emulation == FormatEmulation::ExtendedRange
+-        && ExtendedRange::of(pf).is_some_and(|form| form.srgb())
++        && xr
+         && d.texture_type == TextureType::Type2D
+@@ -4428,6 +4438,6 @@ fn form(
+         && d.storage_mode == StorageMode::Private
+-        && (usage == TextureUsage::RENDER_TARGET
+-            || (usage == (TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ)
+-                && sampled_xr(pf).is_some()
+-                && d.swizzle == TextureSwizzleChannels::DEFAULT));
++        && d.swizzle == TextureSwizzleChannels::DEFAULT
++        && usage.intersects(TextureUsage::RENDER_TARGET | TextureUsage::SHADER_WRITE)
++        && (TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE)
++            .contains(usage);
+     if !raw_target && !viewed(mapping.emulation) {
+@@ -8034,8 +8044,9 @@ pub(crate) trait TextureObject {
+
+-    fn sampled_xr(&self) -> Option<ExtendedRange> {
++    fn shader_xr(&self) -> Option<ExtendedRange> {
+         let d = &self.object().descriptor;
+         if self.emulation() == FormatEmulation::ExtendedRange
+-            && d.usage.contains(TextureUsage::SHADER_READ)
++            && d.usage
++                .intersects(TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE)
+         {
+-            return sampled_xr(d.pixel_format);
++            return shader_xr(d.pixel_format);
+         }
+@@ -8044,2 +8055,12 @@ pub(crate) trait TextureObject {
+
++    fn xr_binding(&self, form: ExtendedRange, stored: bool) -> Result<AliasForm, Error> {
++        if !stored {
++            return Ok(AliasForm::Sampled(form));
++        }
++        match self.alias() {
++            Some(alias) if alias.form == AliasForm::Codes(form) => Ok(alias.form),
++            _ => Err(self.xr_conversion_gap()),
++        }
++    }
++
+     fn xr_conversion_gap(&self) -> Error {
