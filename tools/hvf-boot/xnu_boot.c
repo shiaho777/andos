@@ -49,7 +49,6 @@
 #define FB_WIDTH          1125u
 #define FB_HEIGHT         2436u
 #define FB_ROW            (FB_WIDTH * 4u)
-#define FB_SIZE           (FB_ROW * FB_HEIGHT)
 #define VIRTIO_BLK_F_RO    (1u << 5)
 #define NVRAM_SIZE        0x2000u
 #define BOOT_LINE         608
@@ -252,7 +251,7 @@ reims_start(const char *value)
 }
 
 static void
-write_panel_to(const unsigned char *fb, const char *path)
+write_panel_to(const unsigned char *fb, const char *path, unsigned stride)
 {
 	FILE *ppm = fopen(path, "wb");
 	unsigned int i, n = FB_WIDTH * FB_HEIGHT, changed = 0, color = 0;
@@ -267,7 +266,8 @@ write_panel_to(const unsigned char *fb, const char *path)
 		return;
 	}
 	for (i = 0; i < n; i++) {
-		unsigned char b = fb[i * 4], g = fb[i * 4 + 1], r = fb[i * 4 + 2];
+		const unsigned char *pixel = fb + (i / FB_WIDTH) * stride + (i % FB_WIDTH) * 4;
+		unsigned char b = pixel[0], g = pixel[1], r = pixel[2];
 		int spread = (r > g ? r - g : g - r) + (g > b ? g - b : b - g);
 
 		if (b != 0x20 || g != 0x20 || r != 0x20) {
@@ -288,10 +288,23 @@ write_panel_to(const unsigned char *fb, const char *path)
 	    path, FB_WIDTH, FB_HEIGHT, changed, color);
 }
 
+static int
+has_color(const unsigned char *fb, unsigned stride)
+{
+	unsigned colored = 0;
+	for (unsigned y = 0; y < FB_HEIGHT; y += 8) {
+		for (unsigned x = 0; x < FB_WIDTH; x += 8) {
+			const unsigned char *p = fb + y * stride + x * 4;
+			if (abs(p[2] - p[1]) + abs(p[1] - p[0]) > 24) colored++;
+		}
+	}
+	return colored > 1500;
+}
+
 static void
 write_panel(const unsigned char *fb)
 {
-	write_panel_to(fb, "/tmp/hakios-hvf-boot/panel.ppm");
+	write_panel_to(fb, "/tmp/hakios-hvf-boot/panel.ppm", FB_ROW);
 }
 
 /* The scanout the guest published: its own surface pages, not the boot framebuffer. */
@@ -1411,6 +1424,11 @@ int
 main(int argc, char **argv)
 {
 	int disk_boot = argc > 1 && strcmp(argv[1], "--disk-boot") == 0;
+	const char *reims = disk_boot ? getenv("HAKIOS_REIMS_FD") : NULL;
+	const char *panel_dir = reims ? getenv("HAKIOS_REIMS_PANEL") : NULL;
+	int metal_board = panel_dir && getenv("HAKIOS_REIMS_SPRINGBOARD");
+	unsigned fb_row = FB_ROW + (metal_board ? 8 : 0);
+	size_t fb_size = (fb_row * FB_HEIGHT + PAGE - 1) & ~(PAGE - 1);
 	if (disk_boot) {
 		if (argc == 7 && strcmp(argv[5], "--gpu-host-delay-ms") == 0) {
 			char *end;
@@ -1479,13 +1497,13 @@ main(int argc, char **argv)
 	}
 	if (posix_memalign(&stub, PAGE, PAGE) != 0 ||
 	    posix_memalign(&pram, PAGE, PRAM_SIZE) != 0 ||
-	    posix_memalign(&fb, PAGE, (FB_SIZE + PAGE - 1) & ~(PAGE - 1)) != 0) {
+	    posix_memalign(&fb, PAGE, fb_size) != 0) {
 		perror("memalign");
 		return 1;
 	}
 	memset(stub, 0, PAGE);
 	memset(pram, 0, PRAM_SIZE);
-	memset(fb, 0x20, (FB_SIZE + PAGE - 1) & ~(PAGE - 1));
+	memset(fb, 0x20, fb_size);
 	if (disk_path && !root_pair) {
 		int fd = open(disk_path, O_RDONLY);
 		struct stat st;
@@ -1609,7 +1627,7 @@ main(int argc, char **argv)
 	if (err) {
 		die("map pram", err);
 	}
-	err = hv_vm_map(fb, FB_PA, (FB_SIZE + PAGE - 1) & ~(PAGE - 1),
+	err = hv_vm_map(fb, FB_PA, fb_size,
 	    HV_MEMORY_READ | HV_MEMORY_WRITE);
 	if (err) {
 		die("map fb", err);
@@ -1655,7 +1673,7 @@ main(int argc, char **argv)
 	ba->topOfKernelData = top;
 	ba->video.base = FB_PA;
 	ba->video.display = (root_pair && rd_size >= 64u * 1024u * 1024u) ? 1 : 0;
-	ba->video.row = FB_ROW;
+	ba->video.row = fb_row;
 	ba->video.width = FB_WIDTH;
 	ba->video.height = FB_HEIGHT;
 	ba->video.depth = 32;
@@ -1672,8 +1690,9 @@ main(int argc, char **argv)
 	    : root_pair ? "debug=0x8 serial=3 -v cpus=1 rd=md0"
 	    : disk_path ? "debug=0x8 serial=3 -v cpus=1 rd=md0 virtio_blk=1 apfs_check=6 apfs_mnt=/"
 	    : "debug=0x8 serial=3 -v cpus=1 rd=md0 virtio_blk=1");
-	const char *reims = disk_boot ? getenv("HAKIOS_REIMS_FD") : NULL;
-	const char *panel_dir = reims ? getenv("HAKIOS_REIMS_PANEL") : NULL;
+	if (metal_board) {
+		strlcat(ba->commandLine, " apk_scanout=1 fbscale=2 fb_beat=0", sizeof(ba->commandLine));
+	}
 	if (reims) {
 		reims_start(reims);
 		strlcat(ba->commandLine, " hk_reims=1", sizeof(ba->commandLine));
@@ -1705,6 +1724,9 @@ main(int argc, char **argv)
 	time_t draw_at = 0;
 	int saw_draw = 0;
 	unsigned snapped = 0;
+	uint32_t screen_seq = 0;
+	int board_ready = 0;
+	unsigned colored_frames = 0;
 	for (steps = 0; steps < 40000000; steps++) {
 		uint64_t esr, pc = 0;
 		uint32_t ec;
@@ -1720,11 +1742,29 @@ main(int argc, char **argv)
 				fprintf(stderr, "\n[SpringBoard is up, waiting for the software renderer]\n");
 			}
 		}
-		if (panel_dir && post_draws > snapped && snapped < 8 && uart_len && uart_log[uart_len - 1] == '\n') {
+		int capture = post_draws > snapped && snapped < 8 && uart_len && uart_log[uart_len - 1] == '\n';
+		if (metal_board) {
+			uint32_t *screen = (uint32_t *)((uint8_t *)fb + FB_ROW);
+			uint32_t seq = __atomic_load_n(screen + 1, __ATOMIC_ACQUIRE);
+			if (screen[0] == 0x484b5343 && seq && !(seq & 1) && seq != screen_seq) {
+				screen_seq = seq;
+				if (board_ready) {
+					snapped++;
+					colored_frames = has_color(fb, fb_row) ? colored_frames + 1 : 0;
+				}
+			}
+			capture = colored_frames >= 3;
+		}
+		if (panel_dir && capture) {
 			char path[PATH_MAX];
-			int n = snprintf(path, sizeof(path), "%s/panel-%u.ppm", panel_dir, ++snapped);
+			int n = metal_board ? snprintf(path, sizeof(path), "%s/springboard.ppm", panel_dir)
+			    : snprintf(path, sizeof(path), "%s/panel-%u.ppm", panel_dir, ++snapped);
 			if (n < 0 || (size_t)n >= sizeof(path)) die("panel path", -1);
-			write_panel_to(fb, path);
+			write_panel_to(fb, path, fb_row);
+			if (metal_board) {
+				fprintf(stderr, "\n[ok] SpringBoard submitted %u display frames\n", snapped);
+				return 0;
+			}
 		}
 		while (root_pair && post_draws > snapped && snapped < 8) {
 			char path[80];
@@ -1732,7 +1772,7 @@ main(int argc, char **argv)
 			snapped++;
 			snprintf(path, sizeof(path), "/tmp/hakios-hvf-boot/panel-%u.ppm", snapped);
 			fprintf(stderr, "\n[frame %u is in the panel]\n", snapped);
-			write_panel_to(fb, path);
+			write_panel_to(fb, path, FB_ROW);
 		}
 		if (saw_draw && time(NULL) - draw_at >= 90) {
 			alarm(0);
@@ -1760,7 +1800,8 @@ main(int argc, char **argv)
 				fprintf(stderr, "\n[failed] iOS disk boot did not reach SpringBoard\n");
 				return 1;
 			}
-			if (result > 0 && vblk.interrupt_acks != 0 && (!apk_probe || (apk_context && apk_renderer && apk_draws))) {
+			if (result > 0 && vblk.interrupt_acks != 0) board_ready = 1;
+			if (board_ready && !metal_board && (!apk_probe || (apk_context && apk_renderer && apk_draws))) {
 				alarm(0);
 				if (apk_probe) fprintf(stderr, "[ok] verified CoreAnimation context, accelerated renderer and %u draw commands; no host rasterization\n", apk_draws);
 				fprintf(stderr, "\n[ok] iOS APFS, dyld shared cache, launchd and SpringBoard; %u virtio-blk IRQ acknowledgements\n",

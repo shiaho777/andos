@@ -2,6 +2,28 @@
 
 **iOS 16.5 客体已通过 Metal 命令队列完成计算和绘制，并把两张纹理提交到 iOS 帧缓冲。** 本文介绍在 Apple Silicon 的 Hypervisor.framework 中启动 XNU，通过 ADB 连接 Android 的测试方式。[APK 本机自检](android-metal.md)直接在 Android 上运行 QEMU 和 Vulkan 宿主，使用共享内存。两种自检都通过 `MTLCreateSystemDefaultDevice()` 获取设备。APK 虚拟机的默认渲染路径保持原样。
 
+## 用 Android Vulkan 绘制 SpringBoard
+
+在 Apple Silicon 上运行 XNU 和 iOS 的 launchd、backboardd、SpringBoard，Android 端运行 Vulkan 宿主。HVF 通过 ADB 转发 Metal 命令，XNU 将渲染结果送到显示缓冲，测试工具从中保存主屏幕截图。Android 应用的普通启动仍用原来的渲染选项。
+
+1. 在独立的构建目录按项目说明准备 iOS 16.5 20F66 系统文件。运行 `make fetch` 和 `SHARE=1 make images`。已有镜像请先保留原件。新版文件清单保留 `System/Library/Frameworks/QuartzCore.framework/default.metallib`。这个文件留在系统盘中。旧系统盘缺少该文件时，联合测试会在启动前提示重新构建。
+2. 按 [Android 客体镜像构建说明](android-metal.md)构建，在 `build_host.py` 的两个 `--guest-*` 参数后加上 `--springboard-root "$PWD/userland/root"`。生成的 `assets/reims/springboard.bin` 包含独立的系统启动环境和签名驱动，保留原有的 launchd 服务清单。使用生成的运行时构建调试 APK。
+3. 在仓库根目录运行以下命令，替换设备序列号和实际 APK 路径。
+
+```sh
+work=$(mktemp -d)
+python3 -B tools/reims/probe.py --springboard \
+  --apk apk/com.hakios.vm/app/build/outputs/apk/debug/app-debug.apk \
+  --ndk "$HOME/Library/Android/sdk/ndk/28.2.13676358" \
+  --system-disk userland/system.apfs --android emulator-5574 \
+  --out "$work/board"
+open "$work/board/springboard.ppm"
+```
+
+脚本先用独立队列测试核对共享内存引用和分段提交的完成序号，并检查越界引用和错误序号会被拒绝。随后核对启动镜像和 QuartzCore 库的 SHA-256，使用 APK 内的内核和启动盘。HVF 使用自身的启动参数和单个虚拟 CPU。驱动将 Apple GPU 能力限制到第三代，避开当前 Vulkan 后端不支持的像素顺序功能。验收会检查两个系统进程创建的 IOSurface、加速渲染器、Vulkan 绘制和命令完成状态。读到连续三帧有足够彩色像素的画面后，工具保存 1125 × 2436 的截图并检查颜色数量。该条件可排除黑屏和灰度锁屏，界面内容仍需人工核对。
+
+在 API 35 ARM64 模拟器上已看到主屏幕应用图标和底栏，天气和日历小组件为空白。测试在截图后结束虚拟机，宿主可能报告 `quiesced (not clean)`。可在输出目录的 `guest.log` 和 `android.log` 核对。此项未覆盖 Android 本机 KVM 启动、交互、长时间运行或正常关机。
+
 ## 连接 Android 验证命令队列和回读
 
 准备一个含启动镜像和 [Metal 宿主](android-metal.md)的调试 APK、启用硬件 Vulkan 的 arm64 Android 设备或模拟器，以及包含 [MiniReims](../xnu/files/iokit/Kernel/MiniReims.h) 的 XNU 内核。用 `adb devices` 查看序列号。内核按 [XNU 构建说明](../xnu/README.md)编译，已有旧源码树时可用 `xnu/apply.sh 新目录` 和 `XNU_SRC=新目录` 在独立目录构建。以下示例指定本地内核，若 APK 已包含相同内核可省略 `--kernel`。

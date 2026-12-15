@@ -42,6 +42,8 @@ cd apk/com.hakios.vm
 
 需同时更新使用 HakiOS 控制区协议版本 4 的 XNU 内核、客体驱动和 Metal 控制程序。需用本仓库新版 EFI 加载器，它识别 `opt/hakios/reims`。如常规 iOS 启动需要 GLES，沿用原有的 `-PhakiosGuestGpuRegistry` 参数。省略两个 `--guest-*` 参数将只构建宿主自检。
 
+还可以添加 `--springboard-root "$PWD/userland/root"` 构建供 [SpringBoard 联合测试](reims-vgpu.md#用-android-vulkan-绘制-springboard)使用的独立启动镜像。该测试从 APK 读取镜像，使用 Mac 上的 HVF 启动 iOS。
+
 ### 共享内存和完成通知
 
 [Android 宿主适配](../tools/reims/android-region.patch)在本机测试时用应用私有目录下的稀疏文件承载 GPU 区域。只做宿主自检或使用 [HVF 联合测试](reims-vgpu.md)时，继续使用原有内存文件。[控制程序](../tools/reims/vm_bridge.hpp)通过同 UID 的本地套接字取得宿主文件描述符，比对文件系统设备号、inode、所有者及权限。每个活跃会话单独连接宿主并核对共享文件身份。附属连接在独立线程等待该会话的完成通知，更新对应的唤醒计数。进程退出时，控制程序等待宿主关闭上下文和通知线程结束，清零唤醒计数后才确认关闭。Android 与客体直接读写同一组数据页，运行阶段无需 ADB 转发。

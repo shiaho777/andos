@@ -77,6 +77,11 @@ def build(work, args):
         run("python3", ROOT / "xnuloader/mkpayload.py", "-o", payload, f"kernel={args.guest_kernel}",
             f"ramdisk={disk}", "--cmdline", "serial=3 -v cpus=1 apk_boot=1 virtio_blk=1 apk_scanout=1 fb_filter=0")
         artifacts.append(payload)
+        if args.springboard_root:
+            board = assets / "springboard.bin"
+            run("bash", ROOT / "userland/build-disk-boot.sh", board, args.springboard_root, args.guest_kernel,
+                "", "", "4", bootstrap / "redwood/lib/Extensions/reims-graphics.bundle")
+            artifacts.append(board)
     metadata = {
         "sources": {repo: rev for repo, (rev, _) in SOURCES.items()},
         "rust": RUST,
@@ -102,8 +107,11 @@ def main():
     parser.add_argument("--archives", type=Path, help="Directory of the three pinned .tar.gz files")
     parser.add_argument("--guest-kernel", type=Path, help="XNU kernel with the native Reims client")
     parser.add_argument("--guest-apk", type=Path, help="Source of the HakiOS bootstrap for the guest check")
+    parser.add_argument("--springboard-root", type=Path, help="Include a Metal boot image built from a SHARE=1 userland")
     parser.add_argument("--sdk16", type=Path, default=ROOT / "xnu-deps/theos-mac/sdks/iPhoneOS16.5.sdk")
     args = parser.parse_args()
+    if args.springboard_root and (not args.guest_kernel or not (args.springboard_root / "LaunchDaemons/com.apple.backboardd.plist").is_file()):
+        parser.error("--springboard-root requires an iOS userland and --guest-kernel")
     if bool(args.guest_kernel) != bool(args.guest_apk):
         parser.error("--guest-kernel and --guest-apk must be supplied together")
     if args.guest_kernel and not (args.guest_kernel.is_file() and args.guest_apk.is_file() and args.sdk16.is_dir()):

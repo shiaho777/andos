@@ -32,6 +32,13 @@ main(int argc, char **argv, char **envp)
 		return 1;
 	}
 	struct stat st;
+#ifdef HAKIOS_METAL_BOARD
+	if (stat("/System/Library/Frameworks/QuartzCore.framework/default.metallib", &st) != 0 ||
+	    st.st_size != 1014208) {
+		printf("disk-stage0: missing or invalid QuartzCore default.metallib, rebuild the iOS 16.5 system disk\n");
+		return 1;
+	}
+#endif
 	if (stat("/redwood/lib/Extensions/reims-graphics.bundle", &st) == 0 &&
 	    mount("bindfs", "/System/Library/Extensions", MNT_RDONLY | MNT_UNION,
 	    (void *)"/private/preboot/redwood/lib/Extensions") != 0) {

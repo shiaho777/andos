@@ -1,0 +1,11 @@
+--- a/guest/bundle/src/RgfxFeatureProfile.hpp
++++ b/guest/bundle/src/RgfxFeatureProfile.hpp
+@@ -47 +47 @@
+-	return kIPhoneA15;
++	return 4;
+@@ -65 +65 @@
+-		return *answer = true, true;
++		return *answer = family <= 1003, true;
+@@ -76 +76 @@
+-	return *answer = set <= 16, true;
++	return *answer = set <= 14 && set != 11, true;

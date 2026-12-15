@@ -414,6 +414,7 @@ int main(int argc, char **argv)
             uint64_t registryID = 0;
             if (![plugin isEqual:@"reims-graphics"] || ![principal isEqual:@"RgfxMetalDevice"] ||
                 !bundle.loaded || !metal.name.length || result != KERN_SUCCESS ||
+                ![metal supportsFamily:MTLGPUFamilyApple3] || [metal supportsFamily:MTLGPUFamilyApple4] ||
                 object_getClass(metal) != NSClassFromString(@"RgfxMetalDevice") ||
                 IORegistryEntryGetRegistryEntryID(service, &registryID) != KERN_SUCCESS ||
                 !registryID || metal.registryID != registryID || MTLCreateSystemDefaultDevice() != metal) return 4;

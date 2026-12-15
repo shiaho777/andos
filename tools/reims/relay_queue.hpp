@@ -39,10 +39,31 @@ struct RelayQueue {
         auto *rx = ring(mirror, complete, rxSize);
         std::map<uint64_t, uint64_t> pending;
         scan(tx, posted, txSize, [&](const uint8_t *data, uint32_t type, uint32_t length) {
-            if (type != RGFX_CMD_COMMAND_BUFFER) return;
+            if (type == RGFX_CMD_COMMAND_BUFFER_PART) {
+                require(length == sizeof(RgfxCommandBufferPart), "command part size");
+                auto part = readValue<RgfxCommandBufferPart>(data);
+                require(part.queue_obj_id == id, "command part queue");
+                if ((part.flags & RGFX_CB_PART_ABORT) || !(part.flags & RGFX_CB_PART_LAST)) return;
+                require(pending.emplace(part.cb_obj_id, part.header.seqno).second, "command part identity");
+                return;
+            }
+            uint64_t seqno = readValue<RgfxMsgHeader>(data).seqno;
+            if (type == RGFX_CMD_COMMAND_BUFFER_IN_REGION) {
+                require(length == sizeof(RgfxCommandBufferInRegion), "command reference size");
+                auto ref = readValue<RgfxCommandBufferInRegion>(data);
+                auto *block = hk_find(&mirror, ref.region_offset, ref.byte_length);
+                require(block && ref.byte_length >= sizeof(RgfxCommandBuffer) && ref.byte_length <= UINT32_MAX &&
+                        !((ref.region_offset | ref.byte_length) & 7), "command reference bounds");
+                data = block->live + (ref.region_offset - block->offset);
+                length = static_cast<uint32_t>(ref.byte_length);
+            } else if (type != RGFX_CMD_COMMAND_BUFFER) {
+                return;
+            }
             require(length >= sizeof(RgfxCommandBuffer), "command buffer size");
             auto cb = readValue<RgfxCommandBuffer>(data);
-            require(cb.queue_obj_id == id && pending.emplace(cb.cb_obj_id, cb.header.seqno).second,
+            require(cb.header.type == RGFX_CMD_COMMAND_BUFFER && cb.header.size == length &&
+                    cb.op_bytes == length - sizeof(cb) && cb.queue_obj_id == id &&
+                    pending.emplace(cb.cb_obj_id, seqno).second,
                     "queue command identity");
         });
         for (unsigned i = 0; i < 6500; ++i) {

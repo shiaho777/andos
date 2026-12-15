@@ -90,7 +90,8 @@ def build_guest(idroid, reims, sdk16, bootstrap, work):
         "-Wl,-pagezero_size,0x100000000", "-o", bootstrap / "sbin/launchd",
         userland / "src/disk_stage0.c", mini / "mini.c", mini / "start.S")
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
-    run("git", "apply", "--unidiff-zero", HERE / "ios-events.patch", HERE / "ios-surface.patch", cwd=reims)
+    run("git", "apply", "--unidiff-zero", HERE / "ios-events.patch", HERE / "ios-surface.patch",
+        HERE / "ios-profile.patch", cwd=reims)
     source = reims / "guest/bundle/src"
     flags = ["xcrun", "clang++", *TARGET, "-isysroot", sdk, "-std=c++17", "-Os",
              "-I", idroid / "gpu/bundle/compat", "-I", HERE, "-I", source, "-I", reims / GRAPHICS]
@@ -160,14 +161,15 @@ def android_link(args, work, idroid, reims):
     if not args.android:
         yield None
         return
-    bootstrap = work / "bootstrap"
-    test = bootstrap / "redwood/bin/session-test"
-    run("xcrun", "clang", *TARGET, "-isysroot", args.sdk16, "-Os", "-Wall", "-Werror",
-        "-I", reims / "guest/kext/src", "-framework", "IOKit", "-framework", "CoreFoundation",
-        HERE / "session_test.m", "-o", test)
-    run("codesign", "--force", "--sign", "-", test)
-    with (bootstrap / "redwood/etc/rc").open("a") as script:
-        script.write("/redwood/bin/session-test\n")
+    if not args.springboard:
+        bootstrap = work / "bootstrap"
+        test = bootstrap / "redwood/bin/session-test"
+        run("xcrun", "clang", *TARGET, "-isysroot", args.sdk16, "-Os", "-Wall", "-Werror",
+            "-I", reims / "guest/kext/src", "-framework", "IOKit", "-framework", "CoreFoundation",
+            HERE / "session_test.m", "-o", test)
+        run("codesign", "--force", "--sign", "-", test)
+        with (bootstrap / "redwood/etc/rc").open("a") as script:
+            script.write("/redwood/bin/session-test\n")
     staging = work / "android"
     staging.mkdir()
     with ZipFile(args.apk) as package:
@@ -175,10 +177,22 @@ def android_link(args, work, idroid, reims):
         for repo, (commit, _) in SOURCES.items():
             if manifest["sources"][repo] != commit:
                 raise ValueError(f"Unexpected Metal runtime version for {repo}")
-        shader = package.read("assets/reims/check.metallib")
-        if hashlib.sha256(shader).hexdigest() != manifest["sha256"]["check.metallib"]:
-            raise ValueError("Unexpected Metal shader digest")
-        (work / "bootstrap/redwood/lib/check.metallib").write_bytes(shader)
+        if args.springboard:
+            image = "assets/reims/springboard.bin"
+            if image not in package.namelist():
+                raise ValueError("Rebuild the Metal runtime with --springboard-root")
+            if hashlib.sha256(package.read(image)).hexdigest() != manifest["sha256"]["springboard.bin"]:
+                raise ValueError("Unexpected SpringBoard boot image digest")
+            read_payload = runpy.run_path(str(HVF / "apk-smoke.py"))["read_payload"]
+            kernel, ramdisk = read_payload(package, image, b"kernel", b"ramdisk")
+            (work / "kernel").write_bytes(kernel)
+            (work / "test.apfs").write_bytes(ramdisk)
+            print("SpringBoard XNU SHA-256", hashlib.sha256(kernel).hexdigest())
+        else:
+            shader = package.read("assets/reims/check.metallib")
+            if hashlib.sha256(shader).hexdigest() != manifest["sha256"]["check.metallib"]:
+                raise ValueError("Unexpected Metal shader digest")
+            (work / "bootstrap/redwood/lib/check.metallib").write_bytes(shader)
         for name in ("libhakios_metal_host.so", "libreims_vgpu.so", "libreims_vgpu_compile.so"):
             data = package.read("lib/arm64-v8a/" + name)
             if hashlib.sha256(data).hexdigest() != manifest["sha256"][name]:
@@ -228,7 +242,54 @@ done
                 raise RuntimeError(f"Android relay exited with {relay.returncode}, see {log}")
     finally:
         run(*adb, "shell", "rm", "-rf", remote)
-    verify_android(args.out)
+    if args.springboard:
+        verify_springboard(args.out)
+    else:
+        verify_android(args.out)
+
+
+def check_quartzcore(disk):
+    path = "System/Library/Frameworks/QuartzCore.framework/default.metallib"
+    container = apfs.Container(disk)
+    try:
+        volume = container.volumes()[0]
+        entry = volume.lookup(path)
+        if not entry:
+            raise ValueError(f"Missing {path}. Rebuild the iOS 16.5 system disk with the updated file list")
+        digest = hashlib.sha256(volume.inode(entry[0]).contents()).hexdigest()
+        if digest != "d7cdaaaf3e496bbed67ca83193075e2e0f040aee6567a278587cd81dbd5c4eb9":
+            raise ValueError(f"Unexpected iOS 16.5 QuartzCore shader SHA-256 {digest}")
+    finally:
+        container.close()
+
+
+def verify_springboard(out):
+    guest = (out / "guest.log").read_text(errors="replace")
+    host = (out / "android.log").read_text(errors="replace")
+    required = ["Darwin Bootstrapper Version", "MiniIOSurface: SpringBoard[", "MiniIOSurface: backboardd[",
+                "hakios: the server has an accelerated renderer"]
+    failed = ["Metal failed to build render pipeline", "OS_REASON_COREANIMATION", "panic(cpu ",
+              "hakios: no accelerated renderer"]
+    frames = re.search(r"\[ok\] SpringBoard submitted (\d+) display frames", guest)
+    if (not frames or int(frames[1]) < 3 or any(item not in guest for item in required) or
+            any(item in guest for item in failed)):
+        raise RuntimeError(f"SpringBoard could not present accelerated frames, see {out}")
+    completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+)", host)
+    if (len(completions) < 3 or host.count("reims host completed ") != len(completions) or
+            len({c[0] for c in completions}) != len(completions) or
+            any(c[2:] != ("0", "0") for c in completions) or "pipeline refused:" in host or
+            not re.search(r"gpu-host: the GPU: .* [1-9]\d* render passes, [1-9]\d* draws", host)):
+        raise RuntimeError(f"Missing Vulkan draws or failed commands, see {out}")
+    image = out / "springboard.ppm"
+    with image.open("rb") as panel:
+        if panel.readline() != b"P6\n" or panel.readline() != b"1125 2436\n" or panel.readline() != b"255\n":
+            raise RuntimeError(f"Unexpected display format in {image}")
+        rgb = panel.read()
+    if len(rgb) != 1125 * 2436 * 3 or len(set(zip(rgb[::48], rgb[1::48], rgb[2::48]))) < 512:
+        raise RuntimeError(f"Missing or insufficiently varied SpringBoard pixels in {image}")
+    if "quiesced (not clean)" in host:
+        print("Warning: the Vulkan host reported an unclean shutdown after capture", file=sys.stderr)
+    print(f"Verified {frames[1]} SpringBoard frames and {len(completions)} Vulkan completions. Capture in {image}")
 
 
 def verify_panels(out, results):
@@ -322,27 +383,42 @@ def verify_android(out):
     print(f"Verified IOSurface sharing, GPU events, three Metal clients, nine Vulkan completions and the {capacity}-session limit")
 
 
-def run_guest(work, bootstrap, disk, out, link, kernel):
-    run(sys.executable, "-B", APFS / "mkapfs.py", "-z", "-o", work / "test.apfs", f"Bootstrap={bootstrap}")
+def run_guest(args, work, link):
+    out = args.out
+    if not args.springboard:
+        bootstrap = work / "bootstrap"
+        run(sys.executable, "-B", APFS / "mkapfs.py", "-z", "-o", work / "test.apfs", f"Bootstrap={bootstrap}")
     run("bash", HVF / "build.sh", env={**os.environ, "OUT": str(work), "HVF_VULKAN": "0"})
     extra = {}
     if link:
         fd = link.fileno()
         extra = {"pass_fds": (fd,), "env": {**os.environ, "HAKIOS_REIMS_FD": str(fd),
                                            "HAKIOS_REIMS_PANEL": str(out.resolve())}}
-    command = [work / "xnu_boot", "--disk-boot", kernel or work / "kernel", work / "test.apfs", disk]
+        if args.springboard:
+            extra["env"]["HAKIOS_REIMS_SPRINGBOARD"] = "1"
+        else:
+            extra["env"].pop("HAKIOS_REIMS_SPRINGBOARD", None)
+    command = [work / "xnu_boot", "--disk-boot", args.kernel or work / "kernel", work / "test.apfs", args.system_disk]
     log = out / "guest.log"
     finished = False
     with log.open("wb") as output, subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **extra) as vm:
         try:
             for line in vm.stdout:
                 output.write(line)
+                if args.springboard:
+                    if b"OS_REASON_COREANIMATION" in line or b"Metal failed to build render pipeline" in line:
+                        raise RuntimeError(f"CoreAnimation initialization failed, see {log}")
+                    continue
                 if line.startswith(b"reims: "):
                     print(line.decode(errors="replace").strip(), flush=True)
                 if line.strip() == b"reims: probe finished":
                     finished = True
                 if line.strip() == b"=== init: done ===":
                     break
+            if args.springboard:
+                if vm.wait() != 0:
+                    raise RuntimeError(f"SpringBoard boot failed, see {log}")
+                return
         finally:
             if vm.poll() is None:
                 vm.terminate()
@@ -354,6 +430,7 @@ def run_guest(work, bootstrap, disk, out, link, kernel):
 def main():
     parser = argparse.ArgumentParser(description="Test loading the reims Metal bundle in HakiOS on Apple Silicon")
     parser.add_argument("--android", metavar="SERIAL", help="Run Metal commands and verify Vulkan readback via adb")
+    parser.add_argument("--springboard", action="store_true", help="Boot the packaged Metal SpringBoard image via HVF")
     parser.add_argument("--kernel", type=Path, help="Boot a local XNU kernel in place of the APK kernel")
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--system-disk", type=Path, default=ROOT / "userland/system.apfs")
@@ -362,21 +439,32 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--archives", type=Path, help="Directory of pinned iDroid.tar.gz and reims-vgpu.tar.gz")
     args = parser.parse_args()
-    for path in (args.apk, args.system_disk, args.sdk16, args.ndk, args.kernel):
+    for path in (args.apk, args.system_disk, None if args.springboard else args.sdk16, args.ndk, args.kernel):
         if path is not None and not path.exists():
             parser.error(f"Missing input: {path}")
+    if args.springboard:
+        if not args.android:
+            parser.error("--springboard requires --android SERIAL")
+        check_quartzcore(args.system_disk)
     args.out.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="hakios-reims-") as tmp:
         work = Path(tmp)
-        bootstrap = work / "bootstrap"
-        unpack_bootstrap(args.apk, bootstrap, work)
         idroid, reims = prepare(work, args.archives)
-        build_host(idroid, reims, args.ndk, args.out)
-        build_guest(idroid, reims, args.sdk16, bootstrap, work)
+        if args.springboard:
+            test = work / "relay-queue-test"
+            run("xcrun", "clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
+                "-fsanitize=undefined", "-fno-sanitize-recover=all", "-I", idroid / "kernel",
+                "-I", reims / "guest/kext/src", "-I", reims / GRAPHICS, HERE / "relay_queue_test.cpp", "-o", test)
+            run(test)
+        else:
+            bootstrap = work / "bootstrap"
+            unpack_bootstrap(args.apk, bootstrap, work)
+            build_host(idroid, reims, args.ndk, args.out)
+            build_guest(idroid, reims, args.sdk16, bootstrap, work)
         if args.kernel:
             print("Override XNU SHA-256", hashlib.sha256(args.kernel.read_bytes()).hexdigest())
         with android_link(args, work, idroid, reims) as link:
-            run_guest(work, bootstrap, args.system_disk, args.out, link, args.kernel)
+            run_guest(args, work, link)
 
 
 if __name__ == "__main__":

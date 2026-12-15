@@ -28,7 +28,16 @@ compile_static() {
         -o "$target_file" "$repo/userland/src/$source_file" \
         "$repo/userland/libmini/mini.c" "$repo/userland/libmini/start.S" "$@"
 }
-compile_static disk_stage0.c "$work/root/sbin/launchd"
+metal_args=()
+if [ -n "${7:-}" ]; then
+    test -z "${4:-}"
+    test -f "$7/reims-graphics"
+    test -f "$7/Info.plist"
+    mkdir -p "$work/root/redwood/lib/Extensions"
+    cp -R "$7" "$work/root/redwood/lib/Extensions/reims-graphics.bundle"
+    metal_args=(-DHAKIOS_METAL_BOARD)
+fi
+compile_static disk_stage0.c "$work/root/sbin/launchd" ${metal_args[@]+"${metal_args[@]}"}
 compile_static init.c "$work/root/redwood/sbin/init" -DHAKIOS_APK -isysroot "$THEOS/sdks/iPhoneOS16.5.sdk" \
     -idirafter "$XNU_SRC/bsd" "$repo/userland/src/apk_network.c"
 compile_static var_store.c "$work/root/redwood/bin/var_store"
@@ -70,6 +79,9 @@ with open(sys.argv[1], "wb") as output:
                        CFBundleName="WiFiSettings", CFBundlePackageType="BNDL", CFBundleVersion="1"), output)
 PLIST
 graphics_args=
+if [ -n "${7:-}" ]; then
+    graphics_args=' hk_reims=2'
+fi
 if [ -n "${4:-}" ]; then
     python3 "$repo/userland/mkvulkan.py" "$repo/userland/src/vulkan_gl.c" "$repo/userland/src/eagl_slots.txt" \
         "$4" "$work/vulkan_stubs.c" "$work/exported-gl.txt" "$repo/userland/src/eagl.c"
