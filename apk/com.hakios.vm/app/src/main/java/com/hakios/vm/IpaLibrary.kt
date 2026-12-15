@@ -14,7 +14,22 @@ import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
-internal data class IpaInfo(val id: String, val name: String, val version: String?, val minimumOS: String?)
+internal data class IpaInfo(val id: String, val name: String, val version: String?, val minimumOS: String?) {
+    companion object {
+        fun parse(fields: Map<String, String>): IpaInfo {
+            require(fields["CFBundlePackageType"] == "APPL") { "请选择 iOS 应用包。" }
+            val id = fields["CFBundleIdentifier"].orEmpty()
+            require(id.length in 1..200 && id.split('.').all { it.matches(Regex("[A-Za-z0-9-]+")) }) {
+                "应用标识符无效。"
+            }
+            fun label(key: String) = fields[key]?.trim()?.takeIf { text ->
+                text.length in 1..128 && text.none { it.isISOControl() || it.category == CharCategory.FORMAT }
+            }
+            return IpaInfo(id, label("CFBundleDisplayName") ?: label("CFBundleName") ?: id,
+                label("CFBundleShortVersionString") ?: label("CFBundleVersion"), label("MinimumOSVersion"))
+        }
+    }
+}
 
 internal class IpaLibrary(private val folder: File) {
     internal data class Item(val file: File, val info: IpaInfo?, val bytes: Long, val key: Any?, val modified: Long)
@@ -149,11 +164,7 @@ internal class IpaLibrary(private val folder: File) {
             val bytes = ByteArray(plist.size.toInt())
             DataInputStream(zip.getInputStream(plist)).use { it.readFully(bytes) }
             val fields = IpaPlist.read(bytes)
-            require(fields["CFBundlePackageType"] == "APPL") { "请选择 iOS 应用包。" }
-            val id = fields["CFBundleIdentifier"].orEmpty()
-            require(id.length in 1..200 && id.split('.').all { it.matches(Regex("[A-Za-z0-9-]+")) }) {
-                "应用标识符无效。"
-            }
+            val info = IpaInfo.parse(fields)
             val exe = fields["CFBundleExecutable"].orEmpty()
             val binary = zip.getEntry(app + exe)
             require(exe.isNotBlank() && '/' !in exe && '\\' !in exe && binary != null &&
@@ -163,11 +174,7 @@ internal class IpaLibrary(private val folder: File) {
                 val buffer = ByteArray(64 * 1024)
                 for (entry in zip.entries()) verify(zip, entry, buffer, request)
             }
-            fun label(key: String) = fields[key]?.trim()?.takeIf { text ->
-                text.length in 1..128 && text.none { it.isISOControl() || it.category == CharCategory.FORMAT }
-            }
-            return IpaInfo(id, label("CFBundleDisplayName") ?: label("CFBundleName") ?: id,
-                label("CFBundleShortVersionString") ?: label("CFBundleVersion"), label("MinimumOSVersion"))
+            return info
         }
     }
 

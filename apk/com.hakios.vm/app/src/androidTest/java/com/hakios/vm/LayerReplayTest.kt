@@ -33,6 +33,7 @@ class LayerReplayTest : Instrumentation() {
     private var metalChecks: String? = null
     private var ipaId: String? = null
     private var installIpa = false
+    private var uninstallIpa = false
     private var benchmark = false
     private var collectSamples = false
     private val measurements = mutableListOf<String>()
@@ -65,6 +66,8 @@ class LayerReplayTest : Instrumentation() {
         ipaId = arguments?.getString("ipa")?.also { require(metalChecks == "springboard" || metalChecks == "widgets") }
         installIpa = arguments?.getString("installIpa") == "true"
         if (installIpa) require(ipaId != null)
+        uninstallIpa = arguments?.getString("uninstallIpa") == "true"
+        if (uninstallIpa) require(installIpa)
         refreshCycle = arguments?.getString("refreshCycle")?.split(',')?.map {
             it.toInt().also { hz -> require(hz in 1..240) }
         }.orEmpty()
@@ -125,7 +128,7 @@ class LayerReplayTest : Instrumentation() {
                     verifySoftwareScanout()
                 }
                 metalChecks == "springboard" || metalChecks == "widgets" ->
-                    verifyMetalBoard(metalChecks == "widgets", ipaId, installIpa)
+                    verifyMetalBoard(metalChecks == "widgets", ipaId, installIpa, uninstallIpa)
                 metalChecks == "guest" -> repeat(2) {
                     val mode = QemuLauncher(targetContext).verifyMetalGuest()
                     android.util.Log.i("HakiOSMetal", "iOS GPU readback passed with $mode")
@@ -142,6 +145,7 @@ class LayerReplayTest : Instrumentation() {
                 immersiveChecks -> "Immersive session and touch checks passed"
                 softwareChecks -> "Software scanout pixel checks passed"
                 metalChecks == "unsupported" -> "Vulkan device rejection and software scanout passed"
+                uninstallIpa -> "IPA installation, restored inventory, uninstall and saved removal passed"
                 installIpa -> "IPA installation, save and registration after restart passed"
                 metalChecks == "springboard" -> "SpringBoard Metal display and save passed"
                 metalChecks == "widgets" -> "SpringBoard Weather, Calendar and save passed"

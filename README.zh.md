@@ -54,6 +54,8 @@ HakiOS 在搭载高通 SoC 的 Android 手机上运行开源的 XNU 内核（xnu
 
 在「管理 IPA 应用包」中可以[导入、替换和删除本地应用包](docs/android-install.md#管理-ipa-应用包)，也可从 Android 文件管理器分享 IPA 到 HakiOS。安装系统镜像后，选择「下次启动时安装」可[将应用安装到当前 iOS](docs/android-install.md#安装到-ios)。安装成功后请使用「保存并退出」保留应用。另有「仅传入临时目录」选项。
 
+在「查看 iOS 已安装应用」中可以[查看当前存档的用户应用并安排卸载](docs/android-install.md#查看和卸载应用)。卸载会移除应用及其数据，Android 上的 IPA 仍可用于重新安装。
+
 应用默认使用通过自检的硬件 GPU。设备不支持时，会自动使用 [CoreAnimation 软件渲染](docs/android-software-rendering.md)。两种模式都需要 KVM 和本地 APFS 系统镜像。运行时按 Android 返回键可打开[会话控制面板](docs/android-gestures.md)。
 
 [基准测试指南](docs/android-benchmarks.md) 包含图层回放、上屏帧率、冷启动、触摸延迟、长时间运行与跨版本结果对比。

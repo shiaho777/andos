@@ -49,15 +49,17 @@ internal data class LegacyDecision(val sha256: String, val copyData: Boolean)
 internal class QemuState(directory: File, val image: SystemImage, decision: LegacyDecision? = null,
                          cancelled: () -> Boolean = { false }) {
     val disk: File
-    var ipa: IpaTransfer? = null
+    var app: AppSession? = null
         private set
 
-    fun <T> withTransfer(transfer: IpaTransfer?, launch: () -> T): T = transfer.use {
-        ipa = it
+    val ipa get() = app as? IpaTransfer
+
+    fun <T> withTransfer(transfer: AppSession?, launch: () -> T): T = transfer.use {
+        app = it
         try {
             launch()
         } finally {
-            ipa = null
+            app = null
         }
     }
     private var nextSave = 0L
@@ -65,7 +67,7 @@ internal class QemuState(directory: File, val image: SystemImage, decision: Lega
     init {
         image.checkUnchanged()
         check(decision == null || decision.sha256 == image.sha256) { "已切换系统镜像，请重新选择数据盘" }
-        disk = File(directory, "ios-v2-${image.sha256}.state")
+        disk = path(directory, image.sha256)
         check(directory.isDirectory || directory.mkdirs()) { "无法创建 iOS 数据目录" }
         if (!disk.exists()) {
             val legacy = File(directory, image.legacyName)
@@ -127,7 +129,8 @@ internal class QemuState(directory: File, val image: SystemImage, decision: Lega
         }
     }
 
-    private companion object {
+    companion object {
+        fun path(directory: File, image: String) = File(directory, "ios-v2-$image.state")
         const val DISK_BYTES = 4096L + 4L * 1024 * 1024 * 1024
         const val REQUEST_OFFSET = 512L
         const val REPLY_OFFSET = 1024L

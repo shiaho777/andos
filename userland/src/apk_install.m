@@ -12,6 +12,7 @@
 @interface LSApplicationWorkspace : NSObject
 + (instancetype)defaultWorkspace;
 - (BOOL)installApplication:(NSURL *)url withOptions:(NSDictionary *)options error:(NSError **)error;
+- (BOOL)uninstallApplication:(NSString *)identifier withOptions:(NSDictionary *)options;
 @end
 
 @interface LSApplicationProxy : NSObject
@@ -21,7 +22,7 @@
 - (BOOL)isInstalled;
 @end
 
-enum Result { Installed = 1, Storage, Unavailable, Rejected, Signature, Unconfirmed, Protected };
+enum Result { Installed = 1, Storage, Unavailable, Rejected, Signature, Unconfirmed, Protected, Removed, Changed };
 
 static BOOL
 user_app(LSApplicationProxy *app, NSString *identifier)
@@ -34,22 +35,42 @@ user_app(LSApplicationProxy *app, NSString *identifier)
 }
 
 static enum Result
-install(NSString *identifier, uint64_t expanded, int32_t *code)
+uninstall(LSApplicationWorkspace *ws, Class proxy, NSString *identifier, NSString *container)
 {
-	struct statfs fs;
-	struct stat st;
-	if (lstat(ARCHIVE, &st) || !S_ISREG(st.st_mode) || st.st_uid != 0) return Unavailable;
-	if (expanded == 0 || expanded > (2ULL << 30) || statfs(INBOX, &fs) ||
-	    (uint64_t)fs.f_bavail * fs.f_bsize < expanded + st.st_size + (64ULL << 20)) return Storage;
+	if (![ws respondsToSelector:@selector(uninstallApplication:withOptions:)]) return Unavailable;
+	if (![[NSUUID alloc] initWithUUIDString:container]) return Changed;
+	LSApplicationProxy *app = [proxy applicationProxyForIdentifier:identifier];
+	if (!user_app(app, identifier)) return Changed;
+	NSString *path = app.bundleURL.path.stringByResolvingSymlinksInPath;
+	if (![path.stringByDeletingLastPathComponent.lastPathComponent isEqualToString:container]) return Changed;
+	if (![ws uninstallApplication:identifier withOptions:@{}]) return Rejected;
+	for (int i = 0; i < 20; i++) {
+		LSApplicationProxy *current = [proxy applicationProxyForIdentifier:identifier];
+		if (!current.isInstalled && ![[NSFileManager defaultManager] fileExistsAtPath:path]) return Removed;
+		usleep(250000);
+	}
+	return Unconfirmed;
+}
+
+static enum Result
+apply(NSString *identifier, NSString *removal, uint64_t expanded, int32_t *code)
+{
+	if ([identifier.lowercaseString hasPrefix:@"com.apple."]) return Protected;
 	if (!dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY)) return Unavailable;
 	Class proxy = NSClassFromString(@"LSApplicationProxy");
 	Class workspace = NSClassFromString(@"LSApplicationWorkspace");
 	if (![proxy respondsToSelector:@selector(applicationProxyForIdentifier:)] ||
 	    ![workspace respondsToSelector:@selector(defaultWorkspace)]) return Unavailable;
 	LSApplicationWorkspace *ws = [workspace defaultWorkspace];
+	if (removal) return uninstall(ws, proxy, identifier, removal);
 	if (![ws respondsToSelector:@selector(installApplication:withOptions:error:)]) return Unavailable;
+	struct statfs fs;
+	struct stat st;
+	if (lstat(ARCHIVE, &st) || !S_ISREG(st.st_mode) || st.st_uid != 0) return Unavailable;
+	if (expanded == 0 || expanded > (2ULL << 30) || statfs(INBOX, &fs) ||
+	    (uint64_t)fs.f_bavail * fs.f_bsize < expanded + st.st_size + (64ULL << 20)) return Storage;
 	LSApplicationProxy *old = [proxy applicationProxyForIdentifier:identifier];
-	if ([identifier.lowercaseString hasPrefix:@"com.apple."] || (old.isInstalled && !user_app(old, identifier))) return Protected;
+	if (old.isInstalled && !user_app(old, identifier)) return Protected;
 	NSError *error = nil;
 	NSURL *url = [NSURL fileURLWithPath:@ARCHIVE];
 	if (![ws installApplication:url withOptions:@{@"CFBundleIdentifier":identifier} error:&error]) {
@@ -94,8 +115,9 @@ main(void)
 			return 1;
 		}
 	}
-	if (memcmp(header, "HKIPA001", 8) || memcmp(header + 88, "INST", 4) ||
-	    lstat(INBOX, &st) || !S_ISDIR(st.st_mode) || st.st_uid || (st.st_mode & 077)) {
+	BOOL removing = !memcmp(header, "HKREMOVE", 8);
+	if (!removing && (memcmp(header, "HKIPA001", 8) || memcmp(header + 88, "INST", 4) ||
+	    lstat(INBOX, &st) || !S_ISDIR(st.st_mode) || st.st_uid || (st.st_mode & 077))) {
 		close(disk);
 		return 0;
 	}
@@ -105,19 +127,24 @@ main(void)
 		NSString *identifier = [NSString stringWithUTF8String:(char *)header + 104];
 		enum Result result = Unavailable;
 		int32_t code = 0;
+		header[356] = 0;
+		NSString *container = removing ? [NSString stringWithUTF8String:(char *)header + 320] : nil;
 		@try {
-			if (identifier.length) result = install(identifier, __builtin_bswap64(expanded), &code);
+			if (identifier.length && (!removing || container.length == 36))
+				result = apply(identifier, container, __builtin_bswap64(expanded), &code);
 		} @catch (NSException *exception) {
 			printf("apk-install: exception %s\n", exception.name.UTF8String);
 		}
-		unlink(ARCHIVE);
-		rmdir(INBOX);
+		if (!removing) {
+			unlink(ARCHIVE);
+			rmdir(INBOX);
+		}
 		memcpy(reply, "HKIRES01", 8);
 		reply[8] = result;
 		uint32_t number = htonl((uint32_t)code);
 		memcpy(reply + 12, &number, sizeof(number));
 		memcpy(reply + 16, header + 24, 32);
-		printf("apk-install: %s %s result=%d\n", result == Installed ? "registered" : "failed",
+		printf("apk-install: %s %s result=%d\n", result == Installed ? "registered" : result == Removed ? "removed" : "failed",
 		    identifier.UTF8String ?: "unknown", result);
 		if (pwrite(disk, reply, sizeof(reply), 2048) != sizeof(reply)) {
 			printf("apk-install: reply failed\n");

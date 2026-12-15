@@ -58,7 +58,7 @@ class MainActivity : Activity() {
     }
     private val imageRequest = 101
     private val ipaRequest = 102
-    private var ipaToSend: IpaSelection? = null
+    private var ipaToSend: AppAction? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -195,6 +195,14 @@ class MainActivity : Activity() {
         if (result != RESULT_OK || importing || running) return
         if (code == ipaRequest) {
             val id = data?.getStringExtra("ipaId") ?: return
+            val container = data.getStringExtra("removeContainer")
+            if (container != null) {
+                ipaToSend = RemoveApp(id, data.getStringExtra("removeImage") ?: return,
+                    data.getLongExtra("removeGeneration", -1L), container)
+                setup.status("下次启动时会卸载该应用及其数据。卸载后请保存并退出。")
+                updateControls()
+                return
+            }
             val digest = data.getStringExtra("ipaDigest") ?: return
             val bytes = data.getLongExtra("installBytes", 0L).takeIf { it > 0 }
             ipaToSend = IpaSelection(id, digest, bytes)
@@ -330,7 +338,7 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         if (!isDestroyed && running) {
                             if (ios) guest.update(status) else setup.status(status.text)
-                            if (ipa?.install == true && status.phase == SessionPhase.READY) {
+                            if ((ipa is RemoveApp || ipa is IpaSelection && ipa.install) && status.phase == SessionPhase.READY) {
                                 android.widget.Toast.makeText(this, status.text.substringAfterLast('\n'), android.widget.Toast.LENGTH_LONG).show()
                             }
                         }

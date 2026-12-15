@@ -82,6 +82,17 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         listOfNotNull(internalImage, context.getExternalFilesDir(null)?.resolve("system.apfs"))
             .firstOrNull { ImageInstaller.installedSize(it) != null }
 
+    internal fun installedApps(cancelled: () -> Boolean): List<SavedApp> = synchronized(runtimeLock) {
+        val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
+        val image = SystemImage(disk, cancelled = cancelled)
+        val directory = context.noBackupFilesDir.resolve("ios")
+        val file = QemuState.path(directory, image.sha256)
+        check(file.exists() || !directory.resolve(image.legacyName).exists()) { "请先启动 iOS 并选择如何处理旧版数据盘。" }
+        val apps = SavedApps.read(file, image.sha256, cancelled)
+        image.checkUnchanged()
+        apps
+    }
+
     private fun openImage(uri: Uri) =
         checkNotNull(context.contentResolver.openInputStream(uri)) { "无法打开系统镜像。" }
 
@@ -222,7 +233,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
 
     internal fun run(ios: Boolean, mode: RenderMode, refreshRate: Float?, onStatus: (SessionStatus) -> Unit, onFrame: (Bitmap) -> Unit,
                      onScanout: ((SharedScanout?) -> Unit)? = null, decision: LegacyDecision? = null,
-                     ipa: IpaSelection? = null): String = synchronized(runtimeLock) {
+                     action: AppAction? = null): String = synchronized(runtimeLock) {
         kvmStatus()?.let { return@synchronized "当前 Android 未向本应用提供可用的 KVM 硬件加速，无法启动。\n$it" }
         if (!ios) return@synchronized runGuest(null, false, null, onStatus, onFrame, null)
         if (onScanout == null) return@synchronized "缺少显示输出组件。"
@@ -243,10 +254,10 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         }
         if (cancelled()) return@synchronized "已停止"
         onStatus(SessionStatus("正在启动 iOS · ${mode.label}…"))
-        runIos(state, mode, refreshRate, onStatus, onFrame, onScanout, ipa)
+        runIos(state, mode, refreshRate, onStatus, onFrame, onScanout, action)
     }
 
-    internal fun testMetalBoard(widgets: Boolean, ipa: IpaSelection?, scratch: File, verify: String?,
+    internal fun testMetalBoard(widgets: Boolean, action: AppAction?, scratch: File, verify: String?,
                                 onStatus: (SessionStatus) -> Unit, onScanout: (SharedScanout?) -> Unit): String =
         synchronized(runtimeLock) {
             check(BuildConfig.DEBUG && BuildConfig.METAL_BOARD && available())
@@ -254,7 +265,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             require(scratch.parentFile == context.cacheDir && scratch.name.startsWith("test-board-"))
             val state = QemuState(scratch, SystemImage(disk, cancelled = { stopped }))
             if (verify != null) {
-                require(ipa == null && verify.length in 1..200)
+                require(action == null && verify.length in 1..200)
                 RandomAccessFile(state.disk, "rw").use {
                     it.seek(1536)
                     it.writeBytes("HKICHECK")
@@ -263,12 +274,12 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 }
             }
             val test = MetalBoardTest(kvm = kvmStatus() == null, widgets = widgets)
-            runIos(state, RenderMode.METAL, 60f, onStatus, {}, onScanout, ipa, boardTest = test)
+            runIos(state, RenderMode.METAL, 60f, onStatus, {}, onScanout, action, boardTest = test)
         }
 
     private fun runIos(state: QemuState, mode: RenderMode, refreshRate: Float?, onStatus: (SessionStatus) -> Unit,
                        onFrame: (Bitmap) -> Unit, onScanout: (SharedScanout?) -> Unit,
-                       ipa: IpaSelection?, boardTest: MetalBoardTest? = null): String {
+                       action: AppAction?, boardTest: MetalBoardTest? = null): String {
         check(mode != RenderMode.METAL || BuildConfig.METAL_BOARD) { "此构建未包含 Metal 系统启动镜像。" }
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         return WifiRoute(context, directory).use { route ->
@@ -278,9 +289,16 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             }
             HostDns(route::activeNetwork).use { dns ->
                 fun launch(mapped: Boolean): String {
-                    val transfer = ipa?.let {
-                        onStatus(SessionStatus("正在准备传入 ${it.id}…"))
-                        IpaLibrary(context.noBackupFilesDir.resolve("ipa")).serve(it, state.disk) { stopped || finishRequested }
+                    val transfer = when (action) {
+                        is IpaSelection -> {
+                            onStatus(SessionStatus("正在准备传入 ${action.id}…"))
+                            IpaLibrary(context.noBackupFilesDir.resolve("ipa")).serve(action, state.disk) { stopped || finishRequested }
+                        }
+                        is RemoveApp -> {
+                            onStatus(SessionStatus("正在核对存档并卸载 ${action.id}…"))
+                            RemovalSession.open(state, action) { stopped || finishRequested }
+                        }
+                        null -> null
                     }
                     return state.withTransfer(transfer) {
                         runWithSystemDisk(state, mapped, dns.port, mode, refreshRate, onStatus, onFrame, attach, boardTest)
@@ -645,7 +663,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         var kernelReady = false
         var shellReady = false
         var ipaPending = state?.ipa != null
-        val installer = state?.ipa?.takeIf { it.installation != null }
+        val installer = state?.app?.takeIf { it.action != null }
         var installation: String? = null
         var nextInstallPoll = 0L
         val metalStartup = metal?.let { MetalStartup(boardTest) }
@@ -677,8 +695,12 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 }
                 if (installer != null && !ipaPending && installation == null && now >= nextInstallPoll) {
                     nextInstallPoll = now + 250
-                    installation = installer.installResult()
-                    if (installation != null) onStatus(SessionStatus("应用注册成功，正在等待 iOS 桌面…"))
+                    installation = try {
+                        installer.installResult()
+                    } catch (error: IllegalStateException) {
+                        return error.message ?: "应用操作失败。"
+                    }
+                    if (installation != null) onStatus(SessionStatus("应用操作成功，正在等待 iOS 桌面…"))
                 }
                 val wantsCheckpoint = checkpointRequested && ready
                 if (pausedAt != null) {
@@ -825,7 +847,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             stopped -> "已停止"
             panicAt != null -> "iOS 内核崩溃\n${errorTail(errors, serial)}"
             !vm.isAlive -> "虚拟机已退出\n${errorTail(errors, serial)}"
-            installer != null && installation == null -> "未收到 iOS 安装结果，请检查启动镜像是否支持应用安装。"
+            installer != null && installation == null -> "未收到 iOS 应用操作结果，请检查启动镜像是否支持此操作。"
             shellReady && metalStartup?.ready == false -> "未确认 Metal 加速渲染器，请使用普通启动。"
             shellReady && mappingPending -> "iOS 已启动，但未收到可用的共享显示缓冲区描述\n${errorTail(errors, serial)}"
             shellReady && !ready -> "客户机已启动，但${mode.label}未在时限内完成首帧绘制\n${errorTail(errors, serial)}"

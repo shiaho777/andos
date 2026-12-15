@@ -55,6 +55,15 @@ Android 上的 IPA 和 iOS 里的应用分别保存。应用和数据跟随当�
 
 请只使用有权使用的可信应用。HakiOS 使用自编译 XNU，不能依赖它提供真机的代码签名和数据保护。若系统拒绝签名，请检查整个 `.app` 包的签名和资源完整性。HakiOS 不会修改应用签名。若内存盘空间不足，请换用较小的应用包。收到压缩包后还需留出一份压缩包、展开内容和至少 64 MiB 的系统空间。
 
+### 查看和卸载应用
+
+1. 从主页打开「管理 IPA 应用包」，点「查看 iOS 已安装应用」。列表显示当前镜像最后一次成功保存的用户应用名称、版本和标识符。读取存档不需要启动虚拟机。首次使用旧版数据盘时，请先启动 iOS 并完成数据盘选择。
+2. 找到目标应用，点「卸载」，核对标识符后点「安排卸载」。**卸载会删除 iOS 中的应用和应用数据。** Android 端导入的 IPA 会保留，重新安装不会自动恢复应用数据。
+3. 主页会显示「待卸载」。启动前可以点该项取消。每次启动只能安排一项操作，后选的操作会替换之前的选择。
+4. 启动 iOS，等待系统确认卸载。用「保存并退出」保留更改，再次打开已安装列表检查结果。若镜像、存档或安装目录已变化，请回到列表重新选择。
+
+[列表读取程序](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/SavedApps.kt)按系统镜像 SHA-256 找到用户数据盘，只读检查两份存档的头部和选中存档的内容校验码。最新存档损坏时尝试前一份。列表读取用户应用主目录的 `Info.plist`，跳过系统应用、嵌套扩展和无法解析的条目。卸载前先复核存档代数和应用目录 UUID，再由 iOS 查询 LaunchServices 并执行卸载。系统注销应用且原目录消失后才会提示成功。
+
 ### 启动时传入 IPA
 
 1. 安装系统镜像后，从 HakiOS 主页打开「管理 IPA 应用包」。如果刚从文件管理器分享了文件，请先回到主页。
@@ -84,6 +93,14 @@ adb exec-out run-as com.hakios.vm cat cache/qemu/guest.log | grep -a 'apk-ipa:'
 ```sh
 adb shell am instrument -w -r -e metal springboard -e ipa org.hakios.orbit -e installIpa true com.hakios.vm.test/com.hakios.vm.LayerReplayTest
 adb exec-out run-as com.hakios.vm cat cache/installed.log | grep -a 'apk-install:'
+adb exec-out run-as com.hakios.vm cat cache/qemu/guest.log | grep -a 'apk-install:'
+```
+
+以下测试会再启动一次，从第二次保存的应用列表里选中刚安装的应用。第三次启动只请求卸载，验证 iOS 注销结果、保存后的列表和原 IPA 的摘要。整套测试仅操作独立的临时数据盘，保留 Android 上的原始应用包。
+
+```sh
+adb shell am instrument -w -r -e metal springboard -e ipa org.hakios.orbit -e installIpa true -e uninstallIpa true com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb exec-out run-as com.hakios.vm cat cache/restored.log | grep -a 'apk-install:'
 adb exec-out run-as com.hakios.vm cat cache/qemu/guest.log | grep -a 'apk-install:'
 ```
 

@@ -13,26 +13,87 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import kotlin.concurrent.thread
 
-internal data class IpaSelection(val id: String, val sha256: String, val installBytes: Long? = null) {
+internal data class IpaSelection(override val id: String, val sha256: String, val installBytes: Long? = null) : AppAction {
     val install get() = installBytes != null
 }
 
-internal class IpaTransfer private constructor(private val disk: File, private val input: FileInputStream,
-                                              private val digest: ByteArray, val installation: IpaSelection?) : AutoCloseable {
-    private val secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
+internal sealed class AppSession(private val disk: File, val action: AppAction?) : AutoCloseable {
+    protected val secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
+
+    protected fun writeHeader(data: ByteArray) {
+        RandomAccessFile(disk, "rw").use {
+            it.seek(1536)
+            it.write(data)
+        }
+    }
+
+    fun installResult(): String? {
+        val request = action ?: return null
+        if (this is IpaTransfer && status != IpaTransfer.Status.RECEIVED) return null
+        val reply = ByteArray(512)
+        RandomAccessFile(disk, "r").use {
+            it.seek(2048)
+            it.readFully(reply)
+        }
+        if (String(reply, 0, 8) != "HKIRES01" || !MessageDigest.isEqual(secret, reply.copyOfRange(16, 48))) return null
+        if (request is RemoveApp) return when (reply[8].toInt()) {
+            8 -> "已卸载 ${request.id}，请保存并退出以保留更改。"
+            3 -> error("iOS 卸载服务不可用，请检查启动镜像。")
+            7 -> error("不能卸载系统应用。")
+            9 -> error("应用已变更，请重新选择要卸载的应用。")
+            else -> error("iOS 未确认卸载，未保存本次更改。")
+        }
+        return when (reply[8].toInt()) {
+            1 -> "已安装 ${request.id}，请保存并退出以保留应用。"
+            2 -> error("iOS 临时盘空间不足，无法展开并安装应用。")
+            3 -> error("iOS 安装服务不可用，请检查系统和启动镜像。")
+            4 -> error("iOS 拒绝安装应用，错误码 ${ByteBuffer.wrap(reply).getInt(12)}。")
+            5 -> error("iOS 未通过应用签名校验，请检查整个应用包的签名。")
+            6 -> error("iOS 未确认应用注册，未保存本次安装。")
+            7 -> error("不能覆盖系统应用。")
+            else -> error("iOS 返回了未知的安装结果。")
+        }
+    }
+}
+
+internal class RemovalSession private constructor(disk: File, request: RemoveApp) : AppSession(disk, request) {
+    override fun close() = writeHeader(ByteArray(1024))
+
+    companion object {
+        fun open(state: QemuState, request: RemoveApp, cancelled: () -> Boolean): RemovalSession {
+            check(request.image == state.image.sha256 &&
+                SavedApps.read(state.disk, state.image.sha256, cancelled).singleOrNull { it.info.id == request.id }?.removal == request) {
+                "系统镜像或应用已变更，请重新选择要卸载的应用。"
+            }
+            state.image.checkUnchanged()
+            val session = RemovalSession(state.disk, request)
+            val header = ByteBuffer.allocate(512)
+            header.put("HKREMOVE".toByteArray())
+            header.position(24)
+            header.put(session.secret)
+            header.position(104)
+            header.put(request.id.toByteArray())
+            header.position(320)
+            header.put(request.container.toByteArray())
+            try {
+                session.writeHeader(header.array())
+                return session
+            } catch (error: Throwable) {
+                session.close()
+                throw error
+            }
+        }
+    }
+}
+
+internal class IpaTransfer private constructor(disk: File, private val input: FileInputStream,
+                                              private val digest: ByteArray, private val installation: IpaSelection?) : AppSession(disk, installation) {
     private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
     @Volatile private var peer: Socket? = null
     enum class Status { PENDING, RECEIVED, FAILED }
     @Volatile var status = Status.PENDING
         private set
     private var worker: Thread? = null
-
-    private fun writeHeader(data: ByteArray) {
-        RandomAccessFile(disk, "rw").use {
-            it.seek(1536)
-            it.write(data)
-        }
-    }
 
     private fun start() {
         val header = ByteBuffer.allocate(512)
@@ -77,27 +138,6 @@ internal class IpaTransfer private constructor(private val disk: File, private v
                 server.close()
                 input.close()
             }
-        }
-    }
-
-    fun installResult(): String? {
-        val request = installation ?: return null
-        if (status != Status.RECEIVED) return null
-        val reply = ByteArray(512)
-        RandomAccessFile(disk, "r").use {
-            it.seek(2048)
-            it.readFully(reply)
-        }
-        if (String(reply, 0, 8) != "HKIRES01" || !MessageDigest.isEqual(secret, reply.copyOfRange(16, 48))) return null
-        return when (reply[8].toInt()) {
-            1 -> "已安装 ${request.id}，请保存并退出以保留应用。"
-            2 -> error("iOS 临时盘空间不足，无法展开并安装应用。")
-            3 -> error("iOS 安装服务不可用，请检查系统和启动镜像。")
-            4 -> error("iOS 拒绝安装应用，错误码 ${ByteBuffer.wrap(reply).getInt(12)}。")
-            5 -> error("iOS 未通过应用签名校验，请检查整个应用包的签名。")
-            6 -> error("iOS 未确认应用注册，未保存本次安装。")
-            7 -> error("不能覆盖系统应用。")
-            else -> error("iOS 返回了未知的安装结果。")
         }
     }
 

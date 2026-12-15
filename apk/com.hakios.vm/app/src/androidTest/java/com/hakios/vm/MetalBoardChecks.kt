@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
-internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, install: Boolean) {
+internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, install: Boolean, uninstall: Boolean) {
     val ipa = ipaId?.let { id ->
         val library = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
         library.select(library.items().single { it.info?.id == id }, install) { false }
@@ -25,13 +25,25 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
             cache.resolve("springboard.png").copyTo(cache.resolve("installed.png"), overwrite = true)
             cache.resolve("qemu/guest.log").copyTo(cache.resolve("installed.log"), overwrite = true)
             bootBoard(widgets, null, scratch, checkNotNull(ipa).id)
+            if (uninstall) {
+                cache.resolve("springboard.png").copyTo(cache.resolve("restored.png"), overwrite = true)
+                cache.resolve("qemu/guest.log").copyTo(cache.resolve("restored.log"), overwrite = true)
+                val disk = scratch.listFiles()!!.single { it.extension == "state" }
+                val image = disk.nameWithoutExtension.removePrefix("ios-v2-")
+                val saved = SavedApps.read(disk, image) { false }.single { it.info.id == ipa.id }
+                Log.i("HakiOSMetal", "Saved application ${saved.info.name} ${saved.info.version} ${saved.info.id}")
+                bootBoard(widgets, saved.removal, scratch, null)
+                check(SavedApps.read(disk, image) { false }.none { it.info.id == ipa.id })
+                val library = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
+                check(library.select(library.items().single { it.info?.id == ipa.id }) { false }.sha256 == ipa.sha256)
+            }
         }
     } finally {
         scratch.deleteRecursively()
     }
 }
 
-private fun Instrumentation.bootBoard(widgets: Boolean, ipa: IpaSelection?, scratch: File, verify: String?) {
+private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch: File, verify: String?) {
     val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val activity = startActivitySync(intent) as MainActivity
     val launcher = QemuLauncher(targetContext)
@@ -87,7 +99,11 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: IpaSelection?, scra
         Log.i("HakiOSMetal", "SpringBoard ${image.width}x${image.height}, $frames frames, $result")
         check(result == "已保存 iOS 数据") { result }
         val serial = targetContext.cacheDir.resolve("qemu/guest.log")
-        if (ipa != null) {
+        if (ipa is RemoveApp) {
+            check(serial.useLines { it.any { line -> line == "apk-install: removed ${ipa.id} result=8" } })
+            check(serial.useLines { it.none { line -> line.startsWith("apk-ipa: received ") } })
+        }
+        if (ipa is IpaSelection) {
             val verified = serial.useLines { lines ->
                 lines.any { it.startsWith("apk-ipa: received ") && it.endsWith("sha256=" + ipa.sha256) }
             }

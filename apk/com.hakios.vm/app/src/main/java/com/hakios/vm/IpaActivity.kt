@@ -36,6 +36,8 @@ class IpaActivity : Activity() {
     private lateinit var title: TextView
     private lateinit var status: TextView
     private lateinit var choose: Button
+    private lateinit var switchList: Button
+    private var showingInstalled = false
     private lateinit var cancel: Button
     private lateinit var meter: ProgressBar
     private var job: InstallRequest? = null
@@ -52,6 +54,10 @@ class IpaActivity : Activity() {
         header.addView(label("IPA 应用包", 25f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(action("返回") { finish() })
         content.addView(header)
+        switchList = action("查看 iOS 已安装应用") {
+            if (showingInstalled) refresh() else installed()
+        }
+        if (allowTransfer) content.addView(switchList, row(14))
         content.addView(label("导入的应用包保存在 HakiOS 私有目录中。安装的应用随当前 iOS 系统的数据盘保存。"), row(12))
         choose = action("选择 IPA 文件", true) {
             try {
@@ -63,7 +69,7 @@ class IpaActivity : Activity() {
         }
         content.addView(choose, row(22))
         meter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true }
-        cancel = action("取消导入") {
+        cancel = action("取消操作") {
             job?.cancel()
             cancel.isEnabled = false
             message("正在取消…")
@@ -86,6 +92,7 @@ class IpaActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (job != null || dialog != null) return
+        if (showingInstalled) return installed()
         val shared = intent.action == Intent.ACTION_SEND
         val uri = if (shared) runCatching { intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: intent.clipData?.getItemAt(0)?.uri }.getOrNull() else null
         if (shared) intent.action = null
@@ -151,8 +158,50 @@ class IpaActivity : Activity() {
         }
     }
 
+    private fun installed() {
+        runJob("正在核对系统镜像和 iOS 存档…", true, { request ->
+            QemuLauncher(this).installedApps { request.cancelled }
+        }) { apps ->
+            showingInstalled = true
+            switchList.text = "返回本地 IPA 应用包"
+            choose.visibility = View.GONE
+            title.text = "已安装 · ${apps.size}"
+            items.removeAllViews()
+            items.addView(label(if (apps.isEmpty()) "当前系统存档中没有用户应用。"
+                else "来自当前系统最后一次成功保存的用户数据，不包含系统应用。"), row(10))
+            for (app in apps) {
+                val info = app.info
+                val card = column().apply {
+                    background = shape(panel)
+                    setPadding(dp(16), dp(14), dp(16), dp(12))
+                }
+                val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                line.addView(label(info.name, 18f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+                line.addView(action("卸载") {
+                    show(AlertDialog.Builder(this).setTitle("下次启动时卸载？")
+                        .setMessage("${info.name}\n${info.id}\n\n将删除当前 iOS 中的应用和应用数据。Android 本地 IPA 会保留。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("安排卸载") { _, _ ->
+                            val request = app.removal
+                            setResult(RESULT_OK, Intent().putExtra("ipaId", request.id)
+                                .putExtra("removeContainer", request.container).putExtra("removeImage", request.image)
+                                .putExtra("removeGeneration", request.generation))
+                            finish()
+                        })
+                })
+                card.addView(line)
+                card.addView(label(info.id, 14f))
+                info.version?.let { card.addView(label("版本 $it", 14f, primary), row(6)) }
+                items.addView(card, row(10))
+            }
+        }
+    }
+
     private fun refresh(after: () -> Unit = {}) {
         runJob(null, false, { store.items() }) { files ->
+            showingInstalled = false
+            switchList.text = "查看 iOS 已安装应用"
+            choose.visibility = View.VISIBLE
             title.text = "已导入 · ${files.size}"
             items.removeAllViews()
             if (files.isEmpty()) items.addView(label("还没有应用包。也可以从文件管理器分享 IPA 到 HakiOS。"), row(12))
@@ -205,6 +254,7 @@ class IpaActivity : Activity() {
     private fun <T> runJob(text: String?, canCancel: Boolean, work: (InstallRequest) -> T, done: (T) -> Unit) {
         val request = InstallRequest()
         job = request
+        switchList.isEnabled = false
         choose.isEnabled = false
         items.visibility = View.GONE
         cancel.visibility = if (canCancel) View.VISIBLE else View.GONE
@@ -219,12 +269,13 @@ class IpaActivity : Activity() {
                     if (isDestroyed || isFinishing) return@runOnUiThread
                 }
                 job = null
+                switchList.isEnabled = true
                 meter.visibility = View.GONE
                 cancel.visibility = View.GONE
                 items.visibility = View.VISIBLE
                 choose.isEnabled = true
                 if (text != null) message("")
-                if (request.cancelled) message("已取消导入")
+                if (request.cancelled) message("操作已取消")
                 else result.onSuccess(done).onFailure { error ->
                     val reason = when (error) {
                         is SecurityException -> "没有文件读取权限，请重新选择。"

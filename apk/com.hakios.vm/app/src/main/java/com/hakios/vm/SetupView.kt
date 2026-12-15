@@ -202,7 +202,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
     }
 
     fun update(state: LaunchReadiness?, idle: Boolean, checking: Boolean, selection: ImageInfo?,
-               filename: String?, busy: Boolean, cancelling: Boolean, ipa: IpaSelection? = null) {
+               filename: String?, busy: Boolean, cancelling: Boolean, ipa: AppAction? = null) {
         val hasImage = state?.imageBytes != null
         val ready = hasImage && selection == null && !busy
         val reviewing = selection != null && !busy
@@ -258,8 +258,10 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         apps.isEnabled = idle
         cancelIpa.visibility = if (ready && ipa != null) VISIBLE else GONE
         cancelIpa.isEnabled = idle
-        if (ipa != null) cancelIpa.text = if (ipa.install) "待安装 · ${ipa.id}\n点此取消安装"
-            else "待传入 · ${ipa.id}\n点此取消传入"
+        if (ipa != null) cancelIpa.text = when (ipa) {
+            is RemoveApp -> "待卸载 · ${ipa.id}\n点此取消卸载"
+            is IpaSelection -> if (ipa.install) "待安装 · ${ipa.id}\n点此取消安装" else "待传入 · ${ipa.id}\n点此取消传入"
+        }
         notice.text = when {
             !enough -> "存储空间不足，请释放空间后重试。"
             state == null && !checking -> "未能检查设备，请在高级选项中重新自检。"
