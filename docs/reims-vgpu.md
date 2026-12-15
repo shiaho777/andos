@@ -28,6 +28,26 @@ open "$work/board/springboard.ppm"
 
 测试在截图后结束虚拟机。转发器与 Vulkan 宿主都必须以 0 退出，且 `android.log` 中应依次出现 `gpu-host: device released` 和 `gpu-host: quiesced (clean)`。旧版宿主需[重新构建并打包](android-metal.md#核对-vulkan-宿主退出)。可在输出目录的 `guest.log` 和 `android.log` 核对。此项未覆盖 Android 本机 KVM 启动、交互、长时间运行或正常关机。
 
+## 验证 Metal 管线库
+
+将上面的 `--springboard` 换成 `--pipelines`，另选一个新输出目录。该命令编译当前源码中的客体驱动和[管线库测试](../tools/reims/pipeline_test.h)，沿用 APK 中的 Android Vulkan 宿主。测试读取 iOS 16.5 20F66 系统盘中的两套 `default.pipelinelib`。启动桌面时则使用 APK 内的驱动，修改驱动后需重新打包。
+
+| 框架 | 渲染描述符 | 内嵌 Metal 函数库 | 测试实际创建的管线 |
+|---|---:|---:|---|
+| QuartzCore | 1,079 | 451 | `PBGRAXm_A2Xhf` |
+| RenderBox | 15 | 7 | `34105000000000:1` |
+
+[加载器](../tools/reims/pipeline_library.mm)先按文件长度和 SHA-256 核对成对的 `pipelines.desc` 与 `functions`。仅接受表中两个已验证的版本。描述文件内的函数名、管线名、函数定义和渲染描述符分别位于第 1、3、5、7 号表，编号从零开始。客体 Metal 框架负责解码渲染描述符。驱动按函数引用查找同目录框架的 `default.metallib` 或读取 `functions` 中对应的 MTLB。两个已验证的存档中，MTLB 按函数定义的顺序紧密排列，RenderBox 的三个 `uber_vertex` 变体没有内嵌库，需要从描述文件读取整数常量进行特化。禁用运行时编译时，驱动拒绝缺少现成实现且尚未缓存的特化请求。Vulkan 后端仍需翻译 Metal 程序。
+
+测试遍历全部 1,094 个名称，检查顶点和片元函数类型、颜色附件以及重复读取时的描述符独立性。每套库各创建一个代表性管线状态。测试还检查文件缺失、长度正确但摘要错误、名称不存在、请求计算管线、禁止特化和两种不支持的渲染状态。成功时 `guest.log` 会出现 `reims: pipeline libraries verified`。这项测试没有逐条绘制全部管线。
+
+在 `--springboard` 测试中，日志必须确认 QuartzCore 创建了命名管线。`--widgets` 还要求 RenderBox 创建命名管线并检查天气、日历像素。以下两种情况会返回错误，让系统框架改用其他管线。
+
+- QuartzCore 使用 `fixed_vert_lph_gen` 的通用管线在测试中出现了后续请求超时。该路径可以读出描述符，创建命名状态时会要求框架改用特化版本。日志中仍可能出现单条 `Metal failed to load render pipeline`。如果回退也未能构建管线，测试会失败。
+- RenderBox 的 `34121e00000000:1` 从双平面颜色附件读取已有像素。当前转换器拒绝在这种情况下使用格式 542。驱动让 RenderBox 回退，保留其他绘制中双平面纹理的使用。
+
+API 35 ARM64 模拟器上的 HVF 小组件测试记录了 98 帧和 130 次成功的命令完成回报。两套库都创建了命名管线，天气和日历显示了内容。宿主日志仍出现了 `a draw with no pipeline state set`，表示有索引绘制被拒绝。命令完成回报不能证明每次绘制都已执行。Android 本机 TCG 测试在 169 帧后保存成功，截图时两张卡片仍为占位，日志确认两套库都已加载，只有 QuartzCore 记录了命名管线创建成功。
+
 ## 连接 Android 验证命令队列和回读
 
 准备一个含启动镜像和 [Metal 宿主](android-metal.md)的调试 APK、启用硬件 Vulkan 的 arm64 Android 设备或模拟器，以及包含 [MiniReims](../xnu/files/iokit/Kernel/MiniReims.h) 的 XNU 内核。用 `adb devices` 查看序列号。内核按 [XNU 构建说明](../xnu/README.md)编译，已有旧源码树时可用 `xnu/apply.sh 新目录` 和 `XNU_SRC=新目录` 在独立目录构建。以下示例指定本地内核，若 APK 已包含相同内核可省略 `--kernel`。

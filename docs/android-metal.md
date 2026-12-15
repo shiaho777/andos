@@ -46,6 +46,8 @@ cd apk/com.hakios.vm
 
 要在 Android 本机启动 SpringBoard，或运行 [HVF 联合测试](reims-vgpu.md#用-android-vulkan-绘制-springboard)，还需添加 `--springboard-root "$PWD/userland/root"`，生成单独的 `assets/reims/springboard.bin`。
 
+新版客体驱动会从系统盘读取 QuartzCore 和 RenderBox 的 `default.pipelinelib`。请保留两套库的 `pipelines.desc`、`functions` 和同级框架中的 `default.metallib`。用[管线库专项测试](reims-vgpu.md#验证-metal-管线库)核对描述符和回退行为。设备上的 `guest.log` 会分别记录每个库首次创建成功的命名管线。
+
 ### 共享内存和完成通知
 
 [Android 宿主适配](../tools/reims/android-region.patch)在本机测试时用应用私有目录下的稀疏文件承载 GPU 区域。只做宿主自检或使用 [HVF 联合测试](reims-vgpu.md)时，继续使用原有内存文件。[控制程序](../tools/reims/vm_bridge.hpp)通过同 UID 的本地套接字取得宿主文件描述符，比对文件系统设备号、inode、所有者及权限。每个活跃会话单独连接宿主并核对共享文件身份。附属连接在独立线程等待该会话的完成通知，更新对应的唤醒计数。进程退出时，控制程序等待宿主关闭上下文和通知线程结束，清零唤醒计数后才确认关闭。Android 与客体直接读写同一组数据页，运行阶段无需 ADB 转发。

@@ -84,7 +84,7 @@ def build_host(idroid, reims, ndk, out):
     print(f"iDroid Adreno 840 recording: wire {wire}, region {region} bytes, info {info}, video {video}")
 
 
-def build_guest(idroid, reims, sdk16, bootstrap, work):
+def build_guest(idroid, reims, sdk16, bootstrap, work, pipelines=False):
     userland = ROOT / "userland"
     mini = userland / "libmini"
     run("xcrun", "clang", *TARGET, "-isysroot", sdk16, "-static", "-Os", "-nostdlib",
@@ -93,7 +93,7 @@ def build_guest(idroid, reims, sdk16, bootstrap, work):
         userland / "src/disk_stage0.c", mini / "mini.c", mini / "start.S")
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
     run("git", "apply", "--unidiff-zero", HERE / "ios-events.patch", HERE / "ios-surface.patch",
-        HERE / "ios-profile.patch", cwd=reims)
+        HERE / "ios-profile.patch", HERE / "ios-pipeline.patch", cwd=reims)
     source = reims / "guest/bundle/src"
     flags = ["xcrun", "clang++", *TARGET, "-isysroot", sdk, "-std=c++17", "-Os",
              "-I", idroid / "gpu/bundle/compat", "-I", HERE, "-I", source, "-I", reims / GRAPHICS]
@@ -106,7 +106,7 @@ def build_guest(idroid, reims, sdk16, bootstrap, work):
         run(*flags, *(objc if path.suffix == ".mm" else []), "-c", path, "-o", obj)
         return obj
 
-    files = sorted(source.glob("*.cpp")) + sorted(source.glob("*.mm"))
+    files = sorted(source.glob("*.cpp")) + sorted(source.glob("*.mm")) + [HERE / "pipeline_library.mm"]
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         objects = list(pool.map(compile_source, files))
     bundle = bootstrap / "redwood/lib/Extensions" / BUNDLE
@@ -125,7 +125,13 @@ def build_guest(idroid, reims, sdk16, bootstrap, work):
     run("file", binary)
     print(f"Compiled and linked {len(objects)} translation units")
     probe = bootstrap / "redwood/bin/reims-probe"
+    if pipelines:
+        invalid = bootstrap / "redwood/lib/invalid.pipelinelib"
+        invalid.mkdir()
+        (invalid / "pipelines.desc").write_bytes(bytes(5348))
+        (invalid / "functions").write_bytes(bytes(158384))
     run("xcrun", "clang", *TARGET, "-isysroot", sdk16, "-fobjc-arc", "-Os", "-Wall", "-Werror",
+        *(["-DHK_TEST_PIPELINES"] if pipelines else []),
         "-I", reims / "guest/kext/src", *frameworks, "-framework", "CoreFoundation",
         HERE / "probe.m", "-o", probe)
     run("codesign", "--force", "--sign", "-", probe)
@@ -251,10 +257,10 @@ done
     if args.springboard:
         verify_springboard(args.out, args.widgets)
     else:
-        verify_android(args.out)
+        verify_android(args.out, args.pipelines)
 
 
-def check_board_shaders(disk):
+def check_board_shaders(disk, pipelines_only=False):
     shaders = {
         "Frameworks/QuartzCore.framework": "d7cdaaaf3e496bbed67ca83193075e2e0f040aee6567a278587cd81dbd5c4eb9",
         "Frameworks/MetalPerformanceShaders.framework/Frameworks/MPSImage.framework":
@@ -268,6 +274,13 @@ def check_board_shaders(disk):
     try:
         volume = container.volumes()[0]
         for framework, expected in shaders.items():
+            if framework in ("Frameworks/QuartzCore.framework", "PrivateFrameworks/RenderBox.framework"):
+                for name in ("pipelines.desc", "functions"):
+                    path = f"System/Library/{framework}/default.pipelinelib/{name}"
+                    if not volume.lookup(path):
+                        raise ValueError(f"Missing {path}. Rebuild the iOS 16.5 system disk")
+            elif pipelines_only:
+                continue
             path = f"System/Library/{framework}/default.metallib"
             entry = volume.lookup(path)
             if not entry:
@@ -283,14 +296,16 @@ def verify_springboard(out, widgets=False):
     guest = (out / "guest.log").read_text(errors="replace")
     host = (out / "android.log").read_text(errors="replace")
     required = ["Darwin Bootstrapper Version", "MiniIOSurface: SpringBoard[", "MiniIOSurface: backboardd[",
+                "reims: QuartzCore named pipeline created:",
                 "hakios: the server has an accelerated renderer"]
     failed = ["Metal failed to build render pipeline", "OS_REASON_COREANIMATION", "panic(cpu ",
-              "hakios: no accelerated renderer"]
+              "Metal failed to load pipeline library", "hakios: no accelerated renderer"]
     if widgets:
-        required.extend(["MiniIOSurface: chronod[", "[ok] Weather and Calendar content visible for three frames"])
+        required.extend(["MiniIOSurface: chronod[", "reims: RenderBox named pipeline created:",
+                         "[ok] Weather and Calendar content visible for three frames"])
         failed.extend(["userabort: chronod[", "userabort: WeatherWidget[", "userabort: CalendarWidget",
                        "userabort: sleepd[", "userabort: geod[", "userabort: navd[",
-                       "RenderBox: unable to find default.metallib"])
+                       "RenderBox: unable to load pipeline library", "RenderBox: unable to find default.metallib"])
     frames = re.search(r"\[ok\] SpringBoard submitted (\d+) display frames", guest)
     if (not frames or int(frames[1]) < 3 or any(item not in guest for item in required) or
             any(item in guest for item in failed)):
@@ -332,10 +347,16 @@ def verify_panels(out, results):
     print("Verified RGBA scanout and BGRA overlay across both 1125x2436 frames")
 
 
-def verify_android(out):
+def verify_android(out, pipelines=False):
     log = out / "android.log"
     host = log.read_text(errors="replace")
     results = (out / "guest.log").read_text(errors="replace").splitlines()
+    if pipelines:
+        expected = ["reims: verified 1079 QuartzCore descriptors", "reims: verified 15 RenderBox descriptors",
+                    "reims: pipeline libraries verified"]
+        if any(results.count(line) != 1 for line in expected) or "pipeline refused:" in host:
+            raise RuntimeError(f"Metal pipeline library verification failed, see {out}")
+        print("Verified 1094 descriptors, named states and unsupported pipeline fallbacks")
     verify_panels(out, results)
     layouts = re.findall(r"reims host (size=\d+ alignment=\d+)", host)
     if (len(layouts) != 3 or [f"reims: texture {layout}" for layout in layouts] !=
@@ -458,6 +479,7 @@ def main():
     parser.add_argument("--android", metavar="SERIAL", help="Run Metal commands and verify Vulkan readback via adb")
     parser.add_argument("--springboard", action="store_true", help="Boot the packaged Metal SpringBoard image via HVF")
     parser.add_argument("--widgets", action="store_true", help="Boot SpringBoard and wait for Weather and Calendar content")
+    parser.add_argument("--pipelines", action="store_true", help="Exercise the iOS 16.5 Metal pipeline libraries")
     parser.add_argument("--kernel", type=Path, help="Boot a local XNU kernel in place of the APK kernel")
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--system-disk", type=Path, default=ROOT / "userland/system.apfs")
@@ -468,13 +490,15 @@ def main():
     args = parser.parse_args()
     if args.widgets:
         args.springboard = True
+    if args.pipelines and (not args.android or args.springboard):
+        parser.error("--pipelines requires --android and runs separately from --springboard and --widgets")
     for path in (args.apk, args.system_disk, None if args.springboard else args.sdk16, args.ndk, args.kernel):
         if path is not None and not path.exists():
             parser.error(f"Missing input: {path}")
-    if args.springboard:
-        if not args.android:
-            parser.error("SpringBoard tests require --android SERIAL")
-        check_board_shaders(args.system_disk)
+    if args.springboard and not args.android:
+        parser.error("SpringBoard tests require --android SERIAL")
+    if args.springboard or args.pipelines:
+        check_board_shaders(args.system_disk, args.pipelines)
     args.out.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="hakios-reims-") as tmp:
         work = Path(tmp)
@@ -489,7 +513,7 @@ def main():
             bootstrap = work / "bootstrap"
             unpack_bootstrap(args.apk, bootstrap, work)
             build_host(idroid, reims, args.ndk, args.out)
-            build_guest(idroid, reims, args.sdk16, bootstrap, work)
+            build_guest(idroid, reims, args.sdk16, bootstrap, work, args.pipelines)
         if args.kernel:
             print("Override XNU SHA-256", hashlib.sha256(args.kernel.read_bytes()).hexdigest())
         with android_link(args, work, idroid, reims) as link:

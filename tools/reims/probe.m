@@ -10,6 +10,9 @@
 #include <unistd.h>
 #include "RgfxUserClientABI.hpp"
 #include "../../xnu/files/bsd/sys/hakios.panel.h"
+#ifdef HK_TEST_PIPELINES
+#include "pipeline_test.h"
+#endif
 
 static BOOL finish(id<MTLCommandBuffer> command)
 {
@@ -463,6 +466,9 @@ int main(int argc, char **argv)
             printf("reims: private texture 64x16 RGBA8\n");
             if (!checkQueue(metal, texture, argc == 2 ? argv[1] : NULL)) return 8;
             texture = nil;
+#ifdef HK_TEST_PIPELINES
+            if (argc == 1 && !checkPipelineLibraries(metal)) return 9;
+#endif
         }
         IOObjectRelease(service);
         if (argc == 1) printf("reims: probe finished\n");
