@@ -16,7 +16,7 @@ python3 -B tools/reims/probe.py \
   --out "$work/connected"
 ```
 
-脚本核对 APK 内三项上游版本、宿主文件和着色器摘要，通过 ADB 把宿主和本次编译的转发程序放入设备临时目录，测试结束后清理。Android 端打开 Vulkan 设备，检查协议和共享区描述符。启动器收到握手后映射 [32 KiB 控制区](../xnu/files/bsd/sys/hakios.reims.h)，并给本次启动加上 `hk_reims=1`。每次请求最多传 16 个标量和 16 KiB 结构数据，超时 10 秒后客户端停止接受请求。
+脚本核对 APK 内三项上游版本、宿主文件和着色器摘要，通过 ADB 把宿主和本次编译的转发程序放入设备临时目录，测试结束后清理。Android 端打开 Vulkan 设备，检查协议和共享区描述符。启动器收到握手后映射 [256 KiB 控制区](../xnu/files/bsd/sys/hakios.reims.h)，并给本次启动加上 `hk_reims=1`。每次请求最多传 16 个标量和 16 KiB 结构数据，超时 10 秒后客户端停止接受请求。
 
 ## iOS 如何发现默认设备
 
@@ -24,7 +24,7 @@ python3 -B tools/reims/probe.py \
 
 [探针](../tools/reims/probe.m)先检查驱动类尚未加载，直接调用 `MTLCreateSystemDefaultDevice()`。它要求系统加载对应的驱动包，返回有名称的 `RgfxMetalDevice`，且设备的 `registryID` 与加速器的 IOKit 注册表 ID 一致。第二次调用必须返回同一设备。
 
-探针还验证第二次打开 RGFX 被拒绝，查询私有 RGBA8 纹理的大小和对齐，创建并释放纹理。脚本比对 `guest.log` 和 `android.log` 中的布局值，并检查 Android 端收到的创建与销毁命令使用同一个纹理 ID。API 35 模拟器在 Apple M4 Pro 上的实测输出如下，其他 GPU 的布局值可以不同。
+探针还验证同一进程重复打开 RGFX 被拒绝，并查询私有 RGBA8 纹理的大小和对齐。脚本比对 `guest.log` 和 `android.log` 中的三组布局值，检查两个正常退出的进程都用同一个纹理 ID 创建和销毁各自的纹理。API 35 模拟器在 Apple M4 Pro 上的实测输出节选如下，其他 GPU 的布局值可以不同。
 
 ```text
 reims: plugin=present IOGPU=0x00000000
@@ -36,13 +36,20 @@ reims: private texture 64x16 RGBA8
 reims: queue created
 reims: shared buffer written
 reims: blit verified
+reims: child abrupt exited
+reims: child normal exited
+reims: parent buffer preserved
 reims: 1024 compute results verified
 reims: 1024 pixels and 2048 guard words verified
 reims: probe finished
-Verified iOS default device, texture lifecycle, three Vulkan completions and guest readback
+reims: session limit 8 verified
+reims: session reopen and zero fill verified
+Verified three Metal clients, nine Vulkan completions and the 8-session limit
 ```
 
-同一队列连续执行三个命令缓冲区。探针从 APK 读取已编译的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。脚本要求三个独立的 ID、连续的序号和成功状态，并核对 iOS 的回读结果。
+父进程完成填充后保留队列和缓冲区，依次启动两个子进程。每个子进程独立创建默认 Metal 设备，完成填充、计算和离屏绘制。第一个在队列和共享缓冲区仍然存活时调用 `_exit`，第二个正常退出。脚本检查第一个子进程的宿主上下文退出时仍有一条队列待回收，第二个子进程复用同一槽位并获得新客户端 ID。父进程检查原有缓冲区，随后在原队列上完成计算和绘制。
+
+三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。脚本检查九个命令缓冲区全部成功完成，并核对三组回读结果。
 
 | 提交 | iOS 端校验 |
 | --- | --- |
@@ -54,9 +61,13 @@ Verified iOS default device, texture lifecycle, three Vulkan completions and gue
 
 ## 实验中的内存与同步
 
-每次启动只允许一个 RGFX 会话。[XNU 客户端](../xnu/files/iokit/Kernel/MiniReims.h)预留不可读写的虚拟地址窗口，收到授权后才把相应的 16 KiB 对齐页映射给打开客户端的任务。释放时恢复不可读写状态。当前实验最多同时映射 128 个块、共计 128 MiB。启动器为数据区预留单独的客体物理地址范围。只应由准备好控制区和数据区的启动器设置 `hk_reims=1`。
+HakiOS 控制区协议版本为 3，需同时更新内核、启动器和宿主控制程序。每个虚拟机有 8 个 RGFX 会话槽位，每个进程最多占用一个。每个槽位有独立的消息、序列号和完成计数。内核在客户端关闭或进程退出时撤销映射，再请求宿主关闭连接。宿主确认后槽位才能复用。请求超时的槽位会停用到虚拟机重启。
 
-Android 转发程序通过宿主描述符映射对应区间。HVF 与 Android 位于不同系统，[同步代码](../tools/reims/mirror.h)在提交时传输变化的缓存行，最后发布队列写入位置。转发程序等待本次命令完成后再返回数据，XNU 随后唤醒等待线程。这条同步路径用于功能验证，无法代表 Android 本机共享内存的性能，也未验证多队列并发。
+HVF 联合测试还会运行[会话容量测试](../tools/reims/session_test.m)。它让 8 个进程同时保留独立的上下文和内存页，确认第 9 次申请返回资源不足。随后逐层检查原有数据，显式关闭再打开客户端，检查新映射的整页都为零。这个测试使用 RGFX 接口，不测八条队列同时绘制的吞吐量。
+
+[XNU 客户端](../xnu/files/iokit/Kernel/MiniReims.h)预留不可读写的虚拟地址窗口，收到授权后才把相应的 16 KiB 对齐页映射给打开客户端的任务。释放时恢复不可读写状态。每个会话最多同时映射 128 个块、合计 128 MiB，所有会话共用宿主分配的 GPU 区域。启动器为数据区预留单独的客体物理地址范围。只应由准备好控制区和数据区的启动器设置 `hk_reims=1`。
+
+Android 转发程序为每个客户端维护独立的队列和镜像记录，通过宿主描述符映射对应区间。HVF 与 Android 位于不同系统，[同步代码](../tools/reims/mirror.h)在提交时传输变化的缓存行，最后发布队列写入位置。转发程序等待本次命令完成后再返回数据，XNU 随后唤醒等待线程。这条同步路径用于功能验证，无法代表 Android 本机共享内存的性能，也未验证多队列并发。
 
 可以单独检查内存范围、跨页更新、重叠授权、截断消息和释放后重新授权时的清零。
 
@@ -115,7 +126,7 @@ reims: probe finished
 ## 后续接入的验收顺序
 
 1. 在支持 KVM 的设备上复测 Android 本机自检，验证多队列并发、虚拟机暂停和恢复。
-2. 补齐多会话和跨进程共享相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属，处理断线、进程退出和等待超时。
+2. 补齐跨进程资源共享相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属，测试断线、等待超时及宿主重启后的恢复。
 3. 测试跨进程纹理、共享事件、IOSurface 和显示。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
 
 默认构建不向 APK 添加第三方驱动。集成时要分别核对 [HakiOS 的目录许可](../LICENSE)、[reims-vgpu 的许可](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/LICENSE) 和 [iDroid 的 GPU 实现](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/README.md)，保留组件边界和相应的源码及构建说明。

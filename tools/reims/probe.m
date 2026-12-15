@@ -3,6 +3,9 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #include <stdio.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "RgfxUserClientABI.hpp"
 
 static BOOL finish(id<MTLCommandBuffer> command)
@@ -15,12 +18,27 @@ static BOOL finish(id<MTLCommandBuffer> command)
     return NO;
 }
 
-static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture)
+static BOOL runChild(char *mode)
 {
-    id<MTLCommandQueue> queue = [metal newCommandQueue];
+    char *args[] = {"/redwood/bin/reims-probe", mode, NULL};
+    char *env[] = {"HOME=/var/root", NULL};
+    pid_t child;
+    int status = 0;
+    int error = posix_spawn(&child, args[0], NULL, NULL, args, env);
+    if (error || waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status)) {
+        printf("reims: child %s failed spawn=%d status=%d\n", mode, error, status);
+        return NO;
+    }
+    printf("reims: child %s exited\n", mode);
+    return YES;
+}
+
+static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *mode)
+{
+    __attribute__((objc_precise_lifetime)) id<MTLCommandQueue> queue = [metal newCommandQueue];
     if (!queue) return NO;
     printf("reims: queue created\n");
-    id<MTLBuffer> buffer = [metal newBufferWithLength:16384 options:MTLResourceStorageModeShared];
+    __attribute__((objc_precise_lifetime)) id<MTLBuffer> buffer = [metal newBufferWithLength:16384 options:MTLResourceStorageModeShared];
     if (!buffer || !buffer.contents) return NO;
     uint32_t *values = buffer.contents;
     for (unsigned i = 0; i < 4096; i++) values[i] = 0x5a5a5a5au;
@@ -33,6 +51,12 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture)
     for (unsigned i = 0; i < 4096; i++)
         if (values[i] != (i < 1024 ? 0xa7a7a7a7u : 0x5a5a5a5au)) return NO;
     printf("reims: blit verified\n");
+    if (!mode) {
+        if (!runChild("abrupt") || !runChild("normal")) return NO;
+        for (unsigned i = 0; i < 4096; i++)
+            if (values[i] != (i < 1024 ? 0xa7a7a7a7u : 0x5a5a5a5au)) return NO;
+        printf("reims: parent buffer preserved\n");
+    }
     NSError *error = nil;
     NSURL *url = [NSURL fileURLWithPath:@"/redwood/lib/check.metallib"];
     id<MTLLibrary> library = [metal newLibraryWithURL:url error:&error];
@@ -96,10 +120,11 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture)
         }
     }
     printf("reims: 1024 pixels and 2048 guard words verified\n");
+    if (mode && !strcmp(mode, "abrupt")) _exit(0);
     return YES;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     @autoreleasepool {
@@ -171,11 +196,11 @@ int main(void)
             id<MTLTexture> texture = [metal newTextureWithDescriptor:desc];
             if (texture.width != 64 || texture.height != 16 || texture.pixelFormat != desc.pixelFormat) return 5;
             printf("reims: private texture 64x16 RGBA8\n");
-            if (!checkQueue(metal, texture)) return 8;
+            if (!checkQueue(metal, texture, argc == 2 ? argv[1] : NULL)) return 8;
             texture = nil;
         }
         IOObjectRelease(service);
-        printf("reims: probe finished\n");
+        if (argc == 1) printf("reims: probe finished\n");
     }
     return 0;
 }

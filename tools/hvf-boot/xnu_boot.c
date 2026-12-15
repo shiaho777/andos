@@ -166,42 +166,57 @@ die(const char *what, hv_return_t err)
 
 static int reims_fd;
 static uint8_t *reims_data;
-static struct HkMirror reims_mirror;
+static struct HkMirror reims_mirrors[HK_REIMS_SESSIONS];
+
+static void
+reims_exchange(struct HkReimsMailbox *box, unsigned i)
+{
+	struct HkMirror *mirror = &reims_mirrors[i];
+	struct HkReimsMessage message = box->message;
+	message.slot = i;
+	uint32_t selector = message.selector;
+	uint64_t arg = message.words[0];
+	int sync = selector == kReimsDoorbell || selector == kReimsQueueCreate || selector == kReimsSubmit;
+	uint64_t producer = selector == kReimsDoorbell ? (arg & ~1ull) : 0;
+	if (!hk_transfer(reims_fd, &message, sizeof(message), 1) ||
+	    (sync && !hk_send_changes(reims_fd, mirror, producer)) ||
+	    !hk_transfer(reims_fd, &message, sizeof(message), 0) || message.selector != selector || message.slot != i)
+		die("reims control link", -1);
+	if (!message.result && selector == kReimsAlloc) {
+		if (message.mapOffset >= mirror->limit ||
+		    !hk_add(mirror, message.mapOffset, message.mapSize, reims_data + message.mapOffset))
+			die("reims block grant", -1);
+	} else if (!message.result && selector == kReimsFree) {
+		struct HkMirrorBlock *block = hk_find(mirror, arg, 1);
+		if (!block || block->offset != arg) die("reims free", -1);
+		hk_drop(mirror, block);
+	} else if (!message.result && selector == kReimsDisconnect) {
+		for (unsigned j = 0; j < HK_REIMS_MAX_BLOCKS; j++) {
+			struct HkMirrorBlock *block = &mirror->blocks[j];
+			if (block->live) hk_drop(mirror, block);
+		}
+	} else if (!message.result && sync) {
+		if (!hk_receive_changes(reims_fd, mirror)) die("reims readback", -1);
+	}
+	box->message = message;
+}
 
 static void *
 reims_worker(void *memory)
 {
-	struct HkReimsMailbox *box = memory;
-	uint32_t seq = 0;
+	struct HkReimsControl *control = memory;
 	for (;;) {
-		uint32_t next = __atomic_load_n(&box->request, __ATOMIC_ACQUIRE);
-		if (next == seq) {
-			usleep(500);
-			continue;
+		int idle = 1;
+		for (unsigned i = 0; i < HK_REIMS_SESSIONS; i++) {
+			struct HkReimsMailbox *box = &control->boxes[i];
+			uint32_t next = __atomic_load_n(&box->request, __ATOMIC_ACQUIRE);
+			if (next == box->reply) continue;
+			if (next != box->reply + 1) die("reims request sequence", -1);
+			idle = 0;
+			reims_exchange(box, i);
+			__atomic_store_n(&box->reply, next, __ATOMIC_RELEASE);
 		}
-		struct HkReimsMessage message = box->message;
-		uint32_t selector = message.selector;
-		uint64_t arg = message.words[0];
-		int sync = selector == kReimsDoorbell || selector == kReimsQueueCreate || selector == kReimsSubmit;
-		uint64_t producer = selector == kReimsDoorbell ? (arg & ~1ull) : 0;
-		if (!hk_transfer(reims_fd, &message, sizeof(message), 1) ||
-		    (sync && !hk_send_changes(reims_fd, &reims_mirror, producer)) ||
-		    !hk_transfer(reims_fd, &message, sizeof(message), 0) || message.selector != selector)
-			die("reims control link", -1);
-		if (!message.result && selector == kReimsAlloc) {
-			if (message.mapOffset >= reims_mirror.limit ||
-			    !hk_add(&reims_mirror, message.mapOffset, message.mapSize, reims_data + message.mapOffset))
-				die("reims block grant", -1);
-		} else if (!message.result && selector == kReimsFree) {
-			struct HkMirrorBlock *block = hk_find(&reims_mirror, arg, 1);
-			if (!block || block->offset != arg) die("reims free", -1);
-			hk_drop(&reims_mirror, block);
-		} else if (!message.result && sync) {
-			if (!hk_receive_changes(reims_fd, &reims_mirror)) die("reims readback", -1);
-		}
-		box->message = message;
-		seq = next;
-		__atomic_store_n(&box->reply, seq, __ATOMIC_RELEASE);
+		if (idle) usleep(500);
 	}
 }
 
@@ -217,17 +232,18 @@ reims_start(const char *value)
 	if (setsockopt(reims_fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on)) ||
 	    setsockopt(reims_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
 	    setsockopt(reims_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout))) die("reims socket", -1);
-	struct HkReimsMailbox *box = mmap(NULL, HK_REIMS_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	struct HkReimsControl *box = mmap(NULL, HK_REIMS_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 	if (box == MAP_FAILED || recv(reims_fd, &box->hello, sizeof(box->hello), MSG_WAITALL) != sizeof(box->hello) ||
 	    box->hello.magic != HK_REIMS_MAGIC || box->hello.version != HK_REIMS_VERSION) die("reims hello", -1);
 	hv_return_t err = hv_vm_map(box, HK_REIMS_PA, HK_REIMS_SIZE, HV_MEMORY_READ | HV_MEMORY_WRITE);
 	if (err) die("map reims", err);
-	reims_mirror.limit = box->hello.regionSize;
-	if (reims_mirror.limit <= HK_REIMS_FIRST_BLOCK || reims_mirror.limit > (1ull << 32) ||
-	    (reims_mirror.limit & (reims_mirror.limit - 1))) die("reims region size", -1);
-	reims_data = mmap(NULL, reims_mirror.limit, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	uint64_t limit = box->hello.regionSize;
+	for (unsigned i = 0; i < HK_REIMS_SESSIONS; i++) reims_mirrors[i].limit = limit;
+	if (limit <= HK_REIMS_FIRST_BLOCK || limit > (1ull << 32) ||
+	    (limit & (limit - 1))) die("reims region size", -1);
+	reims_data = mmap(NULL, limit, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 	if (reims_data == MAP_FAILED) die("reims region allocation", -1);
-	err = hv_vm_map(reims_data, HK_REIMS_DATA_PA, reims_mirror.limit, HV_MEMORY_READ | HV_MEMORY_WRITE);
+	err = hv_vm_map(reims_data, HK_REIMS_DATA_PA, limit, HV_MEMORY_READ | HV_MEMORY_WRITE);
 	if (err) die("map reims data", err);
 	pthread_t worker;
 	if (pthread_create(&worker, NULL, reims_worker, box)) die("start reims", -1);

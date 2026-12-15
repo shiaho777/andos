@@ -465,7 +465,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 while (!stopped && vm.isAlive && alive()) {
                     if (serial.isFile) {
                         val text = serial.readText()
-                        if ("reims: probe finished" in text || "=== init: done ===" in text || "panic(" in text) break
+                        if ("=== init: done ===" in text || "panic(" in text) break
                     }
                     Thread.sleep(100)
                 }

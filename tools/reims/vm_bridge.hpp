@@ -2,12 +2,48 @@
 #include <fcntl.h>
 #include <thread>
 
-static_assert(sizeof(HkReimsMailbox) <= HK_REIMS_SIZE);
+static_assert(sizeof(HkReimsControl) <= HK_REIMS_SIZE && HK_REIMS_SIZE <= HK_REIMS_NATIVE_SIZE);
 static_assert(HK_REIMS_FIRST_BLOCK == RGFX_ALLOCATIONS_OFFSET);
 
-static void serveVm(Link &link, HkReimsMailbox *box, uint32_t seq)
+struct VmSession {
+    Link link;
+    Link events;
+    HkReimsMailbox &box;
+    std::atomic<bool> closing{false};
+    std::thread worker;
+
+    VmSession(const char *socket, const Link &device, HkReimsMailbox &mailbox)
+        : link(socket, device), events(socket, true, &link), box(mailbox), worker([this] { listen(); }) {}
+
+    void listen()
+    {
+        linkabi::Request request{};
+        request.magic = linkabi::kMagic;
+        request.op = linkabi::kMethod;
+        request.selector = kRgfxAccelMethodWaitCompletions;
+        request.scalars_in = request.scalars_out = 1;
+        while (!closing) {
+            auto reply = events.transact(request, {});
+            if (closing) break;
+            require(!reply.result && reply.scalars_out == 1, "session completions");
+            request.in[0] = reply.out[0];
+            __atomic_store_n(&box.wakes, reply.out[0], __ATOMIC_RELEASE);
+            if (reply.out[0] <= 8) fprintf(stderr, "reims vm wake=%llu client=%llu\n",
+                static_cast<unsigned long long>(reply.out[0]), static_cast<unsigned long long>(link.client));
+        }
+    }
+
+    ~VmSession()
+    {
+        closing = true;
+        link.disconnect();
+        worker.join();
+        __atomic_store_n(&box.wakes, 0, __ATOMIC_RELEASE);
+    }
+};
+
+static void serveVm(Link &link, HkReimsMessage &message)
 {
-    HkReimsMessage message = box->message;
     switch (message.selector) {
     case kRgfxAccelMethodFeatures:
     case kRgfxAccelMethodDeviceInfo:
@@ -26,23 +62,22 @@ static void serveVm(Link &link, HkReimsMailbox *box, uint32_t seq)
     linkabi::Request request{};
     auto reply = forwardMethod(link, message, request);
     copyReply(message, reply, link.answer);
-    box->message = message;
-    __atomic_store_n(&box->reply, seq, __ATOMIC_RELEASE);
     if (reply.result || request.selector == kRgfxAccelMethodQueueCreate || request.selector == kRgfxAccelMethodQueueDestroy)
-        fprintf(stderr, "reims vm method=%#x result=%#x\n", request.selector, reply.result);
+        fprintf(stderr, "reims vm method=%#x result=%#x client=%llu\n",
+                request.selector, reply.result, static_cast<unsigned long long>(link.client));
 }
 
 static int runVm(const char *socket)
 {
     Link link(socket, true);
-    Link events(socket, true, &link);
+    std::unique_ptr<VmSession> sessions[HK_REIMS_SESSIONS];
     struct stat region{}, named{};
     require(!fstat(link.regionFd, &region) && !lstat("metal-data", &named) && S_ISREG(named.st_mode) &&
             region.st_dev == named.st_dev && region.st_ino == named.st_ino && named.st_uid == getuid() &&
             !(named.st_mode & 077) && link.regionSize > HK_REIMS_FIRST_BLOCK, "VM region identity");
     int control = open("metal-control", O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
     require(control >= 0 && !ftruncate(control, HK_REIMS_NATIVE_SIZE), "VM control descriptor");
-    auto *box = static_cast<HkReimsMailbox *>(mmap(nullptr, HK_REIMS_SIZE, PROT_READ | PROT_WRITE,
+    auto *box = static_cast<HkReimsControl *>(mmap(nullptr, HK_REIMS_SIZE, PROT_READ | PROT_WRITE,
                                                    MAP_SHARED, control, 0));
     require(box != MAP_FAILED, "VM control mapping");
     close(control);
@@ -50,24 +85,33 @@ static int runVm(const char *socket)
     printf("reims vm ready %llu %u %llu %llu %llu\n", HK_REIMS_NATIVE_PA, HK_REIMS_NATIVE_SIZE,
            HK_REIMS_DATA_PA + HK_REIMS_FIRST_BLOCK, static_cast<unsigned long long>(link.regionSize - HK_REIMS_FIRST_BLOCK),
            HK_REIMS_FIRST_BLOCK);
-    std::thread([&events, box] {
-        uint64_t wakes = 0;
-        for (;;) {
-            auto answer = events.method(kRgfxAccelMethodWaitCompletions, {wakes}, 1);
-            wakes = answer.out[0];
-            __atomic_store_n(&box->wakes, wakes, __ATOMIC_RELEASE);
-            if (wakes <= 8) fprintf(stderr, "reims vm wake=%llu\n", static_cast<unsigned long long>(wakes));
-        }
-    }).detach();
-    uint32_t seq = 0;
     for (;;) {
-        uint32_t next = __atomic_load_n(&box->request, __ATOMIC_ACQUIRE);
-        if (next == seq) {
-            usleep(500);
-            continue;
+        bool idle = true;
+        for (unsigned i = 0; i < HK_REIMS_SESSIONS; i++) {
+            auto &slot = box->boxes[i];
+            uint32_t next = __atomic_load_n(&slot.request, __ATOMIC_ACQUIRE);
+            if (next == slot.reply) continue;
+            require(next == slot.reply + 1, "VM request sequence");
+            idle = false;
+            auto &session = sessions[i];
+            HkReimsMessage message = slot.message;
+            if (message.selector == kReimsDisconnect) {
+                if (session) {
+                    auto client = session->link.client;
+                    session.reset();
+                    fprintf(stderr, "reims vm closed slot=%u client=%llu\n", i, static_cast<unsigned long long>(client));
+                }
+            } else {
+                if (!session) {
+                    session = std::make_unique<VmSession>(socket, link, slot);
+                    fprintf(stderr, "reims vm opened slot=%u client=%llu\n", i,
+                            static_cast<unsigned long long>(session->link.client));
+                }
+                serveVm(session->link, message);
+            }
+            slot.message = message;
+            __atomic_store_n(&slot.reply, next, __ATOMIC_RELEASE);
         }
-        require(next == seq + 1, "VM request sequence");
-        seq = next;
-        serveVm(link, box, seq);
+        if (idle) usleep(500);
     }
 }

@@ -4,18 +4,21 @@
 #include <kern/task.h>
 #include <vm/vm_map.h>
 
-static_assert(sizeof(HkReimsMailbox) <= HK_REIMS_SIZE, "mailbox");
+static_assert(sizeof(HkReimsControl) <= HK_REIMS_SIZE, "mailbox");
 
 enum : uint32_t {
 	kReimsClient = 0x52474658,
 	kReimsContextSpan = 1u << 5,
 };
 
+class IOAcceleratorES;
+
 class MiniReimsClient : public IOUserClient
 {
 	OSDeclareDefaultStructors(MiniReimsClient);
 
 public:
+	IOAcceleratorES *accelerator;
 	HkReimsMailbox *mailbox;
 	bool native;
 	uint64_t regionSize;
@@ -38,6 +41,8 @@ public:
 	IOReturn revoke(uint64_t);
 	IOReturn waitForCompletion(IOExternalMethodArguments *);
 
+	IOReturn exchange();
+	void disconnect();
 	IOReturn clientClose() override;
 	void free() override;
 	IOReturn externalMethod(uint32_t, IOExternalMethodArguments *, IOExternalMethodDispatch *,
@@ -50,13 +55,19 @@ OSDefineMetaClassAndStructors(MiniReimsClient, IOUserClient);
 class IOAcceleratorES : public IOService
 {
 	OSDeclareDefaultStructors(IOAcceleratorES);
-	HkReimsMailbox *mailbox;
+	HkReimsControl *control;
 	bool native;
 	uint64_t regionSize;
-	uint32_t claimed;
+	IOLock *sessions;
+	vm_map_t owners[HK_REIMS_SESSIONS];
+	bool retired[HK_REIMS_SESSIONS];
+
+	IOReturn claim(MiniReimsClient *);
 
 public:
 	void connectReims();
+	void releaseSession(HkReimsMailbox *, bool);
+	void free() override;
 	IOReturn newUserClient(task_t, void *, UInt32, OSDictionary *, IOUserClient **) override;
 };
 
@@ -68,15 +79,59 @@ IOAcceleratorES::connectReims()
 	int enabled = 0;
 	if (!PE_parse_boot_argn("hk_reims", &enabled, sizeof(enabled)) || (enabled != 1 && enabled != 2)) return;
 	native = enabled == 2;
-	auto box = (HkReimsMailbox *)ml_io_map_unmappable(native ? HK_REIMS_NATIVE_PA : HK_REIMS_PA, HK_REIMS_SIZE, VM_WIMG_COPYBACK);
+	auto box = (HkReimsControl *)ml_io_map_unmappable(native ? HK_REIMS_NATIVE_PA : HK_REIMS_PA, HK_REIMS_SIZE, VM_WIMG_COPYBACK);
 	if (!box || box->hello.magic != HK_REIMS_MAGIC || box->hello.version != HK_REIMS_VERSION ||
-	    box->request || box->reply) return;
+	    box->hello.regionSize <= HK_REIMS_FIRST_BLOCK) return;
 	regionSize = box->hello.regionSize;
-	if (regionSize < 0x100000 || regionSize > (1ull << 32) || (regionSize & (regionSize - 1))) return;
-	mailbox = box;
+	if (regionSize > (1ull << 32) || (regionSize & (regionSize - 1))) return;
+	for (const auto &slot : box->boxes) {
+		if (slot.request || slot.reply || slot.wakes) return;
+	}
+	sessions = IOLockAlloc();
+	if (!sessions) return;
+	control = box;
 	setProperty("MetalPluginName", "reims-graphics");
 	setProperty("MetalPluginClassName", "RgfxMetalDevice");
 	setProperty("HakiOSReimsControl", kOSBooleanTrue);
+}
+
+void
+IOAcceleratorES::free()
+{
+	if (sessions) IOLockFree(sessions);
+	IOService::free();
+}
+
+IOReturn
+IOAcceleratorES::claim(MiniReimsClient *client)
+{
+	IOLockLock(sessions);
+	unsigned slot = HK_REIMS_SESSIONS;
+	for (unsigned i = 0; i < HK_REIMS_SESSIONS; i++) {
+		if (owners[i] == client->owner) {
+			IOLockUnlock(sessions);
+			return kIOReturnExclusiveAccess;
+		}
+		if (!owners[i] && !retired[i] && slot == HK_REIMS_SESSIONS) slot = i;
+	}
+	if (slot < HK_REIMS_SESSIONS) {
+		owners[slot] = client->owner;
+		client->mailbox = &control->boxes[slot];
+		client->accelerator = this;
+		retain();
+	}
+	IOLockUnlock(sessions);
+	return client->mailbox ? kIOReturnSuccess : kIOReturnNoResources;
+}
+
+void
+IOAcceleratorES::releaseSession(HkReimsMailbox *box, bool clean)
+{
+	unsigned slot = (unsigned)(box - control->boxes);
+	IOLockLock(sessions);
+	retired[slot] = !clean;
+	owners[slot] = nullptr;
+	IOLockUnlock(sessions);
 }
 
 IOReturn
@@ -84,24 +139,23 @@ IOAcceleratorES::newUserClient(task_t task, void *security, UInt32 type, OSDicti
     IOUserClient **handler)
 {
 	const bool rgfx = type == kReimsClient;
-	if (!mailbox || (!rgfx && (type & 0xffff) != 1 && (type & 0xffff) != 5)) return kIOReturnUnsupported;
+	if (!control || (!rgfx && (type & 0xffff) != 1 && (type & 0xffff) != 5)) return kIOReturnUnsupported;
 	auto client = OSTypeAlloc(MiniReimsClient);
 	if (!client) return kIOReturnNoMemory;
 	IOReturn result = kIOReturnNoResources;
 	if (client->initWithTask(task, security, type, props) && (client->lock = IOLockAlloc()) &&
 	    client->attach(this)) {
 		if (client->start(this)) {
-			if (!rgfx || !__atomic_exchange_n(&claimed, 1, __ATOMIC_ACQ_REL)) {
-				client->owner = get_task_map(task);
-				vm_map_reference(client->owner);
-				client->regionSize = regionSize;
-				client->mailbox = rgfx ? mailbox : nullptr;
-				client->native = native;
+			client->owner = get_task_map(task);
+			vm_map_reference(client->owner);
+			client->regionSize = regionSize;
+			client->native = native;
+			result = rgfx ? claim(client) : kIOReturnSuccess;
+			if (result == kIOReturnSuccess) {
 				*handler = client;
 				return kIOReturnSuccess;
 			}
 			client->stop(this);
-			result = kIOReturnExclusiveAccess;
 		}
 		client->detach(this);
 	}
@@ -109,10 +163,36 @@ IOAcceleratorES::newUserClient(task_t task, void *security, UInt32 type, OSDicti
 	return result;
 }
 
+void
+MiniReimsClient::disconnect()
+{
+	if (!mailbox) return;
+	for (auto &g : grants) {
+		if (g.mapping) {
+			g.mapping->unmap();
+			OSSafeReleaseNULL(g.mapping);
+		}
+	}
+	if (window) {
+		mach_vm_deallocate(owner, window, regionSize);
+		window = 0;
+	}
+	bool clean = false;
+	if (!closed) {
+		bzero(&mailbox->message, sizeof(mailbox->message));
+		mailbox->message.selector = kReimsDisconnect;
+		clean = exchange() == kIOReturnSuccess;
+	}
+	accelerator->releaseSession(mailbox, clean);
+	mailbox = nullptr;
+	OSSafeReleaseNULL(accelerator);
+}
+
 IOReturn
 MiniReimsClient::clientClose()
 {
 	IOLockLock(lock);
+	disconnect();
 	closed = true;
 	IOLockWakeup(lock, &completions, false);
 	IOLockUnlock(lock);
@@ -123,8 +203,7 @@ MiniReimsClient::clientClose()
 void
 MiniReimsClient::free()
 {
-	for (auto &g : grants) OSSafeReleaseNULL(g.mapping);
-	if (window) mach_vm_deallocate(owner, window, regionSize);
+	disconnect();
 	if (owner) vm_map_deallocate(owner);
 	if (lock) IOLockFree(lock);
 	IOUserClient::free();
@@ -203,7 +282,7 @@ MiniReimsClient::externalMethod(uint32_t selector, IOExternalMethodArguments *ar
     IOExternalMethodDispatch *, OSObject *, void *)
 {
 	if (get_task_map(current_task()) != owner) return kIOReturnNotPermitted;
-	if (args->asyncWakePort || (!mailbox && (args->structureInputDescriptor || args->structureOutputDescriptor)))
+	if (args->asyncWakePort)
 		return kIOReturnUnsupported;
 	IOLockLock(lock);
 	IOReturn result = closed ? kIOReturnNotOpen : call(selector, args);
@@ -219,7 +298,7 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 	auto size = input ? input->getLength() : args->structureInputSize;
 	auto capacity = output ? output->getLength() : args->structureOutputSize;
 	if (!mailbox) {
-		if (args->scalarInputCount || args->scalarOutputCount || args->structureInputSize ||
+		if (input || output || args->scalarInputCount || args->scalarOutputCount || args->structureInputSize ||
 		    !((selector == 0 && capacity == 0x40) || (selector == 2 && capacity == 0x218)))
 			return kIOReturnUnsupported;
 		bzero(args->structureOutput, capacity);
@@ -285,19 +364,7 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 		input->complete();
 		if (copied != size) return kIOReturnVMError;
 	} else if (size) memcpy(m.data, args->structureInput, size);
-	uint32_t seq = mailbox->request + 1;
-	__atomic_store_n(&mailbox->request, seq, __ATOMIC_RELEASE);
-	uint64_t deadline;
-	clock_interval_to_deadline(10, NSEC_PER_SEC, &deadline);
-	while (__atomic_load_n(&mailbox->reply, __ATOMIC_ACQUIRE) != seq) {
-		if (mach_absolute_time() >= deadline) {
-			closed = true;
-			IOLockWakeup(lock, &completions, false);
-			return kIOReturnTimeout;
-		}
-		IOSleep(1);
-	}
-	if (m.result) return m.result;
+	if (auto result = exchange()) return result;
 	uint32_t bytes = m.bytes;
 	if (m.selector != selector || m.outputs != args->scalarOutputCount || bytes > capacity) return kIOReturnBadMessageID;
 	if (selector == kReimsAlloc) {
@@ -329,4 +396,22 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 		args->structureOutputSize = bytes;
 	}
 	return kIOReturnSuccess;
+}
+
+IOReturn
+MiniReimsClient::exchange()
+{
+	uint32_t seq = mailbox->request + 1;
+	__atomic_store_n(&mailbox->request, seq, __ATOMIC_RELEASE);
+	uint64_t deadline;
+	clock_interval_to_deadline(10, NSEC_PER_SEC, &deadline);
+	while (__atomic_load_n(&mailbox->reply, __ATOMIC_ACQUIRE) != seq) {
+		if (mach_absolute_time() >= deadline) {
+			closed = true;
+			IOLockWakeup(lock, &completions, false);
+			return kIOReturnTimeout;
+		}
+		IOSleep(1);
+	}
+	return mailbox->message.result;
 }

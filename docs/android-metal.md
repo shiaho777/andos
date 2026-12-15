@@ -40,11 +40,11 @@ cd apk/com.hakios.vm
   -PhakiosQemuKernel="$kernel" :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
 ```
 
-需用本仓库新版 EFI 加载器，它识别 `opt/hakios/reims`。如常规 iOS 启动需要 GLES，沿用原有的 `-PhakiosGuestGpuRegistry` 参数。省略两个 `--guest-*` 参数将只构建宿主自检。
+需同时更新协议版本为 3 的 XNU 内核和 Metal 控制程序。需用本仓库新版 EFI 加载器，它识别 `opt/hakios/reims`。如常规 iOS 启动需要 GLES，沿用原有的 `-PhakiosGuestGpuRegistry` 参数。省略两个 `--guest-*` 参数将只构建宿主自检。
 
 ### 共享内存和完成通知
 
-[Android 宿主适配](../tools/reims/android-region.patch)在本机测试时用应用私有目录下的稀疏文件承载 GPU 区域。只做宿主自检或使用 [HVF 联合测试](reims-vgpu.md)时，继续使用原有内存文件。[控制程序](../tools/reims/vm_bridge.hpp)通过同 UID 的本地套接字取得宿主文件描述符，比对文件系统设备号、inode、所有者及权限。另一个连接独立等待宿主队列完成通知，更新控制区的唤醒计数。Android 与客体直接读写同一组数据页，运行阶段无需 ADB 转发。
+[Android 宿主适配](../tools/reims/android-region.patch)在本机测试时用应用私有目录下的稀疏文件承载 GPU 区域。只做宿主自检或使用 [HVF 联合测试](reims-vgpu.md)时，继续使用原有内存文件。[控制程序](../tools/reims/vm_bridge.hpp)通过同 UID 的本地套接字取得宿主文件描述符，比对文件系统设备号、inode、所有者及权限。每个活跃会话单独连接宿主并核对共享文件身份。附属连接在独立线程等待该会话的完成通知，更新对应的唤醒计数。进程退出时，控制程序等待宿主关闭上下文和通知线程结束，清零唤醒计数后才确认关闭。Android 与客体直接读写同一组数据页，运行阶段无需 ADB 转发。
 
 [QEMU 启动器](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/QemuLauncher.kt)让虚拟机暂停启动，先用 QMP 核对两个内存设备的地址和大小，再删除共享文件的目录项并恢复运行。数据区跳过宿主保留的前 4 MiB，客体任务只映射授权的块。检测失败或超时会结束本次测试，清理子进程和临时目录。
 
@@ -53,7 +53,9 @@ cd apk/com.hakios.vm
 | 控制消息 | `0x2f0000000` | 2 MiB |
 | GPU 数据 | `0x300400000` | 宿主报告的区域大小减 4 MiB |
 
-客体自检通过 [iOS 默认设备发现流程](reims-vgpu.md#ios-如何发现默认设备)加载 Metal 驱动。它要求两次调用 `MTLCreateSystemDefaultDevice()` 返回同一设备，并核对加速器注册表 ID。测试仅覆盖单个 RGFX 会话。常规启动、SpringBoard 合成和应用显示仍需接入。API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连续启动、异步通知、缓冲区填充、计算和离屏绘制。尚未在提供 KVM 的 Android 真机上验证。
+客体自检通过 [iOS 默认设备发现流程](reims-vgpu.md#ios-如何发现默认设备)加载 Metal 驱动。它要求两次调用 `MTLCreateSystemDefaultDevice()` 返回同一设备，并核对加速器注册表 ID。每次自检有三个 Metal 客户端。父进程保留已提交命令的队列和缓冲区，两个子进程依次运行，第一个直接退出，第二个正常退出。自检核对各自的队列创建、唤醒和关闭日志，确认第二个子进程复用第一个子进程的槽位，且父进程仍能继续使用原队列。详见[会话管理和容量测试](reims-vgpu.md#实验中的内存与同步)。
+
+常规启动、SpringBoard 合成和应用显示仍需接入。API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连续启动、异步通知、缓冲区填充、计算和离屏绘制。尚未在提供 KVM 的 Android 真机上验证。
 
 ## 验证
 

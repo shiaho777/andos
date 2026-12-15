@@ -159,6 +159,14 @@ def android_link(args, work, idroid, reims):
     if not args.android:
         yield None
         return
+    bootstrap = work / "bootstrap"
+    test = bootstrap / "redwood/bin/session-test"
+    run("xcrun", "clang", *TARGET, "-isysroot", args.sdk16, "-Os", "-Wall", "-Werror",
+        "-I", reims / "guest/kext/src", "-framework", "IOKit", "-framework", "CoreFoundation",
+        HERE / "session_test.m", "-o", test)
+    run("codesign", "--force", "--sign", "-", test)
+    with (bootstrap / "redwood/etc/rc").open("a") as script:
+        script.write("/redwood/bin/session-test\n")
     staging = work / "android"
     staging.mkdir()
     with ZipFile(args.apk) as package:
@@ -219,22 +227,50 @@ done
                 raise RuntimeError(f"Android relay exited with {relay.returncode}, see {log}")
     finally:
         run(*adb, "shell", "rm", "-rf", remote)
+    verify_android(args.out)
+
+
+def verify_android(out):
+    log = out / "android.log"
     host = log.read_text(errors="replace")
-    guest = (args.out / "guest.log").read_text(errors="replace")
-    layout = re.search(r"reims host (size=\d+ alignment=\d+)", host)
-    if not (layout and f"reims: texture {layout[1]}" in guest.splitlines() and "reims: device=RgfxMetalDevice" in guest
-            and "reims: private texture 64x16 RGBA8" in guest and "reims host texture lifecycle verified" in host):
-        raise RuntimeError(f"Missing guest or host texture confirmation, see {args.out}")
+    results = (out / "guest.log").read_text(errors="replace").splitlines()
+    layouts = re.findall(r"reims host (size=\d+ alignment=\d+)", host)
+    if (len(layouts) != 3 or [f"reims: texture {layout}" for layout in layouts] !=
+            [line for line in results if line.startswith("reims: texture size=")] or
+            host.count("reims host texture lifecycle verified") != 2):
+        raise RuntimeError(f"Missing guest or host texture confirmation, see {out}")
+    limit = re.search(r"reims: session limit (\d+) verified", "\n".join(results))
+    if not limit or "reims: session reopen and zero fill verified" not in results:
+        raise RuntimeError(f"Session capacity or page reuse check failed, see {out}")
+    capacity = int(limit[1])
+    sessions = re.findall(r"reims relay (opened|closed) slot=(\d+) client=(\d+)", host)
+    opened = [(int(slot), client) for op, slot, client in sessions if op == "opened"]
+    released = [(int(slot), client) for op, slot, client in sessions if op == "closed"]
+    slots = list(range(capacity))
+    if (capacity < 2 or [slot for slot, _ in opened] != [0, 1, 1] + slots + slots[::-1] or
+            len({client for _, client in opened}) != len(opened) or sorted(opened) != sorted(released)):
+        raise RuntimeError(f"Unexpected session cleanup, see {log}")
+    parent, abrupt, normal = [client for _, client in opened[:3]]
+    if sessions[:6] != [("opened", "0", parent), ("opened", "1", abrupt), ("closed", "1", abrupt),
+                        ("opened", "1", normal), ("closed", "1", normal), ("closed", "0", parent)]:
+        raise RuntimeError(f"Unexpected session reuse, see {log}")
+    contexts = dict(re.findall(r"gpu-host: client (\d+): context (\d+) at unit", host))
+    closed = dict(re.findall(r"gpu-host: context (\d+) closed \((\d+) queues,", host))
+    for _, client in opened:
+        if closed.get(contexts.get(client)) != ("1" if client == abrupt else "0"):
+            raise RuntimeError(f"Missing context cleanup for client {client}, see {log}")
+    if "its close was answered" in host:
+        raise RuntimeError(f"Host failed to close context, see {log}")
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+)", host)
-    if len({c[0] for c in completions}) != 3 or [c[1:] for c in completions] != [
-            (str(i), "0", "0") for i in (1, 2, 3)]:
+    if len({c[0] for c in completions}) != 9 or [c[1:] for c in completions] != [
+            (str(i), "0", "0") for i in (1, 1, 2, 3, 1, 2, 3, 2, 3)]:
         raise RuntimeError(f"Unexpected command completions {completions}, see {log}")
-    expected = ["reims: default=RgfxMetalDevice registry verified",
-                "reims: blit verified", "reims: 1024 compute results verified",
-                "reims: 1024 pixels and 2048 guard words verified"]
-    if not all(line in guest.splitlines() for line in expected):
-        raise RuntimeError(f"Missing iOS default device or GPU readback, see {args.out}")
-    print("Verified iOS default device, texture lifecycle, three Vulkan completions and guest readback")
+    expected = ["reims: default=RgfxMetalDevice registry verified", "reims: private texture 64x16 RGBA8",
+                "reims: queue created", "reims: blit verified",
+                "reims: 1024 compute results verified", "reims: 1024 pixels and 2048 guard words verified"]
+    if not all(results.count(line) == 3 for line in expected) or "reims: parent buffer preserved" not in results:
+        raise RuntimeError(f"Missing iOS default device or GPU readback, see {out}")
+    print(f"Verified three Metal clients, nine Vulkan completions and the {capacity}-session limit")
 
 
 def run_guest(work, bootstrap, disk, out, link, kernel):

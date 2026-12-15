@@ -99,9 +99,9 @@ internal class MetalHost private constructor(private val directory: File, privat
                     val memory = MetalMemory.parse(ready)
                     memory.checkFiles(directory)
                     action(directory, memory, alive)
-                    val output = trace.readText()
-                    check(alive() && "reims vm method=0x103 result=0" in output && "reims vm wake=" in output) {
-                        "未收到 Metal 队列创建或完成通知。"
+                    val output = trace.readLines()
+                    check(alive() && MetalMemory.verifiedSessions(output)) {
+                        "Metal 多进程队列、完成通知或会话回收验证失败。"
                     }
                     return
                 }
@@ -110,7 +110,7 @@ internal class MetalHost private constructor(private val directory: File, privat
             error("无法连接虚拟机和 Vulkan 宿主。")
         } finally {
             stop(bridge)
-            trace.useLines { lines -> lines.take(20).forEach { Log.i("HakiOSMetal", it.take(512)) } }
+            trace.useLines { lines -> lines.take(48).forEach { Log.i("HakiOSMetal", it.take(512)) } }
         }
     }
 

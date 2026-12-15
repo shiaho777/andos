@@ -49,9 +49,27 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
 
         fun verified(lines: List<String>) =
             lines.any { it.startsWith("cmdline: ") && "hk_reims=2" in it.split(' ') } &&
-                lines.any { it.startsWith("reims: device=RgfxMetalDevice ") } &&
+                lines.count { it.startsWith("reims: device=RgfxMetalDevice ") } == 3 &&
                 listOf("default=RgfxMetalDevice registry verified", "queue created",
                     "blit verified", "1024 compute results verified",
-                    "1024 pixels and 2048 guard words verified", "probe finished").all { "reims: $it" in lines }
+                    "1024 pixels and 2048 guard words verified").all { expected ->
+                    lines.count { it == "reims: $expected" } == 3
+                } && listOf("child abrupt exited", "child normal exited", "parent buffer preserved",
+                    "probe finished").all { "reims: $it" in lines }
+
+        fun verifiedSessions(lines: List<String>): Boolean {
+            val event = Regex("""reims vm (opened|closed) slot=(\d+) client=(\d+)""")
+            val sessions = lines.mapNotNull { event.matchEntire(it)?.groupValues }
+            val clients = sessions.filter { it[1] == "opened" }.map { it[3] }
+            if (clients.size != 3 || clients.distinct().size != 3) return false
+            val (parent, abrupt, normal) = clients
+            val expected = listOf("opened slot=0 client=$parent", "opened slot=1 client=$abrupt",
+                "closed slot=1 client=$abrupt", "opened slot=1 client=$normal",
+                "closed slot=1 client=$normal", "closed slot=0 client=$parent")
+            return sessions.map { it[0] } == expected.map { "reims vm $it" } && clients.all { client ->
+                "reims vm method=0x103 result=0 client=$client" in lines &&
+                    lines.any { it.startsWith("reims vm wake=") && it.endsWith(" client=$client") }
+            }
+        }
     }
 }

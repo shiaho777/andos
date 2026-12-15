@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -104,6 +106,19 @@ struct Link {
         require(features.out[2] == kRgfxSelectorMap, "selector map");
         if (!quiet) printf("wire=%u selector_map=%u region=%llu\n", RGFX_VERSION, kRgfxSelectorMap,
                static_cast<unsigned long long>(regionSize));
+    }
+
+    Link(const char *name, const Link &device) : Link(name, true)
+    {
+        struct stat a{}, b{};
+        require(!fstat(regionFd, &a) && !fstat(device.regionFd, &b) && a.st_dev == b.st_dev &&
+                a.st_ino == b.st_ino && regionSize == device.regionSize, "session region identity");
+    }
+
+    void disconnect()
+    {
+        char byte;
+        require(shutdown(socketFd, SHUT_WR) == 0 && recv(socketFd, &byte, 1, 0) == 0, "session close");
     }
 
     ~Link()
@@ -349,14 +364,41 @@ static void copyReply(HkReimsMessage &m, const linkabi::Reply &reply, const Byte
 #include "vm_bridge.hpp"
 #include "relay_queue.hpp"
 
-static int relay(Link &link)
-{
-    HkReimsHello hello{HK_REIMS_MAGIC, HK_REIMS_VERSION, link.regionSize};
-    require(fwrite(&hello, sizeof(hello), 1, stdout) == 1, "hello");
-    RelayMemory memory(link.regionSize);
+struct RelaySession {
+    Link link;
+    RelayMemory memory;
     uint64_t texture = 0;
+
+    RelaySession(const char *socket, const Link &device) : link(socket, device), memory(device.regionSize) {}
+};
+
+static int relay(const char *socket, Link &device)
+{
+    HkReimsHello hello{HK_REIMS_MAGIC, HK_REIMS_VERSION, device.regionSize};
+    require(fwrite(&hello, sizeof(hello), 1, stdout) == 1, "hello");
+    std::unique_ptr<RelaySession> sessions[HK_REIMS_SESSIONS];
     HkReimsMessage m{};
     while (hk_transfer(STDIN_FILENO, &m, sizeof(m), 0)) {
+        require(m.slot < HK_REIMS_SESSIONS, "relay slot");
+        auto &session = sessions[m.slot];
+        if (m.selector == kReimsDisconnect) {
+            if (session) {
+                session->link.disconnect();
+                fprintf(stderr, "reims relay closed slot=%u client=%llu\n", m.slot,
+                        static_cast<unsigned long long>(session->link.client));
+                session.reset();
+            }
+            require(hk_transfer(STDOUT_FILENO, &m, sizeof(m), 1), "relay close response");
+            continue;
+        }
+        if (!session) {
+            session = std::make_unique<RelaySession>(socket, device);
+            fprintf(stderr, "reims relay opened slot=%u client=%llu\n", m.slot,
+                    static_cast<unsigned long long>(session->link.client));
+        }
+        auto &link = session->link;
+        auto &memory = session->memory;
+        auto &texture = session->texture;
         bool sync = false;
         switch (m.selector) {
         case kRgfxAccelMethodFeatures:
@@ -415,7 +457,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[2], "--vm")) return runVm(argv[1]);
     bool bridge = !strcmp(argv[2], "--relay");
     Link link(argv[1], bridge);
-    if (bridge) return relay(link);
+    if (bridge) return relay(argv[1], link);
     auto context = link.method(kRgfxAccelMethodOpenContext, {}, 6);
     const uint64_t base = context.out[1];
     require(base && base == context.out[0] << RGFX_CONTEXT_OBJ_ID_SHIFT && context.out[4] == link.regionSize,
