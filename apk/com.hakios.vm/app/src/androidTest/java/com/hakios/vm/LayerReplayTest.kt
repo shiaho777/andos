@@ -30,6 +30,7 @@ class LayerReplayTest : Instrumentation() {
     private var launcherChecks = false
     private var immersiveChecks = false
     private var softwareChecks = false
+    private var metalChecks: String? = null
     private var benchmark = false
     private var collectSamples = false
     private val measurements = mutableListOf<String>()
@@ -58,6 +59,7 @@ class LayerReplayTest : Instrumentation() {
         launcherChecks = arguments?.getString("launcher") == "true"
         immersiveChecks = arguments?.getString("immersive") == "true"
         softwareChecks = arguments?.getString("software") == "true"
+        metalChecks = arguments?.getString("metal")?.also { require(it == "true" || it == "unsupported") }
         refreshCycle = arguments?.getString("refreshCycle")?.split(',')?.map {
             it.toInt().also { hz -> require(hz in 1..240) }
         }.orEmpty()
@@ -94,6 +96,7 @@ class LayerReplayTest : Instrumentation() {
                 launcherChecks -> "verifyLauncherChecks"
                 immersiveChecks -> "verifyImmersive"
                 softwareChecks -> "verifySoftwareScanout"
+                metalChecks != null -> "verifyMetalHost"
                 splitReplay -> "verifySplitWindow"
                 presentation -> "replayPresentation"
                 else -> "replayFourLayerSwaps"
@@ -108,6 +111,12 @@ class LayerReplayTest : Instrumentation() {
                 launcherChecks -> verifyLauncherChecks(targetContext)
                 immersiveChecks -> verifyImmersive()
                 softwareChecks -> verifySoftwareScanout()
+                metalChecks == "unsupported" -> {
+                    val failure = runCatching { MetalHost.verify(targetContext) }.exceptionOrNull()
+                    check(failure is UnsupportedMetalDevice) { "Expected Vulkan device rejection, got $failure" }
+                    verifySoftwareScanout()
+                }
+                metalChecks == "true" -> repeat(2) { MetalHost.verify(targetContext) }
                 else -> replayFourLayerSwaps()
             }
             if (collectSamples) {
@@ -118,6 +127,8 @@ class LayerReplayTest : Instrumentation() {
                 launcherChecks -> "Launch readiness and atomic APFS import checks passed"
                 immersiveChecks -> "Immersive session and touch checks passed"
                 softwareChecks -> "Software scanout pixel checks passed"
+                metalChecks == "unsupported" -> "Vulkan device rejection and software scanout passed"
+                metalChecks == "true" -> "Metal host compute, render, readback and restart passed"
                 splitReference -> "Single-layer window reference replay passed"
                 splitReplay -> "Split window presentation replay passed"
                 denseCpuPresentation -> "Dense CPU presentation replay passed"

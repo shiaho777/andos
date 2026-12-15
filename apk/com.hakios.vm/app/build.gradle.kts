@@ -8,12 +8,15 @@ dependencies {
 }
 
 val qemuRuntime = providers.gradleProperty("hakiosQemuRuntime").map { file(it) }
+val metalRuntime = providers.gradleProperty("hakiosMetalRuntime").map { file(it) }
+val metalLibraries = listOf("libreims_vgpu", "libreims_vgpu_compile", "libhakios_metal_host", "libhakios_metal_check")
 val guestGpuRegistry = providers.gradleProperty("hakiosGuestGpuRegistry").map { file(it) }
 val guestTiming = providers.gradleProperty("hakiosGuestTiming").map { it.toBoolean() }.orElse(false)
 val apkLatency = providers.gradleProperty("hakiosApkLatency").map { it.toBoolean() }.orElse(false)
 val guestCpuCap = providers.gradleProperty("hakiosGuestCpuCap").map { it.toInt().also { cap -> require(cap in 2..8) } }.orElse(4)
 val qemuAssets = layout.buildDirectory.dir("generated/qemuAssets")
 val qemuLibraries = layout.buildDirectory.dir("generated/qemuLibraries")
+val scanoutLibraries = if (qemuRuntime.isPresent) qemuLibraries else layout.buildDirectory.dir("generated/scanoutLibraries")
 val qemuRuntimeLibraries = layout.buildDirectory.dir("generated/qemuRuntimeLibraries")
 
 android {
@@ -29,6 +32,7 @@ android {
         versionCode = 4
         versionName = "0.4"
         buildConfigField("boolean", "GUEST_GPU", (qemuRuntime.isPresent && guestGpuRegistry.isPresent).toString())
+        buildConfigField("boolean", "METAL_HOST", metalRuntime.isPresent.toString())
         buildConfigField("boolean", "APK_LATENCY", apkLatency.get().toString())
         buildConfigField("int", "GUEST_CPU_CAP", guestCpuCap.get().toString())
     }
@@ -41,14 +45,26 @@ android {
         assets.setSrcDirs(listOf(layout.buildDirectory.dir("generated/avfAssets")))
         java.exclude("**/HakiosHost.java")
         jniLibs.setSrcDirs(emptyList<String>())
+        if (qemuRuntime.isPresent || metalRuntime.isPresent) jniLibs.srcDir(scanoutLibraries)
+        metalRuntime.orNull?.let { runtime ->
+            val libraries = runtime.resolve("jniLibs/arm64-v8a")
+            for (library in metalLibraries) {
+                require(libraries.resolve("$library.so").isFile) { "Missing $library.so in $libraries" }
+            }
+            require(runtime.resolve("assets/reims/check.metallib").isFile) { "Missing Metal test shader" }
+            jniLibs.srcDir(runtime.resolve("jniLibs"))
+            assets.srcDir(runtime.resolve("assets"))
+        }
         qemuRuntime.orNull?.let { runtime ->
             assets.srcDir(runtime.resolve("assets"))
             assets.srcDir(qemuAssets)
             jniLibs.srcDir(qemuRuntimeLibraries)
-            jniLibs.srcDir(qemuLibraries)
         }
     }
     packaging.jniLibs.useLegacyPackaging = true
+    if (metalRuntime.isPresent) {
+        packaging.jniLibs.keepDebugSymbols.addAll(metalLibraries.map { "**/$it.so" })
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -175,14 +191,14 @@ val stageQemuLibraries = qemuRuntime.orNull?.let { runtime ->
     }
 }
 
-val buildScanout = qemuRuntime.orNull?.let {
+val buildScanout = qemuRuntime.orElse(metalRuntime).orNull?.let {
     tasks.register<Exec>("buildScanout") {
         val source = file("src/main/cpp/scanout.c")
         val guestGpu = file("src/main/cpp/guest_gpu.c")
         val gpuProtocol = rootProject.file("../../xnuloader/bootstub/hkgpu.h")
         val touchProtocol = rootProject.file("../../xnu/files/bsd/sys/hakios.apktouch.h")
         val notifyProtocol = rootProject.file("../../xnu/files/bsd/sys/hakios.apkgpu.h")
-        val output = qemuLibraries.map { it.file("arm64-v8a/libhakios_scanout.so") }
+        val output = scanoutLibraries.map { it.file("arm64-v8a/libhakios_scanout.so") }
         inputs.files(source, guestGpu, gpuProtocol, touchProtocol, notifyProtocol)
         inputs.property("ndkVersion", android.ndkVersion)
         outputs.file(output)

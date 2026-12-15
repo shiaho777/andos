@@ -23,6 +23,8 @@ SOURCES = {
                      "1374e709b61018763d7516c275b6d107b459a673e8a72c69994f21010006df5a"),
     "steelbrain/reims-vgpu": ("abc5591f05303feed659d4236edfdef15c03aec7",
                               "81e8d69daa936369f26b4efc193229b6b9c085201441b92d4408cc2b6a148d1f"),
+    "steelbrain/metal2vulkan": ("88dec0fc4b5921f9caf891d4cd4775571c7bed53",
+                               "6879283fb417ab20ac687f0239c214aa7bf937a1de890638ee6d7a3bfcea2263"),
 }
 TARGET = ["-target", "arm64-apple-ios16.5"]
 GRAPHICS = "crates/reims-vgpu-graphics/include"
@@ -33,9 +35,11 @@ def run(*args, **kwargs):
     subprocess.run(args, check=True, **kwargs)
 
 
-def prepare(work, archives):
+def prepare(work, archives, vulkan=False):
     for repo, (rev, digest) in SOURCES.items():
         name = repo.split("/")[1]
+        if name == "metal2vulkan" and not vulkan:
+            continue
         archive = (archives or work) / (name + ".tar.gz")
         if not archives:
             run("curl", "-fsSL", "--retry", "2", f"https://codeload.github.com/{repo}/tar.gz/{rev}", "-o", archive)
@@ -44,20 +48,26 @@ def prepare(work, archives):
         (work / name).mkdir()
         run("tar", "-xzf", archive, "--strip-components", "1", "-C", work / name)
     idroid, reims = work / "iDroid", work / "reims-vgpu"
-    series = idroid / "gpu/patches/reims-vgpu"
-    run("bash", series / "prepare.sh", cwd=reims, stdout=subprocess.DEVNULL)
-    run("git", "init", "-q", cwd=reims)
-    for patch in sorted(series.glob("*.patch")):
-        run("git", "apply", "--whitespace=nowarn", patch, cwd=reims)
+    for source in ([reims, work / "metal2vulkan"] if vulkan else [reims]):
+        series = idroid / "gpu/patches" / source.name
+        if source == reims:
+            run("bash", series / "prepare.sh", cwd=source, stdout=subprocess.DEVNULL)
+        run("git", "init", "-q", cwd=source)
+        for patch in sorted(series.glob("*.patch")):
+            run("git", "apply", "--whitespace=nowarn", patch, cwd=source)
     return idroid, reims
+
+
+def compile_host(idroid, reims, compiler, obj):
+    run(compiler, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+        "-I", reims / "crates/reims-vgpu-c/include", "-I", reims / GRAPHICS,
+        "-I", reims / "guest/kext/src", "-I", idroid / "kernel",
+        "-c", idroid / "gpu/host/gpu-host.cpp", "-o", obj)
 
 
 def build_host(idroid, reims, ndk, out):
     compiler = ndk / "toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android33-clang++"
-    run(compiler, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
-        "-I", reims / "crates/reims-vgpu-c/include", "-I", reims / GRAPHICS,
-        "-I", reims / "guest/kext/src", "-I", idroid / "kernel",
-        "-c", idroid / "gpu/host/gpu-host.cpp", "-o", out / "gpu-host.o")
+    compile_host(idroid, reims, compiler, out / "gpu-host.o")
     run("file", out / "gpu-host.o")
     record = (idroid / "gpu/record/adreno840.igdv").read_bytes()
     magic, wire, region, info, video = struct.unpack_from("<4sIQ20xII", record)

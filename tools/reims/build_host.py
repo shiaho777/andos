@@ -1,0 +1,100 @@
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from probe import GRAPHICS, HERE, SOURCES, compile_host, prepare, run
+
+TARGET = "aarch64-linux-android"
+RUST = "1.99.0"
+
+
+def build_backend(work, reims, llvm, libs):
+    cc = llvm / f"{TARGET}31-clang"
+    cxx = llvm / f"{TARGET}31-clang++"
+    env = {
+        **os.environ,
+        "RUSTUP_TOOLCHAIN": RUST,
+        "CARGO_TARGET_DIR": str(work / "target"),
+        "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER": str(cc),
+        "CC_aarch64_linux_android": str(cc),
+        "CXX_aarch64_linux_android": str(cxx),
+        "AR_aarch64_linux_android": str(llvm / "llvm-ar"),
+        "CARGO_PROFILE_RELEASE_DEBUG": "0",
+        "CARGO_PROFILE_RELEASE_LTO": "off",
+        "CARGO_BUILD_JOBS": os.environ.get("CARGO_BUILD_JOBS", "8"),
+    }
+    flags = ["--locked", "--manifest-path", reims / "Cargo.toml", "--release", "--target", TARGET,
+             "--no-default-features", "-p", "reims-vgpu-c"]
+    run("cargo", "rustc", *flags, "--lib", "--crate-type", "cdylib", "--features", "vulkan", "--",
+        "-C", "link-arg=-Wl,-soname,libreims_vgpu.so", cwd=work, env=env)
+    run("cargo", "build", *flags, "-p", "reims-vgpu-vulkan", "--features", "reims-vgpu-c/vulkan",
+        "--bin", "reims-vgpu-compile", cwd=work, env=env)
+    release = work / "target" / TARGET / "release"
+    run(llvm / "llvm-strip", "-o", libs / "libreims_vgpu.so", release / "libreims_vgpu_c.so")
+    run(llvm / "llvm-strip", "-o", libs / "libreims_vgpu_compile.so", release / "reims-vgpu-compile")
+    return cxx
+
+
+def build(work, args):
+    idroid, reims = prepare(work, args.archives, vulkan=True)
+    llvm = args.ndk.resolve() / "toolchains/llvm/prebuilt/darwin-x86_64/bin"
+    libs = work / "runtime/jniLibs/arm64-v8a"
+    assets = work / "runtime/assets/reims"
+    libs.mkdir(parents=True)
+    assets.mkdir(parents=True)
+    run("xcrun", "-sdk", "iphoneos", "metal", "-target", "air64-apple-ios16.5",
+        "-c", HERE / "check.metal", "-o", work / "check.air")
+    run("xcrun", "-sdk", "iphoneos", "metallib", work / "check.air", "-o", assets / "check.metallib")
+    cxx = build_backend(work, reims, llvm, libs)
+    compile_host(idroid, reims, cxx, work / "host.o")
+    run(llvm / f"{TARGET}31-clang", "-O2", "-Wall", "-Werror", "-c", HERE / "parent_guard.c", "-o", work / "guard.o")
+    link = [work / "guard.o", "-static-libstdc++", "-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384", "-s"]
+    run(cxx, work / "host.o", "-L", libs, "-lreims_vgpu", "-lmediandk", "-lnativewindow", "-landroid",
+        "-Wl,-rpath,$ORIGIN", *link, "-o", libs / "libhakios_metal_host.so")
+    run(cxx, "-O2", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", idroid / "kernel",
+        "-I", reims / "guest/kext/src", "-I", reims / GRAPHICS, HERE / "host_check.cpp", *link,
+        "-o", libs / "libhakios_metal_check.so")
+    for binary in libs.glob("*.so"):
+        headers = subprocess.check_output([llvm / "llvm-readelf", "-lW", binary], text=True)
+        segments = [line.split() for line in headers.splitlines() if line.strip().startswith("LOAD ")]
+        if not segments or any(int(seg[-1], 16) < 16384 for seg in segments):
+            raise ValueError(f"{binary.name} does not support 16 KiB pages")
+    metadata = {
+        "sources": {repo: rev for repo, (rev, _) in SOURCES.items()},
+        "rust": RUST,
+        "ndk": (args.ndk / "source.properties").read_text().strip(),
+        "sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest()
+                   for file in [*sorted(libs.glob("*.so")), assets / "check.metallib"]},
+    }
+    (assets / "build.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    notices = assets / "licenses"
+    notices.mkdir()
+    for component in (idroid, reims, work / "metal2vulkan"):
+        shutil.copyfile(component / "LICENSE", notices / (component.name + ".txt"))
+    for license_file in (reims / "LICENSES").glob("*.txt"):
+        shutil.copyfile(license_file, notices / license_file.name)
+    shutil.copytree(work / "runtime", args.out)
+    print(f"Android ARM64 runtime built in {args.out.resolve()}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build the Android reims Metal host and its offscreen check")
+    parser.add_argument("--ndk", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--archives", type=Path, help="Directory of the three pinned .tar.gz files")
+    args = parser.parse_args()
+    if args.out.exists():
+        parser.error("--out must be a new directory")
+    if not (args.ndk / "source.properties").is_file():
+        parser.error("--ndk must point to the NDK root")
+    with tempfile.TemporaryDirectory(prefix="hakios-metal-") as tmp:
+        build(Path(tmp), args)
+
+
+if __name__ == "__main__":
+    main()

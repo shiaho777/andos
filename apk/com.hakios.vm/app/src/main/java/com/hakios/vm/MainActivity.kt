@@ -97,6 +97,7 @@ class MainActivity : Activity() {
         setup.start.setOnClickListener { boot(true) }
         setup.test.setOnClickListener { boot(false) }
         setup.compatibility.setOnClickListener { refreshReadiness(true) }
+        setup.metal.setOnClickListener { probeMetal() }
         setup.avf.setOnClickListener { probeAvf() }
         screen.setOnTouchListener { _, event -> if (guest.interactive) input.send(event) else true }
     }
@@ -316,6 +317,26 @@ class MainActivity : Activity() {
                 "启动失败：${error.message}"
             }
             finishRun(result)
+        }
+    }
+
+    private fun probeMetal() {
+        checking = true
+        updateControls()
+        setup.status("正在检查 Metal → Vulkan 计算和绘制…")
+        executor.execute {
+            val result = runCatching { MetalHost.verify(applicationContext) }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                checking = false
+                result.onSuccess {
+                    setup.status("Metal → Vulkan 宿主自检通过。\n1,024 个计算结果和 1,024 个像素均匹配。当前 iOS 会话仍使用原有渲染路径。")
+                }.onFailure {
+                    Log.w("HakiOS", "Metal host check failed", it)
+                    setup.status("Metal 宿主自检失败，原有渲染模式仍可使用。\n${it.message.orEmpty()}", true)
+                }
+                updateControls()
+            }
         }
     }
 

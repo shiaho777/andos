@@ -37,7 +37,7 @@ reims: probe finished
 | 客体编译与链接 | 75 个 C++ 和 Objective-C++ 编译单元通过，用新 SDK 的头文件编译，按项目 16.5 SDK 严格链接 arm64。 |
 | 客体加载 | 驱动放在临时盘的 `/redwood/lib/reims-graphics.bundle`。确认主类继承 `IOGPUMetalDevice` 和 `_MTLDevice`，并检查驱动及父类有 `initWithAcceleratorPort:` 方法。尚未成功初始化设备。 |
 | 服务与客户端 | `IOAcceleratorES` 的 `MetalPluginName` 缺失。对类型 1 和 `RGFX` 调用 `IOServiceOpen` 均返回 `kIOReturnUnsupported`。 |
-| Android 宿主 | NDK 以 API 33 为目标成功编译 iDroid 的 `gpu-host.cpp`，得到 AArch64 ELF 目标文件。未链接或运行 Rust 后端、编译助手，也未测试 Android Vulkan 绘制。 |
+| Android 宿主 | 本探针仅编译 API 33 的 AArch64 目标文件。[独立的 Android 宿主构建与测试](android-metal.md)已在 API 35 上验证计算与像素回读。 |
 
 退出码 0 表示驱动加载及诊断完成。是否能使用 Metal 要另看 `default` 和客户端返回值。后续内核接受 RGFX 时，探针还会查询功能字及选择器版本。
 
@@ -54,4 +54,4 @@ reims: probe finished
 2. 在隔离测试启动中实现 IOGPU 和 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属，处理断线、进程退出和等待超时。握手成功后才发布插件信息，并在系统扩展目录提供对应驱动。
 3. 在客体中让 `MTLCreateSystemDefaultDevice()` 返回真实设备。先验证计算结果及离屏渲染像素，再测试跨进程纹理、共享事件、IOSurface 和显示。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
 
-本实验不向 APK 分发第三方驱动。集成时要分别核对 [HakiOS 的目录许可](../LICENSE)、[reims-vgpu 的许可](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/LICENSE) 和 [iDroid 的 GPU 实现](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/README.md)，保留组件边界和相应的源码及构建说明。
+默认构建不向 APK 添加第三方驱动。集成时要分别核对 [HakiOS 的目录许可](../LICENSE)、[reims-vgpu 的许可](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/LICENSE) 和 [iDroid 的 GPU 实现](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/README.md)，保留组件边界和相应的源码及构建说明。
