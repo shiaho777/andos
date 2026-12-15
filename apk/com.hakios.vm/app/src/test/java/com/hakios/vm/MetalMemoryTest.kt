@@ -46,6 +46,19 @@ class MetalMemoryTest {
         }
     }
 
+    @Test fun boardChecksPipelineRefusalsBeyondTheLogcatPreview() {
+        val log = listOf("gpu-host: listening on /tmp/gpu.sock") + List(40) { "precision note" }
+        verifyBoardPipelines(log.asSequence())
+        assertThrows(IllegalStateException::class.java) { verifyBoardPipelines(emptySequence()) }
+        for (name in listOf("(unnamed)", "SiriSphereMask")) {
+            val failure = "gpu-host: pipeline refused: client 12, render pipeline $name: status 1"
+            val error = assertThrows(IllegalStateException::class.java) {
+                verifyBoardPipelines((log + failure).asSequence())
+            }
+            assertTrue(error.message.orEmpty().contains(name))
+        }
+    }
+
     @Test fun requiresNativeBootAndAllGuestResults() {
         fun frame(index: Int) = "reims: IOSurface GPU frame $index verified"
         fun startClient(index: Int) = listOf("reims: device=RgfxMetalDevice name=GPU",

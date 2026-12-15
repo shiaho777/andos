@@ -73,13 +73,13 @@ API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连�
 
 使用上面的 `--springboard-root` 构建选项。在单独的工作目录按项目说明运行 `make fetch` 和 `SHARE=1 make images`，保留原有系统盘和用户数据。导入更新后的 `userland/system.apfs`，在提供 KVM 的设备上打开「高级选项」，点「使用 Metal 启动 iOS（实验）」。普通启动的自动选择和手动软件渲染保持原样。
 
-系统盘应包含 iOS 16.5 20F66 的 QuartzCore 和 MPSImage 两个框架的 `default.metallib`。旧镜像缺少这些文件时可继续普通启动。系统盘内容变化会改变 SHA-256，新镜像使用独立的用户数据盘。同一系统镜像的普通启动与 Metal 启动共用数据盘。
+系统盘应包含 iOS 16.5 20F66 的 QuartzCore、MPSImage 和 SiriUICore 三个框架的 `default.metallib`。前两个库用于启动渲染器，SpringBoard 初始化 Siri 界面时还会加载第三个库。旧盘仅缺 SiriUICore 时仍能进入桌面，但会有 6 次管线创建失败。旧盘可继续普通启动。系统盘内容变化会改变 SHA-256，新镜像使用独立的用户数据盘。同一系统镜像的普通启动与 Metal 启动共用数据盘。
 
 QEMU 与 Android Vulkan 宿主在同一台设备上运行。加载器从 `opt/hakios/reims` 获取启动开关。Metal 控制区和数据区与只读系统盘映射可同时使用，系统盘映射失败时重试 VirtIO 块设备。Android 从共享帧缓冲读取 iOS 合成的结果，沿用现有的输入、网络、暂停和保存流程。启动器只有在确认原生 Metal 启动参数、加速渲染器、GPU 完成通知、SpringBoard 启动和首帧输出后才报告就绪。
 
 ### 在调试构建中验证桌面
 
-安装下节的两个调试 APK，导入新版系统盘后执行。测试启动完整的 iOS 服务，连接临时数据盘，结束时删除该盘。设备不提供 KVM 时，只有测试入口可使用 TCG，首次启动可能需要数分钟。脚本等待多个显示更新和足够的彩色像素，截图后请求保存，检查 iOS 的保存应答。图标和小组件内容需结合截图人工判断。
+安装下节的两个调试 APK，导入新版系统盘后执行。测试启动完整的 iOS 服务，连接临时数据盘，结束时删除该盘。设备不提供 KVM 时，只有测试入口可使用 TCG，首次启动可能需要数分钟。脚本等待多个显示更新和足够的彩色像素，截图后请求保存，检查 iOS 的保存应答。测试还会读取完整宿主日志，缺少启动记录或出现 `pipeline refused:` 都会使测试失败。图标和小组件内容需结合截图人工判断。
 
 ```sh
 adb shell am instrument -w -r -e metal springboard com.hakios.vm.test/com.hakios.vm.LayerReplayTest
@@ -87,9 +87,11 @@ adb exec-out run-as com.hakios.vm cat cache/springboard.png > springboard.png
 adb logcat -d -s HakiOS:I HakiOSMetal:I
 ```
 
-在 Apple M4 Pro 上使用 API 35 ARM64 Android 模拟器和硬件 Vulkan 实测，Android 内的 QEMU 以两个 TCG 虚拟 CPU 启动 iOS 16.5，无需 ADB 转发图形命令。SpringBoard 约 365 秒后报告启动完成。Android 收到 40 帧 563 × 1218 的画面，截图中可见桌面图标和底栏。临时数据盘保存了 11,074 个条目，客体返回 `apk-state: saved`。测试没有重新挂载该盘验证恢复。
+在 Apple M4 Pro 上使用 API 35 ARM64 Android 模拟器和硬件 Vulkan 实测，Android 内的 QEMU 以两个 TCG 虚拟 CPU 启动 iOS 16.5，无需 ADB 转发图形命令。加入 SiriUICore 着色器库的这次测试中，SpringBoard 约 306 秒后报告启动完成。Android 收到 21 帧 563 × 1218 的画面，截图中可见桌面图标和底栏。临时数据盘保存了 11,079 个条目，客体返回 `apk-state: saved`。测试没有重新挂载该盘验证恢复。
 
-天气和日历小组件显示为白块。Vulkan 宿主日志中有 6 次未命名的渲染管线被拒绝，客体还报告了一次 `IOSurfaceSharedEventAddEventListener failed`，尚未确定这些错误与白块的关系。模拟器未提供 KVM，真机启动、交互和性能仍待验证。
+使用同一调试构建对照两份系统盘，旧盘中 SiriUICore 的六个管线描述符都缺少顶点和片段函数。加入 `System/Library/PrivateFrameworks/SiriUICore.framework/default.metallib` 后，宿主接受了这些请求。[宿主日志补丁](../tools/reims/pipeline-label.patch)会在没有片段函数名时依次尝试管线标签和顶点函数名，便于定位类似问题。
+
+本次没有管线被拒绝，天气和日历小组件仍显示为白块。系统盘上有两个小组件扩展和 `chronod` 程序，启动镜像缺少 `com.apple.chronod` 的服务配置，launchd 多次报告找不到该任务。客体还报告了 `IOSurfaceSharedEventAddEventListener failed`。这两项与小组件的关系仍待验证。模拟器未提供 KVM，真机启动、交互和性能仍待验证。
 
 ## 验证
 

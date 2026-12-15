@@ -56,7 +56,7 @@ HakiOS 在搭载高通 SoC 的 Android 手机上运行开源的 XNU 内核（xnu
 
 [基准测试指南](docs/android-benchmarks.md) 包含图层回放、上屏帧率、冷启动、触摸延迟、长时间运行与跨版本结果对比。
 
-[reims-vgpu 接入实验](docs/reims-vgpu.md)已在 iOS 16.5 客体中验证默认 Metal 设备、计算、绘制和跨进程纹理共享。可选的 [Android 自检构建](docs/android-metal.md)还能显示两张 Metal 纹理经 iOS 帧缓冲合成的画面。常规 iOS 启动仍使用原有图形路径。
+[reims-vgpu 接入实验](docs/reims-vgpu.md)已在 iOS 16.5 客体中验证默认 Metal 设备、计算、绘制和跨进程纹理共享。可选的 [Android Metal 构建](docs/android-metal.md#用-metal-启动-ios)已在模拟器上通过 Vulkan 绘制 iOS 主屏幕。请用新版系统盘保留 QuartzCore、MPSImage 和 SiriUICore 的着色器库。常规 iOS 启动仍使用原有图形路径。
 
 ## QEMU 快速开始
 

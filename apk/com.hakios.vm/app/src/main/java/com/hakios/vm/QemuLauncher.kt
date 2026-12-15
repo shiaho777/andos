@@ -252,14 +252,14 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             val scratch = Files.createTempDirectory(context.cacheDir.toPath(), "test-board-").toFile()
             try {
                 val state = QemuState(scratch, SystemImage(disk, cancelled = { stopped }))
-                runIos(state, RenderMode.METAL, 60f, onStatus, {}, onScanout, kvm = kvmStatus() == null)
+                runIos(state, RenderMode.METAL, 60f, onStatus, {}, onScanout, boardTest = true)
             } finally {
                 scratch.deleteRecursively()
             }
         }
 
     private fun runIos(state: QemuState, mode: RenderMode, refreshRate: Float?, onStatus: (SessionStatus) -> Unit,
-                       onFrame: (Bitmap) -> Unit, onScanout: (SharedScanout?) -> Unit, kvm: Boolean = true): String {
+                       onFrame: (Bitmap) -> Unit, onScanout: (SharedScanout?) -> Unit, boardTest: Boolean = false): String {
         check(mode != RenderMode.METAL || BuildConfig.METAL_BOARD) { "此构建未包含 Metal 系统启动镜像。" }
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         return WifiRoute(context, directory).use { route ->
@@ -269,7 +269,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             }
             HostDns(route::activeNetwork).use { dns ->
                 fun launch(mapped: Boolean) = runWithSystemDisk(state, mapped, dns.port, mode,
-                    refreshRate, onStatus, onFrame, attach, kvm)
+                    refreshRate, onStatus, onFrame, attach, boardTest)
                 try {
                     launch(true)
                 } catch (failure: SystemDiskMappingUnavailable) {
@@ -282,15 +282,21 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
 
     private fun runWithSystemDisk(state: QemuState, mapSystemDisk: Boolean, dnsPort: Int, mode: RenderMode,
                                   refreshRate: Float?, onStatus: (SessionStatus) -> Unit, onFrame: (Bitmap) -> Unit,
-                                  onScanout: (SharedScanout?) -> Unit, kvm: Boolean): String {
+                                  onScanout: (SharedScanout?) -> Unit, boardTest: Boolean): String {
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         val ramBytes = SCANOUT_MIB.toLong() shl 20
         check(directory.usableSpace >= ramBytes) { "没有足够的空间建立显示共享内存" }
         return SharedRam(directory, ramBytes, mode).use { ram ->
             fun launch(metal: MetalVm?) = runGuest(state, mapSystemDisk, ram, onStatus, onFrame,
-                onScanout, dnsPort, refreshRate, metal, kvm)
-            if (mode == RenderMode.METAL) MetalHost.withVm(context, verifySessions = false, ::launch)
-            else launch(null)
+                onScanout, dnsPort, refreshRate, metal, kvm = !boardTest || kvmStatus() == null)
+            if (mode != RenderMode.METAL) return@use launch(null)
+            MetalHost.withVm(context, verifySessions = false) { metal ->
+                val result = launch(metal)
+                if (boardTest) {
+                    metal.directory.resolve("host.log").useLines { verifyBoardPipelines(it) }
+                }
+                result
+            }
         }
     }
 

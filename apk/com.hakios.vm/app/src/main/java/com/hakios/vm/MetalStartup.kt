@@ -1,5 +1,14 @@
 package com.hakios.vm
 
+internal fun verifyBoardPipelines(lines: Sequence<String>) {
+    var started = false
+    for (line in lines) {
+        if ("gpu-host: listening on " in line) started = true
+        check("pipeline refused:" !in line) { "Metal 管线创建失败，请检查系统镜像和着色器。\n${line.take(512)}" }
+    }
+    check(started) { "缺少 Vulkan 宿主启动记录。" }
+}
+
 internal class MetalStartup {
     private var native = false
     private var accelerated = false

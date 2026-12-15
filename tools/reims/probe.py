@@ -61,6 +61,7 @@ def prepare(work, archives, vulkan=False):
         run("git", "init", "-q", cwd=source)
         for patch in sorted(series.glob("*.patch")):
             run("git", "apply", "--whitespace=nowarn", patch, cwd=source)
+    run("git", "apply", HERE / "pipeline-label.patch", cwd=idroid)
     return idroid, reims
 
 
@@ -250,15 +251,17 @@ done
 
 def check_board_shaders(disk):
     shaders = {
-        "QuartzCore.framework": "d7cdaaaf3e496bbed67ca83193075e2e0f040aee6567a278587cd81dbd5c4eb9",
-        "MetalPerformanceShaders.framework/Frameworks/MPSImage.framework":
+        "Frameworks/QuartzCore.framework": "d7cdaaaf3e496bbed67ca83193075e2e0f040aee6567a278587cd81dbd5c4eb9",
+        "Frameworks/MetalPerformanceShaders.framework/Frameworks/MPSImage.framework":
             "1d7052b40e8e1dcb4cd918039636626f233b7e5d516cb123dc5054ad84afe30d",
+        "PrivateFrameworks/SiriUICore.framework":
+            "8238c879231e88a6f538ff1c963a18879fa6039990e673046876ea1043d4bd17",
     }
     container = apfs.Container(disk)
     try:
         volume = container.volumes()[0]
         for framework, expected in shaders.items():
-            path = f"System/Library/Frameworks/{framework}/default.metallib"
+            path = f"System/Library/{framework}/default.metallib"
             entry = volume.lookup(path)
             if not entry:
                 raise ValueError(f"Missing {path}. Rebuild the iOS 16.5 system disk with the updated file list")

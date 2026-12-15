@@ -1,0 +1,17 @@
+--- a/gpu/host/gpu-host.cpp
++++ b/gpu/host/gpu-host.cpp
+@@ -1231,6 +1231,14 @@
+       RgfxRenderPipelineCreate m;
+       memcpy(&m, message, sizeof m);
+       if (m.fragment_name_offset <= size && m.fragment_name_len <= size - m.fragment_name_offset)
+         name.assign(reinterpret_cast<const char*>(message) + m.fragment_name_offset, m.fragment_name_len);
++      auto fallback = [&](uint32_t offset, uint32_t length) {
++        if (!name.empty() || offset > size || length > size - offset) return;
++        name.assign(reinterpret_cast<const char*>(message) + offset, length > 96 ? 96 : length);
++        for (char& c : name)
++          if (static_cast<unsigned char>(c) < 32 || c == 127) c = '?';
++      };
++      fallback(m.label_offset, m.label_len);
++      fallback(m.vertex_name_offset, m.vertex_name_len);
+     } else if (type == RGFX_CMD_COMPUTE_PIPELINE_CREATE && size >= sizeof(RgfxComputePipelineCreate)) {
+       RgfxComputePipelineCreate m;
