@@ -5,6 +5,10 @@
 #include <stdio.h>
 #include "RgfxUserClientABI.hpp"
 
+@interface NSObject (ReimsDevice)
+- (instancetype)initWithAcceleratorPort:(mach_port_t)port;
+@end
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -37,15 +41,43 @@ int main(void)
         kern_return_t result = IOServiceOpen(service, mach_task_self(), 1, &client);
         printf("reims: plugin=%s IOGPU=0x%08x\n", plugin ? "present" : "absent", result);
         if (result == KERN_SUCCESS) IOServiceClose(client);
-        result = IOServiceOpen(service, mach_task_self(), kRgfxAccelUserClientType, &client);
-        printf("reims: RGFX=0x%08x\n", result);
-        if (result == KERN_SUCCESS) {
-            uint64_t features[3] = {0};
-            uint32_t count = 3;
-            result = IOConnectCallScalarMethod(client, kRgfxAccelMethodFeatures, NULL, 0, features, &count);
-            printf("reims: features=0x%08x words=%u map=%llu expected=%u\n",
-                   result, count, features[2], kRgfxSelectorMap);
-            IOServiceClose(client);
+        CFTypeRef control = IORegistryEntryCreateCFProperty(service, CFSTR("HakiOSReimsControl"), NULL, 0);
+        if (control) {
+            CFRelease(control);
+            printf("reims: opening device\n");
+            id<MTLDevice> metal = [[driver alloc] initWithAcceleratorPort:service];
+            printf("reims: device=%s name=%s\n", metal ? object_getClassName(metal) : "nil",
+                   metal.name.UTF8String ?: "nil");
+            if (!metal || result != KERN_SUCCESS) return 4;
+            io_connect_t duplicate = MACH_PORT_NULL;
+            result = IOServiceOpen(service, mach_task_self(), kRgfxAccelUserClientType, &duplicate);
+            if (result == KERN_SUCCESS) IOServiceClose(duplicate);
+            if (result != kIOReturnExclusiveAccess) {
+                printf("reims: unexpected second RGFX open 0x%08x\n", result);
+                return 7;
+            }
+            MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                           width:64 height:16 mipmapped:NO];
+            desc.storageMode = MTLStorageModePrivate;
+            desc.usage = MTLTextureUsageRenderTarget;
+            MTLSizeAndAlign layout = [metal heapTextureSizeAndAlignWithDescriptor:desc];
+            printf("reims: texture size=%lu alignment=%lu\n", (unsigned long)layout.size, (unsigned long)layout.align);
+            if (layout.size < 64 * 16 * 4 || !layout.align || (layout.align & (layout.align - 1))) return 6;
+            id<MTLTexture> texture = [metal newTextureWithDescriptor:desc];
+            if (texture.width != 64 || texture.height != 16 || texture.pixelFormat != desc.pixelFormat) return 5;
+            printf("reims: private texture 64x16 RGBA8\n");
+            texture = nil;
+        } else {
+            result = IOServiceOpen(service, mach_task_self(), kRgfxAccelUserClientType, &client);
+            printf("reims: RGFX=0x%08x\n", result);
+            if (result == KERN_SUCCESS) {
+                uint64_t features[3] = {0};
+                uint32_t count = 3;
+                result = IOConnectCallScalarMethod(client, kRgfxAccelMethodFeatures, NULL, 0, features, &count);
+                printf("reims: features=0x%08x words=%u map=%llu expected=%u\n",
+                       result, count, features[2], kRgfxSelectorMap);
+                IOServiceClose(client);
+            }
         }
         if (plugin) CFRelease(plugin);
         IOObjectRelease(service);

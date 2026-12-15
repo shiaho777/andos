@@ -2139,18 +2139,7 @@ publishDisplayNode(void)
 	armio->release();
 }
 
-/*
- * The graphics accelerator. There is none, but CoreAnimation waits half a minute for a
- * service of this class to appear before it looks for a GPU at all (once per process). An
- * accelerator without the properties that name its Metal and OpenGL ES drivers is passed
- * over by both, which leaves CoreAnimation with its software renderer, as before.
- */
-class IOAcceleratorES : public IOService
-{
-	OSDeclareDefaultStructors(IOAcceleratorES);
-};
-
-OSDefineMetaClassAndStructors(IOAcceleratorES, IOService);
+#include "MiniReims.h"
 
 static void
 publishAccelerator(IOService * provider)
@@ -2159,6 +2148,7 @@ publishAccelerator(IOService * provider)
 
 	if (accelerator != NULL && accelerator->init() && accelerator->attach(provider)) {
 		accelerator->setName("sgx");
+		accelerator->connectReims();
 		accelerator->registerService();
 	}
 	OSSafeReleaseNULL(accelerator);

@@ -16,6 +16,9 @@
 #include <fcntl.h>
 #include <libkern/OSCacheControl.h>
 #include <signal.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include "../../xnu/files/bsd/sys/hakios.reims.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
@@ -159,6 +162,51 @@ die(const char *what, hv_return_t err)
 {
 	fprintf(stderr, "%s: %d\n", what, (int)err);
 	exit(1);
+}
+
+static int reims_fd;
+
+static void *
+reims_worker(void *memory)
+{
+	struct HkReimsMailbox *box = memory;
+	uint32_t seq = 0;
+	for (;;) {
+		uint32_t next = __atomic_load_n(&box->request, __ATOMIC_ACQUIRE);
+		if (next == seq) {
+			usleep(500);
+			continue;
+		}
+		struct HkReimsMessage *m = &box->message;
+		if (send(reims_fd, m, sizeof(*m), 0) != sizeof(*m) ||
+		    recv(reims_fd, m, sizeof(*m), MSG_WAITALL) != sizeof(*m)) {
+			die("reims control link", -1);
+		}
+		seq = next;
+		__atomic_store_n(&box->reply, seq, __ATOMIC_RELEASE);
+	}
+}
+
+static void
+reims_start(const char *value)
+{
+	char *end;
+	long fd = strtol(value, &end, 10);
+	if (*end || fd < 3 || fd > INT32_MAX) die("reims fd", -1);
+	reims_fd = (int)fd;
+	int on = 1;
+	struct timeval timeout = {10, 0};
+	if (setsockopt(reims_fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on)) ||
+	    setsockopt(reims_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
+	    setsockopt(reims_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout))) die("reims socket", -1);
+	struct HkReimsMailbox *box = mmap(NULL, HK_REIMS_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (box == MAP_FAILED || recv(reims_fd, &box->hello, sizeof(box->hello), MSG_WAITALL) != sizeof(box->hello) ||
+	    box->hello.magic != HK_REIMS_MAGIC || box->hello.version != HK_REIMS_VERSION) die("reims hello", -1);
+	hv_return_t err = hv_vm_map(box, HK_REIMS_PA, HK_REIMS_SIZE, HV_MEMORY_READ | HV_MEMORY_WRITE);
+	if (err) die("map reims", err);
+	pthread_t worker;
+	if (pthread_create(&worker, NULL, reims_worker, box)) die("start reims", -1);
+	pthread_detach(worker);
 }
 
 static void
@@ -1582,6 +1630,11 @@ main(int argc, char **argv)
 	    : root_pair ? "debug=0x8 serial=3 -v cpus=1 rd=md0"
 	    : disk_path ? "debug=0x8 serial=3 -v cpus=1 rd=md0 virtio_blk=1 apfs_check=6 apfs_mnt=/"
 	    : "debug=0x8 serial=3 -v cpus=1 rd=md0 virtio_blk=1");
+	const char *reims = disk_boot ? getenv("HAKIOS_REIMS_FD") : NULL;
+	if (reims) {
+		reims_start(reims);
+		strlcat(ba->commandLine, " hk_reims=1", sizeof(ba->commandLine));
+	}
 	fprintf(stderr, "dt %#llx len %#x boot_args %#llx top %#llx\n%s\n",
 	    (unsigned long long)dt_pa, dt_len, (unsigned long long)ba_pa,
 	    (unsigned long long)top, ba->commandLine);

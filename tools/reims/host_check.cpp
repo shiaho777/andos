@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <vector>
 #include "gpu_link.h"
+#include "../../xnu/files/bsd/sys/hakios.reims.h"
 #include "reims_graphics_wire.h"
 #include "RgfxUserClientABI.hpp"
 
@@ -53,7 +54,7 @@ struct Link {
     uint64_t regionSize = 0;
     Bytes answer;
 
-    explicit Link(const char *name)
+    explicit Link(const char *name, bool quiet = false)
     {
         sockaddr_un address{};
         address.sun_family = AF_UNIX;
@@ -86,7 +87,7 @@ struct Link {
                 "device region descriptor");
         auto features = method(kRgfxAccelMethodFeatures, {}, 3);
         require(features.out[2] == kRgfxSelectorMap, "selector map");
-        printf("wire=%u selector_map=%u region=%llu\n", RGFX_VERSION, kRgfxSelectorMap,
+        if (!quiet) printf("wire=%u selector_map=%u region=%llu\n", RGFX_VERSION, kRgfxSelectorMap,
                static_cast<unsigned long long>(regionSize));
     }
 
@@ -110,6 +111,15 @@ struct Link {
         request.struct_in_size = data.size();
         request.struct_out_max = linkabi::kStructMax;
         std::copy(args.begin(), args.end(), request.in);
+        auto reply = transact(request, data);
+        if (reply.result)
+            fprintf(stderr, "op=%u selector=%#x IOReturn=%#x\n", op, selector, reply.result);
+        require(!reply.result && reply.scalars_out == outputs, "host reply");
+        return reply;
+    }
+
+    linkabi::Reply transact(const linkabi::Request &request, const Bytes &data)
+    {
         Bytes packet;
         append(packet, request);
         packet.insert(packet.end(), data.begin(), data.end());
@@ -128,16 +138,13 @@ struct Link {
         require(n >= static_cast<ssize_t>(sizeof(reply)) && !(message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) &&
                 sizeof(reply) + reply.struct_out_size == static_cast<size_t>(n), "truncated reply or timeout");
         auto *header = CMSG_FIRSTHDR(&message);
-        if (op == linkabi::kOpen) {
+        if (request.op == linkabi::kOpen) {
             require(header && header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_RIGHTS &&
                     header->cmsg_len == CMSG_LEN(sizeof(int)), "open descriptor");
             memcpy(&regionFd, CMSG_DATA(header), sizeof(int));
         } else {
             require(!header, "unexpected descriptor");
         }
-        if (reply.result)
-            fprintf(stderr, "op=%u selector=%#x IOReturn=%#x\n", op, selector, reply.result);
-        require(!reply.result && reply.scalars_out == outputs, "host reply");
         answer.resize(reply.struct_out_size);
         return reply;
     }
@@ -295,11 +302,75 @@ static void execute(Link &link, Block &submit, Block &complete, uint64_t queue, 
     require(false, "completion timeout");
 }
 
+static int relay(Link &link)
+{
+    HkReimsHello hello{HK_REIMS_MAGIC, HK_REIMS_VERSION, link.regionSize};
+    require(fwrite(&hello, sizeof(hello), 1, stdout) == 1, "hello");
+    uint64_t texture = 0;
+    HkReimsMessage m{};
+    while (fread(&m, sizeof(m), 1, stdin) == 1) {
+        require(m.inputs <= linkabi::kScalars && m.outputs <= linkabi::kScalars &&
+                m.bytes <= sizeof(m.data) && m.capacity <= sizeof(m.data), "relay bounds");
+        switch (m.selector) {
+        case kRgfxAccelMethodFeatures:
+        case kRgfxAccelMethodDeviceInfo:
+        case kRgfxAccelMethodOpenContext:
+        case kRgfxAccelMethodResourceIds:
+        case kRgfxAccelMethodSubmit:
+            break;
+        default:
+            return 1;
+        }
+        linkabi::Request request{};
+        request.magic = linkabi::kMagic;
+        request.op = linkabi::kMethod;
+        request.selector = m.selector;
+        request.scalars_in = m.inputs;
+        request.scalars_out = m.outputs;
+        request.struct_in_size = m.bytes;
+        request.struct_out_max = m.capacity;
+        std::copy_n(m.words, m.inputs, request.in);
+        auto reply = link.transact(request, Bytes(m.data, m.data + m.bytes));
+        require(reply.scalars_out <= m.outputs && link.answer.size() <= m.capacity &&
+                !reply.map_size, "relay reply");
+        fprintf(stderr, "reims relay selector=%#x result=%#x input=%u output=%zu\n",
+                m.selector, reply.result, m.bytes, link.answer.size());
+        if (!reply.result && m.selector == kRgfxAccelMethodSubmit && m.bytes >= sizeof(RgfxMsgHeader)) {
+            uint32_t type = readValue<uint32_t>(m.data);
+            if (type == RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN) {
+                require(link.answer.size() == sizeof(RgfxSizeAndAlign), "layout reply length");
+                auto layout = readValue<RgfxSizeAndAlign>(link.answer.data());
+                require(layout.header.type == RGFX_EVT_SIZE_AND_ALIGN && layout.status == RGFX_STATUS_OK,
+                        "layout reply");
+                fprintf(stderr, "reims host size=%llu alignment=%llu\n",
+                        static_cast<unsigned long long>(layout.size), static_cast<unsigned long long>(layout.align));
+            } else if (type == RGFX_CMD_TEXTURE_CREATE && m.bytes == sizeof(RgfxTextureCreate)) {
+                auto cmd = readValue<RgfxTextureCreate>(m.data);
+                if (cmd.desc.width == 64 && cmd.desc.height == 16 && cmd.desc.pixel_format == rgba8Unorm)
+                    texture = cmd.obj_id;
+            } else if (type == RGFX_CMD_OBJECT_DESTROY && m.bytes == sizeof(RgfxObjectDestroy) &&
+                       texture && readValue<RgfxObjectDestroy>(m.data).obj_id == texture) {
+                fprintf(stderr, "reims host texture lifecycle verified\n");
+                texture = 0;
+            }
+        }
+        m.result = reply.result;
+        m.outputs = reply.scalars_out;
+        m.bytes = reply.struct_out_size;
+        std::copy_n(reply.out, m.outputs, m.words);
+        std::copy(link.answer.begin(), link.answer.end(), m.data);
+        require(fwrite(&m, sizeof(m), 1, stdout) == 1, "relay response");
+    }
+    return ferror(stdin) ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     require(argc == 3, "usage: host-check socket check.metallib");
     setvbuf(stdout, nullptr, _IONBF, 0);
-    Link link(argv[1]);
+    bool bridge = !strcmp(argv[2], "--relay");
+    Link link(argv[1], bridge);
+    if (bridge) return relay(link);
     auto context = link.method(kRgfxAccelMethodOpenContext, {}, 6);
     const uint64_t base = context.out[1];
     require(base && base == context.out[0] << RGFX_CONTEXT_OBJ_ID_SHIFT && context.out[4] == link.regionSize,

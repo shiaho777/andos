@@ -1,6 +1,12 @@
 import argparse
 import concurrent.futures
+from contextlib import contextmanager
 import hashlib
+import json
+import re
+import secrets
+import select
+import socket
 import os
 from pathlib import Path
 import plistlib
@@ -142,13 +148,87 @@ def unpack_bootstrap(apk, bootstrap, work):
     (bootstrap / "redwood/etc/rc").write_text("/redwood/bin/reims-probe\n")
 
 
-def run_guest(work, bootstrap, disk, out):
+@contextmanager
+def android_link(args, work, idroid, reims):
+    if not args.android:
+        yield None
+        return
+    staging = work / "android"
+    staging.mkdir()
+    with ZipFile(args.apk) as package:
+        manifest = json.loads(package.read("assets/reims/build.json"))
+        for repo, (commit, _) in SOURCES.items():
+            if manifest["sources"][repo] != commit:
+                raise ValueError(f"Unexpected Metal runtime version for {repo}")
+        for name in ("libhakios_metal_host.so", "libreims_vgpu.so", "libreims_vgpu_compile.so"):
+            data = package.read("lib/arm64-v8a/" + name)
+            if hashlib.sha256(data).hexdigest() != manifest["sha256"][name]:
+                raise ValueError(f"Unexpected Metal runtime digest for {name}")
+            (staging / name).write_bytes(data)
+            (staging / name).chmod(0o755)
+    compiler = args.ndk / "toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android31-clang++"
+    run(compiler, "-O2", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", idroid / "kernel",
+        "-I", reims / "guest/kext/src", "-I", reims / GRAPHICS, HERE / "host_check.cpp",
+        "-static-libstdc++", "-Wl,-z,max-page-size=16384", "-o", staging / "relay")
+    adb = ["adb", "-s", args.android]
+    name = "hakios-" + secrets.token_hex(10)
+    remote = "/data/local/tmp/" + name
+    log = args.out / "android.log"
+    script = f"""cd {remote} || exit 1
+export HOME=$PWD TMPDIR=$PWD LD_LIBRARY_PATH=$PWD
+./libhakios_metal_host.so -v @{name} >host.log 2>&1 </dev/null &
+host=$!
+trap 'kill "$host" 2>/dev/null; wait "$host" 2>/dev/null; cat host.log >&2' EXIT
+i=0
+until grep -q 'listening on @{name}' host.log; do
+    kill -0 "$host" 2>/dev/null && [ "$i" -lt 250 ] || exit 1
+    i=$((i+1))
+    sleep 0.1
+done
+./relay @{name} --relay
+"""
+    run(*adb, "shell", "mkdir", "-m", "700", remote)
+    try:
+        run(*adb, "push", str(staging) + "/.", remote)
+        local, peer = socket.socketpair()
+        with local, peer, log.open("wb") as errors:
+            relay = subprocess.Popen([*adb, "shell", "-T", script], stdin=peer, stdout=peer, stderr=errors)
+            peer.close()
+            try:
+                if not select.select([local], [], [], 30)[0] or not local.recv(1, socket.MSG_PEEK):
+                    raise RuntimeError(f"Android Metal host did not start, see {log}")
+                yield local
+            finally:
+                local.close()
+                try:
+                    relay.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    relay.kill()
+                    relay.wait()
+            if relay.returncode:
+                raise RuntimeError(f"Android relay exited with {relay.returncode}, see {log}")
+    finally:
+        run(*adb, "shell", "rm", "-rf", remote)
+    host = log.read_text(errors="replace")
+    guest = (args.out / "guest.log").read_text(errors="replace")
+    layout = re.search(r"reims host (size=\d+ alignment=\d+)", host)
+    if not (layout and f"reims: texture {layout[1]}" in guest.splitlines() and "reims: device=RgfxMetalDevice" in guest
+            and "reims: private texture 64x16 RGBA8" in guest and "reims host texture lifecycle verified" in host):
+        raise RuntimeError(f"Missing guest or host texture confirmation, see {args.out}")
+    print("Verified matching iOS and Vulkan texture layout, creation and destruction")
+
+
+def run_guest(work, bootstrap, disk, out, link, kernel):
     run(sys.executable, "-B", APFS / "mkapfs.py", "-z", "-o", work / "test.apfs", f"Bootstrap={bootstrap}")
     run("bash", HVF / "build.sh", env={**os.environ, "OUT": str(work), "HVF_VULKAN": "0"})
-    command = [work / "xnu_boot", "--disk-boot", work / "kernel", work / "test.apfs", disk]
+    extra = {}
+    if link:
+        fd = link.fileno()
+        extra = {"pass_fds": (fd,), "env": {**os.environ, "HAKIOS_REIMS_FD": str(fd)}}
+    command = [work / "xnu_boot", "--disk-boot", kernel or work / "kernel", work / "test.apfs", disk]
     log = out / "guest.log"
     finished = False
-    with log.open("wb") as output, subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as vm:
+    with log.open("wb") as output, subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **extra) as vm:
         try:
             for line in vm.stdout:
                 output.write(line)
@@ -163,11 +243,13 @@ def run_guest(work, bootstrap, disk, out):
                 vm.terminate()
     if not finished:
         raise RuntimeError(f"Guest driver probe did not complete, see {log}")
-    print(f"Bundle loaded. Device availability is reported separately above. Log: {log}")
+    print(f"Guest probe completed. Log: {log}")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Test loading the reims Metal bundle in HakiOS on Apple Silicon")
+    parser.add_argument("--android", metavar="SERIAL", help="Test the Metal control link via adb")
+    parser.add_argument("--kernel", type=Path, help="Boot a local XNU kernel in place of the APK kernel")
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--system-disk", type=Path, default=ROOT / "userland/system.apfs")
     parser.add_argument("--sdk16", type=Path, default=ROOT / "xnu-deps/theos-mac/sdks/iPhoneOS16.5.sdk")
@@ -175,8 +257,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--archives", type=Path, help="Directory of pinned iDroid.tar.gz and reims-vgpu.tar.gz")
     args = parser.parse_args()
-    for path in (args.apk, args.system_disk, args.sdk16, args.ndk):
-        if not path.exists():
+    for path in (args.apk, args.system_disk, args.sdk16, args.ndk, args.kernel):
+        if path is not None and not path.exists():
             parser.error(f"Missing input: {path}")
     args.out.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="hakios-reims-") as tmp:
@@ -186,7 +268,10 @@ def main():
         idroid, reims = prepare(work, args.archives)
         build_host(idroid, reims, args.ndk, args.out)
         build_guest(idroid, reims, args.sdk16, bootstrap, work)
-        run_guest(work, bootstrap, args.system_disk, args.out)
+        if args.kernel:
+            print("Override XNU SHA-256", hashlib.sha256(args.kernel.read_bytes()).hexdigest())
+        with android_link(args, work, idroid, reims) as link:
+            run_guest(work, bootstrap, args.system_disk, args.out, link, args.kernel)
 
 
 if __name__ == "__main__":
