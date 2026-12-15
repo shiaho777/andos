@@ -28,6 +28,8 @@ class RenderModeTest {
     @Test fun guestConfigurationIsModeSpecific() {
         fun options(mode: RenderMode, hz: Float?) = mutableListOf<String>().also { mode.configure(it, hz) }
         assertEquals(emptyList<String>(), options(RenderMode.GPU, null))
+        assertEquals(emptyList<String>(), options(RenderMode.METAL, null))
+        assertEquals(listOf("-fw_cfg", "name=opt/hakios/display-hz,string=60"), options(RenderMode.METAL, 60f))
         assertEquals(listOf("-fw_cfg", "name=opt/hakios/display-hz,string=120"), options(RenderMode.GPU, 120f))
         for (hz in listOf(null, 60f, 120f, Float.NaN)) {
             assertEquals(listOf("-fw_cfg", "name=opt/hakios/software-rendering,string=1",

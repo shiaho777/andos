@@ -52,6 +52,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
     val test = action(context.getString(R.string.xnu_self_test))
     val compatibility = action("兼容性自检")
     val metal = action("Metal → Vulkan 宿主自检").apply { if (!BuildConfig.METAL_HOST) visibility = GONE }
+    val metalBoard = action("使用 Metal 启动 iOS（实验）").apply { if (!BuildConfig.METAL_BOARD) visibility = GONE }
     val guestMetal = action("iOS Metal 计算与显示自检").apply { if (!BuildConfig.METAL_GUEST) visibility = GONE }
     private val metalPreview = ImageView(context).apply {
         contentDescription = "iOS Metal 双图层合成结果"
@@ -143,7 +144,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
             if (controls.visibility == VISIBLE) post { fullScroll(FOCUS_DOWN) }
         }
         controls.visibility = GONE
-        for (view in listOf(forceSoftware, compatibility, metal, guestMetal, test, avf)) controls.addView(view, row(8))
+        for (view in listOf(forceSoftware, compatibility, metalBoard, metal, guestMetal, test, avf)) controls.addView(view, row(8))
         column.addView(controls)
         message.visibility = GONE
     }
@@ -273,10 +274,11 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         forceSoftware.isEnabled = idle
         test.isEnabled = idle && state != null && state.xnuIssue == null && !reviewing
         compatibility.isEnabled = idle
+        metalBoard.isEnabled = BuildConfig.METAL_BOARD && start.isEnabled && ready
         metal.isEnabled = idle && !reviewing
         guestMetal.isEnabled = idle && ready && state?.runtimeAvailable == true
         avf.isEnabled = idle && state != null && state.avfIssue == null && !reviewing
-        for (button in listOf(choose, install, start, secondary, cancel, compatibility, metal, guestMetal, test, avf)) {
+        for (button in listOf(choose, install, start, secondary, cancel, compatibility, metalBoard, metal, guestMetal, test, avf)) {
             button.alpha = if (button.isEnabled) 1f else .48f
         }
     }

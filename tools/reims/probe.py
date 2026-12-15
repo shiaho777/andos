@@ -248,17 +248,23 @@ done
         verify_android(args.out)
 
 
-def check_quartzcore(disk):
-    path = "System/Library/Frameworks/QuartzCore.framework/default.metallib"
+def check_board_shaders(disk):
+    shaders = {
+        "QuartzCore.framework": "d7cdaaaf3e496bbed67ca83193075e2e0f040aee6567a278587cd81dbd5c4eb9",
+        "MetalPerformanceShaders.framework/Frameworks/MPSImage.framework":
+            "1d7052b40e8e1dcb4cd918039636626f233b7e5d516cb123dc5054ad84afe30d",
+    }
     container = apfs.Container(disk)
     try:
         volume = container.volumes()[0]
-        entry = volume.lookup(path)
-        if not entry:
-            raise ValueError(f"Missing {path}. Rebuild the iOS 16.5 system disk with the updated file list")
-        digest = hashlib.sha256(volume.inode(entry[0]).contents()).hexdigest()
-        if digest != "d7cdaaaf3e496bbed67ca83193075e2e0f040aee6567a278587cd81dbd5c4eb9":
-            raise ValueError(f"Unexpected iOS 16.5 QuartzCore shader SHA-256 {digest}")
+        for framework, expected in shaders.items():
+            path = f"System/Library/Frameworks/{framework}/default.metallib"
+            entry = volume.lookup(path)
+            if not entry:
+                raise ValueError(f"Missing {path}. Rebuild the iOS 16.5 system disk with the updated file list")
+            digest = hashlib.sha256(volume.inode(entry[0]).contents()).hexdigest()
+            if digest != expected:
+                raise ValueError(f"Unexpected iOS 16.5 {framework} shader SHA-256 {digest}")
     finally:
         container.close()
 
@@ -445,7 +451,7 @@ def main():
     if args.springboard:
         if not args.android:
             parser.error("--springboard requires --android SERIAL")
-        check_quartzcore(args.system_disk)
+        check_board_shaders(args.system_disk)
     args.out.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="hakios-reims-") as tmp:
         work = Path(tmp)

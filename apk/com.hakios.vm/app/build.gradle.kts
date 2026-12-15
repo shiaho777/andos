@@ -35,6 +35,8 @@ android {
         buildConfigField("boolean", "METAL_HOST", metalRuntime.isPresent.toString())
         buildConfigField("boolean", "METAL_GUEST", (qemuRuntime.isPresent &&
             metalRuntime.orNull?.resolve("assets/reims/guest.bin")?.isFile == true).toString())
+        buildConfigField("boolean", "METAL_BOARD", (qemuRuntime.isPresent &&
+            metalRuntime.orNull?.resolve("assets/reims/springboard.bin")?.isFile == true).toString())
         buildConfigField("boolean", "APK_LATENCY", apkLatency.get().toString())
         buildConfigField("int", "GUEST_CPU_CAP", guestCpuCap.get().toString())
     }

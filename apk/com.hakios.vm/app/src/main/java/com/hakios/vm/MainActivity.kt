@@ -97,6 +97,7 @@ class MainActivity : Activity() {
         setup.start.setOnClickListener { boot(true) }
         setup.test.setOnClickListener { boot(false) }
         setup.compatibility.setOnClickListener { refreshReadiness(true) }
+        setup.metalBoard.setOnClickListener { boot(true, mode = RenderMode.METAL) }
         setup.metal.setOnClickListener { probeMetal(false) }
         setup.guestMetal.setOnClickListener { probeMetal(true) }
         setup.avf.setOnClickListener { probeAvf() }
@@ -265,7 +266,8 @@ class MainActivity : Activity() {
         setup.status(reason, true)
     }
 
-    private fun boot(ios: Boolean, decision: LegacyDecision? = null) {
+    private fun boot(ios: Boolean, decision: LegacyDecision? = null,
+                     mode: RenderMode = checkNotNull(readiness).renderMode(setup.forceSoftware.isChecked)) {
         input.lastGuestTap = -1
         launcher.prepare()
         running = true
@@ -273,7 +275,6 @@ class MainActivity : Activity() {
         updateControls()
         if (ios) guest.enter() else setup.status("正在启动 XNU…")
         display.setImageDrawable(null)
-        val mode = checkNotNull(readiness).renderMode(setup.forceSoftware.isChecked)
         if (ios && mode == RenderMode.GPU && gpuDisplay == null) {
             gpuDisplay = GpuScanoutView(this).apply {
                 visibility = View.INVISIBLE
@@ -288,7 +289,7 @@ class MainActivity : Activity() {
                         launcher.setScanout(failure)
                     }
                     if (frame == null) input.frame = null
-                    if (mode == RenderMode.SOFTWARE) {
+                    if (mode != RenderMode.GPU) {
                         softwareDisplay?.pause()
                         softwareDisplay = frame?.let { SoftwareScanout(it, display, ready) }
                         if (started) softwareDisplay?.resume()
@@ -312,7 +313,7 @@ class MainActivity : Activity() {
                     if (frameScheduled.compareAndSet(false, true)) display.postOnAnimation(renderFrame)
                 }, onScanout, decision)
             } catch (legacy: LegacyStateFound) {
-                finishRun("请选择如何处理旧版数据盘。", legacy.sha256)
+                finishRun("请选择如何处理旧版数据盘。", legacy.sha256, mode)
                 return@execute
             } catch (error: Exception) {
                 "启动失败：${error.message}"
@@ -363,7 +364,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun finishRun(result: String, legacyImage: String? = null) {
+    private fun finishRun(result: String, legacyImage: String? = null, mode: RenderMode? = null) {
         runOnUiThread {
             if (!isDestroyed) {
                 running = false
@@ -383,8 +384,8 @@ class MainActivity : Activity() {
                     AlertDialog.Builder(this)
                         .setTitle("发现旧版 iOS 数据盘")
                         .setMessage("旧版仅记录了镜像 UUID 和大小，无法确认数据属于当前镜像（SHA-256 前 12 位 ${legacyImage.take(12)}）。仅在确认匹配时复制。两种选择都会保留旧盘。")
-                        .setPositiveButton("复制旧数据") { _, _ -> boot(true, LegacyDecision(legacyImage, true)) }
-                        .setNegativeButton("使用新盘") { _, _ -> boot(true, LegacyDecision(legacyImage, false)) }
+                        .setPositiveButton("复制旧数据") { _, _ -> boot(true, LegacyDecision(legacyImage, true), checkNotNull(mode)) }
+                        .setNegativeButton("使用新盘") { _, _ -> boot(true, LegacyDecision(legacyImage, false), checkNotNull(mode)) }
                         .setNeutralButton("取消") { _, _ -> setup.status("已取消启动，旧盘未改动。") }
                         .setOnCancelListener { setup.status("已取消启动，旧盘未改动。") }
                         .show()

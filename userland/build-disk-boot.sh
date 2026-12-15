@@ -33,6 +33,7 @@ if [ -n "${7:-}" ]; then
     test -z "${4:-}"
     test -f "$7/reims-graphics"
     test -f "$7/Info.plist"
+    rm -f "$work/root/redwood/lib/libhakios.gl.dylib"
     mkdir -p "$work/root/redwood/lib/Extensions"
     cp -R "$7" "$work/root/redwood/lib/Extensions/reims-graphics.bundle"
     metal_args=(-DHAKIOS_METAL_BOARD)
@@ -79,9 +80,6 @@ with open(sys.argv[1], "wb") as output:
                        CFBundleName="WiFiSettings", CFBundlePackageType="BNDL", CFBundleVersion="1"), output)
 PLIST
 graphics_args=
-if [ -n "${7:-}" ]; then
-    graphics_args=' hk_reims=2'
-fi
 if [ -n "${4:-}" ]; then
     python3 "$repo/userland/mkvulkan.py" "$repo/userland/src/vulkan_gl.c" "$repo/userland/src/eagl_slots.txt" \
         "$4" "$work/vulkan_stubs.c" "$work/exported-gl.txt" "$repo/userland/src/eagl.c"

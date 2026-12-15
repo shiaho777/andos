@@ -64,7 +64,7 @@ internal fun softwareRenderer(renderer: String) =
     listOf("SwiftShader", "llvmpipe", "softpipe", "Software Rasterizer").any { renderer.contains(it, true) }
 
 internal enum class RenderMode(val label: String) {
-    GPU("GPU"), SOFTWARE("软件渲染");
+    GPU("GPU"), SOFTWARE("软件渲染"), METAL("Metal → Vulkan");
 
     fun configure(args: MutableList<String>, refreshRate: Float?) {
         if (this == SOFTWARE) {

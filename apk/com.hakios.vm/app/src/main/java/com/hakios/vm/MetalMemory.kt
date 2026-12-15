@@ -7,11 +7,12 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
     private val regions = mapOf("metal-control" to (CONTROL to CONTROL_BYTES),
         "metal-data" to (DATA + RESERVED to dataBytes))
 
-    fun arguments() = buildList {
+    fun arguments(directory: File? = null) = buildList {
         for ((name, region) in regions) {
             val offset = if (name == "metal-data") RESERVED else 0L
+            val path = directory?.resolve(name)?.absolutePath ?: name
             add("-object")
-            add("memory-backend-file,id=$name-mem,mem-path=$name,share=on,offset=$offset,size=${region.second}")
+            add("memory-backend-file,id=$name-mem,mem-path=$path,share=on,offset=$offset,size=${region.second}")
             add("-device")
             add("nvdimm,memdev=$name-mem,id=$name,addr=${region.first}")
         }

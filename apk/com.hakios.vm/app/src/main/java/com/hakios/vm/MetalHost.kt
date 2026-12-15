@@ -9,6 +9,12 @@ import java.util.concurrent.TimeUnit
 
 internal class UnsupportedMetalDevice(detail: String) : IllegalStateException(detail)
 
+internal class MetalVm(val directory: File, val memory: MetalMemory, val alive: () -> Boolean) {
+    fun hasCompletions() = directory.resolve("bridge.log").useLines { lines ->
+        lines.any { it.startsWith("reims vm wake=") }
+    }
+}
+
 internal class MetalHost private constructor(private val directory: File, private val libraries: File, private val nativeVm: Boolean) : AutoCloseable {
     val socket = directory.resolve("gpu.sock")
     private val log = directory.resolve("host.log")
@@ -87,7 +93,7 @@ internal class MetalHost private constructor(private val directory: File, privat
         }
     }
 
-    private fun runBridge(action: (File, MetalMemory, () -> Boolean) -> Unit) {
+    private fun <T> runBridge(verifySessions: Boolean, action: (MetalVm) -> T): T {
         val trace = directory.resolve("bridge.log")
         val bridge = start("libhakios_metal_check.so", trace, socket.absolutePath, "--vm")
         val alive = { host.isAlive && bridge.isAlive }
@@ -98,12 +104,13 @@ internal class MetalHost private constructor(private val directory: File, privat
                 if (ready != null) {
                     val memory = MetalMemory.parse(ready)
                     memory.checkFiles(directory)
-                    action(directory, memory, alive)
-                    val output = trace.readLines()
-                    check(alive() && MetalMemory.verifiedSessions(output)) {
-                        "Metal 多进程队列、共享事件或资源回收验证失败。"
+                    val result = action(MetalVm(directory, memory, alive))
+                    if (verifySessions) {
+                        check(alive() && MetalMemory.verifiedSessions(trace.readLines())) {
+                            "Metal 多进程队列、共享事件或资源回收验证失败。"
+                        }
                     }
-                    return
+                    return result
                 }
                 Thread.sleep(25)
             }
@@ -117,14 +124,14 @@ internal class MetalHost private constructor(private val directory: File, privat
     companion object {
         fun verify(context: Context) = withHost(context, false) { it.checkOffscreen(context) }
 
-        fun withVm(context: Context, action: (File, MetalMemory, () -> Boolean) -> Unit) =
-            withHost(context, true) { it.runBridge(action) }
+        fun <T> withVm(context: Context, verifySessions: Boolean, action: (MetalVm) -> T): T =
+            withHost(context, true) { it.runBridge(verifySessions, action) }
 
-        private fun withHost(context: Context, nativeVm: Boolean, action: (MetalHost) -> Unit) {
+        private fun <T> withHost(context: Context, nativeVm: Boolean, action: (MetalHost) -> T): T {
             check(BuildConfig.METAL_HOST) { "此构建未包含 Metal 宿主。" }
             val directory = Files.createTempDirectory(context.cacheDir.toPath(), "metal-").toFile()
             try {
-                MetalHost(directory, File(context.applicationInfo.nativeLibraryDir), nativeVm).use { session ->
+                return MetalHost(directory, File(context.applicationInfo.nativeLibraryDir), nativeVm).use { session ->
                     session.awaitReady()
                     action(session)
                 }

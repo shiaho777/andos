@@ -22,6 +22,30 @@ class MetalMemoryTest {
         }
     }
 
+    @Test fun nativeSessionPathsAndFlags() {
+        val directory = java.io.File("/data/private/metal-100")
+        val args = MetalMemory.parse(ready).arguments(directory)
+        for (region in listOf("metal-control", "metal-data")) {
+            assertTrue(args.any { "mem-path=$directory/$region,share=on" in it })
+        }
+        assertEquals(1, args.count { it == "name=opt/hakios/reims,string=2" })
+    }
+
+    @Test fun springBoardRequiresNativeAndAcceleratedBoot() {
+        val startup = MetalStartup()
+        val cmdline = "cmdline: rd=md0 apk_boot=1 hk_reims=2"
+        assertNull(startup.inspect(cmdline))
+        assertNull(startup.inspect("hakios: the server has an accelerated renderer (0x12)"))
+        assertFalse(startup.ready)
+        assertNull(startup.inspect("$cmdline\r\n"))
+        assertTrue(startup.ready)
+        for (error in listOf("cmdline: rd=md0\n", "$cmdline gl=1\n", "hakios: no accelerated renderer",
+                "disk-stage0: missing or invalid MPSImage default.metallib", "Metal failed to build render pipeline",
+                "userabort: SpringBoard[8]", "userabort: backboardd[10]")) {
+            assertNotNull(MetalStartup().inspect(error))
+        }
+    }
+
     @Test fun requiresNativeBootAndAllGuestResults() {
         fun frame(index: Int) = "reims: IOSurface GPU frame $index verified"
         fun startClient(index: Int) = listOf("reims: device=RgfxMetalDevice name=GPU",

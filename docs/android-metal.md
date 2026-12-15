@@ -1,8 +1,10 @@
-# Android 端的 Metal → Vulkan 自检
+# Android 端的 Metal → Vulkan 启动与自检
+
+要在 Android 本机运行 iOS 桌面，请先按下文构建包含 `springboard.bin` 的 APK，再按[用 Metal 启动 iOS](#用-metal-启动-ios)准备系统盘。此功能仍在实验中。
 
 在带有 Metal 宿主的调试构建中打开「高级选项」，选择「Metal → Vulkan 宿主自检」。无需 KVM 或系统镜像。它会在应用私有目录启动独立的图形进程，执行计算和离屏绘制，读回结果并退出。自检不会改动 iOS 镜像、用户数据盘或启动时的渲染选择。
 
-带有客体测试镜像的构建还提供「iOS Metal 计算与显示自检」。该入口使用导入的 iOS 16.5 系统盘，在 Android 本机启动 QEMU 和 XNU，运行真实的 Metal 测试程序。它只读挂载系统盘，不接入用户数据盘。优先使用 KVM，不可用时只为这项自检使用 TCG。正常启动 iOS 的要求保持原样。
+带有客体测试镜像的构建还提供「iOS Metal 计算与显示自检」。该入口使用导入的 iOS 16.5 系统盘，在 Android 本机启动 QEMU 和 XNU，运行真实的 Metal 测试程序。它只读挂载系统盘，不接入用户数据盘。自检优先使用 KVM，不可用时使用 TCG。正常启动 iOS 的要求保持原样。
 
 ## 在 Apple Silicon 上构建
 
@@ -42,7 +44,7 @@ cd apk/com.hakios.vm
 
 需同时更新使用 HakiOS 控制区协议版本 4 的 XNU 内核、客体驱动和 Metal 控制程序。需用本仓库新版 EFI 加载器，它识别 `opt/hakios/reims`。如常规 iOS 启动需要 GLES，沿用原有的 `-PhakiosGuestGpuRegistry` 参数。省略两个 `--guest-*` 参数将只构建宿主自检。
 
-还可以添加 `--springboard-root "$PWD/userland/root"` 构建供 [SpringBoard 联合测试](reims-vgpu.md#用-android-vulkan-绘制-springboard)使用的独立启动镜像。该测试从 APK 读取镜像，使用 Mac 上的 HVF 启动 iOS。
+要在 Android 本机启动 SpringBoard，或运行 [HVF 联合测试](reims-vgpu.md#用-android-vulkan-绘制-springboard)，还需添加 `--springboard-root "$PWD/userland/root"`，生成单独的 `assets/reims/springboard.bin`。
 
 ### 共享内存和完成通知
 
@@ -65,7 +67,29 @@ cd apk/com.hakios.vm
 
 [显示校验](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/MetalPanel.kt)要求两次提交均已完成，复制前后帧序号都为 4，并检查最终画面全部 563 × 1218 个像素。通过后，应用显示刚刚校验过的位图。背景左绿右红，中央矩形左红右绿。日志包含 `Verified Metal panel 563x1218 with two layers`。
 
-常规启动、SpringBoard 的 Metal 合成和应用显示仍需接入。API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连续启动、异步通知、缓冲区填充、计算、绘制和双图层显示。尚未在提供 KVM 的 Android 真机上验证。
+API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连续启动、异步通知、缓冲区填充、计算、绘制和双图层显示。尚未在提供 KVM 的 Android 真机上验证。
+
+## 用 Metal 启动 iOS
+
+使用上面的 `--springboard-root` 构建选项。在单独的工作目录按项目说明运行 `make fetch` 和 `SHARE=1 make images`，保留原有系统盘和用户数据。导入更新后的 `userland/system.apfs`，在提供 KVM 的设备上打开「高级选项」，点「使用 Metal 启动 iOS（实验）」。普通启动的自动选择和手动软件渲染保持原样。
+
+系统盘应包含 iOS 16.5 20F66 的 QuartzCore 和 MPSImage 两个框架的 `default.metallib`。旧镜像缺少这些文件时可继续普通启动。系统盘内容变化会改变 SHA-256，新镜像使用独立的用户数据盘。同一系统镜像的普通启动与 Metal 启动共用数据盘。
+
+QEMU 与 Android Vulkan 宿主在同一台设备上运行。加载器从 `opt/hakios/reims` 获取启动开关。Metal 控制区和数据区与只读系统盘映射可同时使用，系统盘映射失败时重试 VirtIO 块设备。Android 从共享帧缓冲读取 iOS 合成的结果，沿用现有的输入、网络、暂停和保存流程。启动器只有在确认原生 Metal 启动参数、加速渲染器、GPU 完成通知、SpringBoard 启动和首帧输出后才报告就绪。
+
+### 在调试构建中验证桌面
+
+安装下节的两个调试 APK，导入新版系统盘后执行。测试启动完整的 iOS 服务，连接临时数据盘，结束时删除该盘。设备不提供 KVM 时，只有测试入口可使用 TCG，首次启动可能需要数分钟。脚本等待多个显示更新和足够的彩色像素，截图后请求保存，检查 iOS 的保存应答。图标和小组件内容需结合截图人工判断。
+
+```sh
+adb shell am instrument -w -r -e metal springboard com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb exec-out run-as com.hakios.vm cat cache/springboard.png > springboard.png
+adb logcat -d -s HakiOS:I HakiOSMetal:I
+```
+
+在 Apple M4 Pro 上使用 API 35 ARM64 Android 模拟器和硬件 Vulkan 实测，Android 内的 QEMU 以两个 TCG 虚拟 CPU 启动 iOS 16.5，无需 ADB 转发图形命令。SpringBoard 约 365 秒后报告启动完成。Android 收到 40 帧 563 × 1218 的画面，截图中可见桌面图标和底栏。临时数据盘保存了 11,074 个条目，客体返回 `apk-state: saved`。测试没有重新挂载该盘验证恢复。
+
+天气和日历小组件显示为白块。Vulkan 宿主日志中有 6 次未命名的渲染管线被拒绝，客体还报告了一次 `IOSurfaceSharedEventAddEventListener failed`，尚未确定这些错误与白块的关系。模拟器未提供 KVM，真机启动、交互和性能仍待验证。
 
 ## 验证
 
@@ -101,4 +125,4 @@ adb logcat -d -s HakiOSMetal:I
 adb shell am instrument -w -r -e metal unsupported com.hakios.vm.test/com.hakios.vm.LayerReplayTest
 ```
 
-在 API 35 ARM64 模拟器上，Apple M4 Pro 宿主通过了计算及绘制测试。SwiftShader 也报告 Vulkan 1.3，但缺少 `shaderInt64` 等特性，且最大计算工作组调用数为 256，运行时拒绝创建该设备。实机仍需分别验证驱动兼容性和性能。
+在 API 35 ARM64 模拟器上，Apple M4 Pro 宿主通过了计算及绘制测试。宿主和客体自检都能连续运行两次，但退出时宿主仍报告 `quiesced (not clean)`。SwiftShader 也报告 Vulkan 1.3，但缺少 `shaderInt64` 等特性，且最大计算工作组调用数为 256，运行时拒绝创建该设备。实机仍需分别验证驱动兼容性和性能。
