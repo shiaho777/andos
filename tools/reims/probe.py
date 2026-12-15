@@ -199,10 +199,17 @@ def android_link(args, work, idroid, reims):
             (work / "test.apfs").write_bytes(ramdisk)
             print("SpringBoard XNU SHA-256", hashlib.sha256(kernel).hexdigest())
         else:
-            shader = package.read("assets/reims/check.metallib")
-            if hashlib.sha256(shader).hexdigest() != manifest["sha256"]["check.metallib"]:
-                raise ValueError("Unexpected Metal shader digest")
-            (work / "bootstrap/redwood/lib/check.metallib").write_bytes(shader)
+            shaders = ["check.metallib"]
+            if args.pipelines:
+                shaders.append("xr_fetch.metallib")
+            for name in shaders:
+                path = "assets/reims/" + name
+                if path not in package.namelist():
+                    raise ValueError(f"Rebuild the Metal runtime and APK with {name}")
+                shader = package.read(path)
+                if hashlib.sha256(shader).hexdigest() != manifest["sha256"].get(name):
+                    raise ValueError(f"Unexpected Metal shader digest for {name}")
+                (work / "bootstrap/redwood/lib" / name).write_bytes(shader)
         for name in ("libhakios_metal_host.so", "libreims_vgpu.so", "libreims_vgpu_compile.so"):
             data = package.read("lib/arm64-v8a/" + name)
             if hashlib.sha256(data).hexdigest() != manifest["sha256"][name]:
@@ -347,7 +354,6 @@ def verify_springboard(out, widgets=False):
     expected = {f"P{tag}Xm_A2Xghfc" for tag in ("0081", "L008", "L555", "LA88", "RGBA", "RGhA", "b3a8", "w30r")}
     failures = set(re.findall(r"Metal failed to load render pipeline: pipeline=(\S+)", guest))
     allowed = {f"P{tag}{suffix}" for tag in ("BGRA", "0551", "0553") for suffix in ("Xm_A2Xghfc", "Xmw_A3Xghfc")}
-    allowed.add("Pb3a8Xmw_A3Xghfc")
     unexpected = failures - allowed
     if expected - generic or unexpected:
         raise RuntimeError(f"Missing QuartzCore states {sorted(expected - generic)}, "
@@ -421,14 +427,16 @@ def verify_android(out, pipelines=False):
     results = (out / "guest.log").read_text(errors="replace").splitlines()
     if pipelines:
         expected = ["reims: verified 1079 QuartzCore descriptors", "reims: verified 15 RenderBox descriptors",
-                    "reims: verified 17 QuartzCore generic states and 7 specialized fallbacks",
+                    "reims: QuartzCore generic pipeline created: Pb3a8Xmw_A3Xghfc",
+                    "reims: verified 18 QuartzCore generic states and 6 specialized fallbacks",
                     "reims: RenderBox RGB8_444_2P pipeline verified",
                     "reims: RGB444 fetch and reload verified across 2048 pixels",
+                    "reims: five input attachments verified across 1024 pixels",
                     "reims: verified 7 ActivityRingsUI descriptors", "reims: pipeline libraries verified"]
         if (any(results.count(line) != 1 for line in expected) or "pipeline refused:" in host or
                 "rt-refused-gap" in host or "rt-refused-metal" in host):
             raise RuntimeError(f"Metal pipeline library verification failed, see {out}")
-        print("Verified 1101 descriptors, RGB444 framebuffer fetch, 17 QuartzCore generic states and 7 fallbacks")
+        print("Verified 1101 descriptors, RGB444 and five-input XR fetch, 18 QuartzCore generic states and 6 fallbacks")
     verify_panels(out, results)
     layouts = re.findall(r"reims host (size=\d+ alignment=\d+)", host)
     if (len(layouts) != 3 or [f"reims: texture {layout}" for layout in layouts] !=
@@ -486,7 +494,7 @@ def verify_android(out, pipelines=False):
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+)", host)
     sequences = [1, 1, 2, 3, 1, 2, 3, 2, 3]
     if pipelines:
-        sequences.extend([4, 5])
+        sequences.extend([4, 5, 6])
     if len({c[0] for c in completions}) != len(sequences) or [c[1:] for c in completions] != [
             (str(i), "0", "0") for i in sequences]:
         raise RuntimeError(f"Unexpected command completions {completions}, see {log}")

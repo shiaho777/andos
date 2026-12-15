@@ -183,6 +183,10 @@ static void readFrame(id<MTLBlitCommandEncoder> blit, id<MTLTexture> image, id<M
    destinationBytesPerRow:256 destinationBytesPerImage:4096];
 }
 
+#ifdef HK_TEST_PIPELINES
+#include "xr_fetch_test.h"
+#endif
+
 static IOSurfaceRef createSurface(uint32_t format) CF_RETURNS_RETAINED
 {
     return IOSurfaceCreate((__bridge CFDictionaryRef)@{
@@ -392,7 +396,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     }
     printf("reims: 1024 pixels and 2048 guard words verified\n");
 #ifdef HK_TEST_PIPELINES
-    if (!mode && !checkRGB444(queue, library)) return NO;
+    if (!mode && (!checkRGB444(queue, library) || !checkXRFetch(queue, library))) return NO;
 #endif
     if (mode && !strcmp(mode, "abrupt")) _exit(0);
     return YES;

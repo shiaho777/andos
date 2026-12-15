@@ -34,7 +34,7 @@ open "$work/board/springboard.ppm"
 
 | 框架 | 渲染描述符 | 内嵌 Metal 函数库 | 测试实际创建的管线 |
 |---|---:|---:|---|
-| QuartzCore | 1,079 | 451 | `PBGRAXm_A2Xhf` 和 17 条通用管线 |
+| QuartzCore | 1,079 | 451 | `PBGRAXm_A2Xhf` 和 18 条通用管线 |
 | RenderBox | 15 | 7 | `34105000000000:1`、`34121e00000000:1` |
 | ActivityRingsUI | 7 | 0 | 全部 7 个，包括 `ARUIRingsFillState` |
 
@@ -50,15 +50,24 @@ open "$work/board/springboard.ppm"
 
 QuartzCore 有 24 条管线使用 `fixed_vert_lph_gen` 和 `fixed_frag_lph_cpf`，每种格式各有双附件和三附件版本。在 Apple M4 Pro 上通过 API 35 ARM64 模拟器测试时，预编译第一条通用管线会让下一次创建请求超过客体的 10 秒等待时间。[Vulkan 宿主补丁](../tools/reims/quartz-on-demand.patch)保留创建状态时的着色器翻译和验证，让运行时在第一次绘制时创建这对着色器的 Vulkan 管线。其他着色器仍按原流程预编译。更新时需重新打包宿主和客体。
 
-`--pipelines` 验证 17 条通用管线可以创建 Metal 状态，另 7 条返回错误以便框架选择特化版本。以下限制仍然存在。
+`--pipelines` 验证 18 条通用管线可以创建 Metal 状态，另 6 条返回错误以便框架选择特化版本。以下限制仍然存在。
 
 | 需要特化的通用管线 | 原因 |
 |---|---|
 | BGRA8（80）的两个版本 | 首次绘制时仍会阻塞模拟器的队列 |
 | 扩展色域 sRGB（551、553）的四个版本 | 转换器尚未实现这两种颜色附件的读取 |
-| `Pb3a8Xmw_A3Xghfc` | 两个格式 550 的双平面附件和一个 R32Float 附件需要 5 个输入位置，当前后端只提供 4 个 |
 
-`--springboard` 和 `--widgets` 要求日志中出现桌面启动实际请求的 8 条通用管线的创建记录。只有上表的 7 条允许出现 `Metal failed to load render pipeline`。特化版本构建失败仍会中止测试。17 条通用管线首次绘制的耗时和像素结果仍需逐项验证。
+`--springboard` 和 `--widgets` 要求日志中出现桌面启动实际请求的 8 条通用管线的创建记录。只有上表的 6 条允许出现 `Metal failed to load render pipeline`。特化版本构建失败仍会中止测试。18 条通用管线首次绘制的耗时和像素结果仍需逐项验证。
+
+### 五个 Vulkan 输入附件
+
+`Pb3a8Xmw_A3Xghfc` 的前两个颜色附件都是双平面格式 550（`RGB10A8_2P_XR10`），第三个是 `R32Float`。Vulkan 先放三个颜色平面，再放两个透明度平面。原先固定使用四个输入位置，片元着色器读不到第二个透明度平面。没有附件反馈循环的设备会在创建管线时报告 `FramebufferFetch` 错误。
+
+[输入附件补丁](../tools/reims/input-attachments.patch)分别检查每个着色阶段、每个描述符集的输入附件上限，包括启用绑定后更新时的限制，再与颜色附件上限及 Metal 的 8 个位置取最小值。着色器翻译、描述符集、渲染通道和绘制时的绑定使用同一上限。仅提供四个位置的设备仍只能通过这条路径读取前四个位置。`--pipelines` 要求第五个位置也能读取。更新后需重新构建宿主、测试着色器、客体驱动和 APK。
+
+测试分别验证 QuartzCore 的真实命名状态和[同格式的绘制](../tools/reims/xr_fetch_test.h)。[测试着色器](../tools/reims/xr_fetch.metal)先在 64 × 16 的纹理上写入随行列变化的颜色、透明度和像素序号，再在同一渲染通道内读回五个输入，将结果编码到第三张纹理。客体逐像素核对 1,024 个浮点结果。这个测试覆盖了两个透明度平面的绑定和读取，未覆盖 QuartzCore 原始着色器的全部运算或扩展色域的精度。
+
+APK 将额外的两个片元函数单独打包到 `xr_fetch.metallib`，避免宿主自检使用的 `check.metallib` 超过单条控制命令的长度限制。仅 `--pipelines` 需要额外的库，测试脚本对两个文件分别核对 SHA-256。
 
 ### RenderBox 双平面颜色附件
 
@@ -144,7 +153,7 @@ Verified IOSurface sharing, GPU events, three Metal clients, nine Vulkan complet
 
 父进程完成填充后保留队列和缓冲区，依次启动两个子进程。每个子进程独立创建默认 Metal 设备，完成填充、计算和离屏绘制。第一个在队列和共享缓冲区仍然存活时调用 `_exit`，第二个正常退出。脚本检查第一个子进程的宿主上下文退出时仍有计算绘制队列和事件监听队列待回收，第二个子进程复用同一槽位并获得新客户端 ID。父进程检查原有缓冲区，随后在原队列上完成计算和绘制。
 
-三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。默认测试检查九个命令缓冲区全部成功完成，并核对三组回读结果。启用 `--pipelines` 时，父进程额外提交两个双平面颜色测试，脚本还会核对第 4 和第 5 条父队列完成记录。
+三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。默认测试检查九个命令缓冲区全部成功完成，并核对三组回读结果。启用 `--pipelines` 时，父进程额外提交两次 RGB444 绘制和一次五输入附件绘制，脚本还会核对第 4 至第 6 条父队列完成记录。
 
 | 提交 | iOS 端校验 |
 | --- | --- |

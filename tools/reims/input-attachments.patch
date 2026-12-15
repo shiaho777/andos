@@ -1,0 +1,384 @@
+diff --git a/crates/metal2vulkan-runtime/src/arrays.rs b/crates/metal2vulkan-runtime/src/arrays.rs
+index 6567daa..39d0021 100644
+--- a/crates/metal2vulkan-runtime/src/arrays.rs
++++ b/crates/metal2vulkan-runtime/src/arrays.rs
+@@ -80,3 +80,3 @@ use metal2vulkan::device::KERNEL_BUFFER_BINDINGS;
+ use metal2vulkan::pipeline::{
+-    INPUT_ATTACHMENT_SET, IN_PLACE_COLORS, OCCUPANCY_BINDING, OCCUPANCY_SAMPLED_WORD_BASE,
++    INPUT_ATTACHMENT_SET, OCCUPANCY_BINDING, OCCUPANCY_SAMPLED_WORD_BASE,
+     OCCUPANCY_SECOND_PLANE_WORD_BASE, OCCUPANCY_STORAGE_TEXEL_WORD_BASE,
+@@ -781,3 +781,3 @@ impl Arrays {
+         counters: &Counters,
+-        (buffers, planes, inputs): (u32, bool, bool),
++        (buffers, planes, inputs): (u32, bool, Option<u32>),
+         null_fallback: Option<(&vk::PhysicalDeviceMemoryProperties, u32)>,
+@@ -1653,3 +1653,3 @@ impl Made {
+         counters: &Counters,
+-        (buffers, planes, inputs): (u32, bool, bool),
++        (buffers, planes, inputs): (u32, bool, Option<u32>),
+         null_fallback: Option<(&vk::PhysicalDeviceMemoryProperties, u32)>,
+@@ -1691,6 +1691,6 @@ impl Made {
+         // Set 3's layout and, where the device made no set 2 layout, an empty one for set 2.
+-        if inputs {
++        if let Some(limit) = inputs {
+             // SAFETY: the device is live.
+             let made = unsafe {
+-                with_inputs_layout(|info| {
++                with_inputs_layout(limit as usize, |info| {
+                     supported(device, info, INPUT_ATTACHMENT_SET)?;
+@@ -1962,4 +1962,7 @@ pub(crate) fn with_planes_layout<R>(f: impl FnOnce(&vk::DescriptorSetLayoutCreat
+ /// it retires (`crate::bound`).
+-pub(crate) fn with_inputs_layout<R>(f: impl FnOnce(&vk::DescriptorSetLayoutCreateInfo) -> R) -> R {
+-    let bindings: [_; IN_PLACE_COLORS as usize] = std::array::from_fn(|binding| {
++pub(crate) fn with_inputs_layout<R>(
++    limit: usize,
++    f: impl FnOnce(&vk::DescriptorSetLayoutCreateInfo) -> R,
++) -> R {
++    let bindings: [_; 8] = std::array::from_fn(|binding| {
+         vk::DescriptorSetLayoutBinding::default()
+@@ -1970,7 +1973,7 @@ pub(crate) fn with_inputs_layout<R>(f: impl FnOnce(&vk::DescriptorSetLayoutCreat
+     });
+-    let flags = [vk::DescriptorBindingFlags::PARTIALLY_BOUND; IN_PLACE_COLORS as usize];
++    let flags = [vk::DescriptorBindingFlags::PARTIALLY_BOUND; 8];
+     let mut binding_flags =
+-        vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags);
++        vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags[..limit]);
+     let info = vk::DescriptorSetLayoutCreateInfo::default()
+-        .bindings(&bindings)
++        .bindings(&bindings[..limit])
+         .push_next(&mut binding_flags);
+diff --git a/crates/metal2vulkan-runtime/src/bound.rs b/crates/metal2vulkan-runtime/src/bound.rs
+index 1d2690a..5f97e40 100644
+--- a/crates/metal2vulkan-runtime/src/bound.rs
++++ b/crates/metal2vulkan-runtime/src/bound.rs
+@@ -64,3 +64,2 @@ use ash::vk;
+ use metal2vulkan::device::KERNEL_BUFFER_BINDINGS;
+-use metal2vulkan::pipeline::IN_PLACE_COLORS;
+ use std::sync::{Arc, Mutex, PoisonError};
+@@ -117,3 +116,3 @@ impl Kind {
+                 &[vk::DescriptorType::INPUT_ATTACHMENT],
+-                IN_PLACE_COLORS,
++                core.input_limit,
+                 (core.arrays.inputs_layout()).expect("a device that takes input sets has set 3"),
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 582a5f3..fb2d148 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -302,2 +302,3 @@ pub(crate) struct Core {
+     pub(crate) feedback_loop: bool,
++    pub(crate) input_limit: u32,
+     /// `VK_EXT_attachment_feedback_loop_dynamic_state`'s command, where device creation enabled the
+@@ -980,3 +981,3 @@ impl Device {
+         // fragment's own pixel through its input attachment, set 3 (`crate::render_pass`).
+-        let inputs = !capabilities.feedback_loop;
++        let inputs = (!capabilities.feedback_loop).then_some(capabilities.input_limit);
+         // SAFETY: the device was made from `raw` with `capabilities.features`, the family is its
+@@ -1173,2 +1174,3 @@ impl Device {
+             feedback_loop: capabilities.feedback_loop,
++            input_limit: capabilities.input_limit,
+             loop_enable,
+@@ -2064,3 +2066,3 @@ unsafe fn objects(
+     counters: &Counters,
+-    (window, buffers, planes, inputs): (u32, u32, bool, bool),
++    (window, buffers, planes, inputs): (u32, u32, bool, Option<u32>),
+ ) -> Result<(floor::MemoryTypes, Done, Arrays, Layouts), Error> {
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index cb26620..fa48e17 100644
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -1327,2 +1327,3 @@ pub struct Capabilities {
+     pub feedback_loop: bool,
++    pub(crate) input_limit: u32,
+     /// [`feedback_loop`](Self::feedback_loop) holds and the device lists
+@@ -1862,2 +1863,18 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+         feedback_loop,
++        input_limit: device
++            .limits
++            .max_per_stage_descriptor_input_attachments
++            .min(device.limits.max_descriptor_set_input_attachments)
++            .min(
++                device
++                    .vulkan12
++                    .max_per_stage_descriptor_update_after_bind_input_attachments,
++            )
++            .min(
++                device
++                    .vulkan12
++                    .max_descriptor_set_update_after_bind_input_attachments,
++            )
++            .min(device.limits.max_color_attachments)
++            .min(8),
+         tile_image_color_read,
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index c76ad98..a62accc 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -1152,3 +1152,3 @@ impl Pass {
+         }
+-        self.input_layouts(device.core().feedback_loop);
++        self.input_layouts(device.core());
+         Ok(())
+@@ -1621,3 +1621,3 @@ impl Pass {
+         )?;
+-        pass.input_layouts(core.feedback_loop);
++        pass.input_layouts(core);
+         Ok(pass)
+@@ -1629,7 +1629,7 @@ impl Pass {
+     /// inputs form, and the same in one of the no inputs form (`crate::render_pass`).
+-    fn input_layouts(&mut self, feedback_loop: bool) {
+-        if feedback_loop {
++    fn input_layouts(&mut self, core: &crate::device::Core) {
++        if core.feedback_loop {
+             return;
+         }
+-        let bound = metal2vulkan::pipeline::IN_PLACE_COLORS as usize;
++        let bound = core.input_limit as usize;
+         for t in self.colors.iter_mut().take(bound).flatten() {
+diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
+index 1de053a..155014c 100644
+--- a/crates/metal2vulkan-runtime/src/pipeline.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline.rs
+@@ -1877,4 +1877,5 @@ pub(crate) fn interface(
+             views.is_none()
+-                || !(pipeline.layout.sets.iter())
+-                    .all(|set| robust && set.set == 0 || of_the_device(set, occupancy)),
++                || !(pipeline.layout.sets.iter()).all(|set| {
++                    robust && set.set == 0 || of_the_device(set, occupancy, IN_PLACE_COLORS)
++                }),
+             KernelInputKind::DescriptorSet,
+@@ -2332,3 +2333,3 @@ pub(crate) fn is_set1_binding(
+
+-pub(crate) fn of_the_device(set: &DescriptorSetLayout, occupancy: bool) -> bool {
++pub(crate) fn of_the_device(set: &DescriptorSetLayout, occupancy: bool, limit: u32) -> bool {
+     match set.set {
+@@ -2348,3 +2349,3 @@ pub(crate) fn of_the_device(set: &DescriptorSetLayout, occupancy: bool) -> bool
+             binding.source == BindingSource::InputAttachment(binding.binding)
+-                && binding.binding < IN_PLACE_COLORS
++                && binding.binding < limit
+                 && (ty, binding.count) == (vk::DescriptorType::INPUT_ATTACHMENT, 1)
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index a657036..cdde59e 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -813,3 +813,10 @@ impl Bare {
+             .contains(&metal2vulkan::device::VkFeature::NullDescriptor);
+-        let (of_bare, _) = draws(bare, window, content.made_for.0, mesh.is_some(), occupancy)?;
++        let (of_bare, _) = draws(
++            bare,
++            window,
++            content.made_for.0,
++            mesh.is_some(),
++            occupancy,
++            core.input_limit,
++        )?;
+         let agree = !of_bare.inputs
+@@ -1424,2 +1431,3 @@ fn draws(
+     occupancy: bool,
++    input_limit: u32,
+ ) -> Result<(Draws, Numbering), Error> {
+@@ -1430,3 +1438,3 @@ fn draws(
+         .iter()
+-        .all(|set| of_the_device(set, occupancy))
++        .all(|set| of_the_device(set, occupancy, input_limit))
+     {
+@@ -2114,2 +2122,5 @@ fn lowered_content(
+     variant.input_attachments = inputs && !core.feedback_loop;
++    if variant.input_attachments {
++        variant.input_attachment_limit = core.input_limit;
++    }
+     variant.tile_image_attachments = core.tile_image_color_read;
+@@ -2420,2 +2431,3 @@ impl RenderCompiled {
+             occupancy,
++            core.input_limit,
+         )?;
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 48cde27..f7c9f85 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -166,3 +166,3 @@ use metal2vulkan::metal::{
+ use metal2vulkan::pipeline::{
+-    in_place_word, PrecisionNote, Stage, YCbCrDraw, INPUT_ATTACHMENT_SET, IN_PLACE, IN_PLACE_COLORS,
++    in_place_word, PrecisionNote, Stage, YCbCrDraw, INPUT_ATTACHMENT_SET, IN_PLACE,
+ };
+@@ -3120,3 +3120,3 @@ impl RenderCommandEncoder {
+             let mut infos: Vec<(u32, [vk::DescriptorImageInfo; 1])> = (self.pass.colors.iter())
+-                .take(IN_PLACE_COLORS as usize)
++                .take(self.core.input_limit as usize)
+                 .enumerate()
+@@ -3132,3 +3132,3 @@ impl RenderCommandEncoder {
+             for (j, t) in self.pass.planes.iter().enumerate() {
+-                if metal + j >= IN_PLACE_COLORS as usize {
++                if metal + j >= self.core.input_limit as usize {
+                     break;
+@@ -5663,3 +5663,3 @@ impl RenderCommandEncoder {
+         }
+-        let color = (self.pass.colors.iter().take(IN_PLACE_COLORS as usize))
++        let color = (self.pass.colors.iter().take(self.core.input_limit as usize))
+             .position(|t| t.as_ref().is_some_and(|t| std::ptr::eq(t, target)))?;
+diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
+index 5c67f45..2144c20 100644
+--- a/crates/metal2vulkan-runtime/src/render_pass.rs
++++ b/crates/metal2vulkan-runtime/src/render_pass.rs
+@@ -57,2 +57,3 @@ use crate::reaper::{Free, Job};
+ use ash::vk;
++#[cfg(test)]
+ use metal2vulkan::pipeline::IN_PLACE_COLORS;
+@@ -135,3 +136,8 @@ impl Shape {
+     /// inputs form in the general layout, and the rest in the attachment layout.
++    #[cfg(test)]
+     pub(crate) fn of(form: &Form, inputs: bool) -> Shape {
++        Self::with_limit(form, inputs, IN_PLACE_COLORS)
++    }
++
++    pub(crate) fn with_limit(form: &Form, inputs: bool, limit: u32) -> Shape {
+         let mut attachments = Vec::new();
+@@ -150,3 +156,3 @@ impl Shape {
+             .collect();
+-        let inputs = inputs.then(|| colors[..colors.len().min(IN_PLACE_COLORS as usize)].to_vec());
++        let inputs = inputs.then(|| colors[..colors.len().min(limit as usize)].to_vec());
+         let format = match form.depth {
+@@ -525,3 +531,3 @@ impl RenderPasses {
+         compat.retain(|c| c.object.strong_count() > 0);
+-        let made = Shape::of(form, inputs).make(core)?;
++        let made = Shape::with_limit(form, inputs, core.input_limit).make(core)?;
+         compat.push(Compat {
+@@ -599,4 +605,4 @@ pub(crate) fn own_input(t: &Target) -> bool {
+ /// second plane) below [`IN_PLACE_COLORS`] is its own input ([`own_input`]).
+-pub(crate) fn own_inputs(pass: &Pass) -> bool {
+-    let bound = IN_PLACE_COLORS as usize;
++pub(crate) fn own_inputs(core: &Core, pass: &Pass) -> bool {
++    let bound = core.input_limit as usize;
+     let metal = pass.colors.len();
+@@ -835,3 +841,3 @@ pub(crate) fn can_defer_own_inputs(
+         && !desc.prefer_own_inputs
+-        && own_inputs(pass)
++        && own_inputs(core, pass)
+         && pass.samples == vk::SampleCountFlags::TYPE_1
+@@ -851,3 +857,3 @@ pub(crate) fn begun(
+ ) -> Result<Begun, Error> {
+-    begun_form(core, pass, Some(desc), own_inputs(pass))
++    begun_form(core, pass, Some(desc), own_inputs(core, pass))
+ }
+@@ -966,3 +972,3 @@ fn begun_form(
+     // Of the own inputs form, each colour attachment (and second plane) below the bound is its own input.
+-    let bound = colors.len().min(IN_PLACE_COLORS as usize);
++    let bound = colors.len().min(core.input_limit as usize);
+     let input_refs = inputs.then(|| colors[..bound].to_vec());
+diff --git a/crates/metal2vulkan-runtime/src/tests/arrays.rs b/crates/metal2vulkan-runtime/src/tests/arrays.rs
+index ddf8840..41d879e 100644
+--- a/crates/metal2vulkan-runtime/src/tests/arrays.rs
++++ b/crates/metal2vulkan-runtime/src/tests/arrays.rs
+@@ -330,3 +330,3 @@ mod on_device {
+             let planes = core.translator.profile().second_planes();
+-            let inputs = !core.feedback_loop;
++            let inputs = (!core.feedback_loop).then_some(core.input_limit);
+             let made = (buffers, planes, inputs);
+diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
+index 555c92d..7980d06 100644
+--- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
++++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
+@@ -61,2 +61,44 @@ fn the_own_inputs_form_takes_each_colour_below_four_as_its_own_input() {
+
++#[test]
++fn input_limit_tracks_the_device_and_includes_the_second_alpha_plane() {
++    let mut device = super::floor::at_the_floor();
++    let colors = [
++        A,
++        B,
++        vk::Format::R32_SFLOAT,
++        vk::Format::R8_UNORM,
++        vk::Format::R8_UNORM,
++    ];
++    let targets = form(&colors, 2, NONE, NONE);
++    for (limits, expected) in [
++        ([4, 8, 8, 8], 4),
++        ([8, 4, 8, 8], 4),
++        ([8, 8, 4, 8], 4),
++        ([8, 8, 8, 4], 4),
++        ([5, 5, 5, 5], 5),
++        ([16, 16, 16, 16], 8),
++    ] {
++        device.limits.max_per_stage_descriptor_input_attachments = limits[0];
++        device.limits.max_descriptor_set_input_attachments = limits[1];
++        device
++            .vulkan12
++            .max_per_stage_descriptor_update_after_bind_input_attachments = limits[2];
++        device
++            .vulkan12
++            .max_descriptor_set_update_after_bind_input_attachments = limits[3];
++        let limit = crate::floor::decide(&device).unwrap().input_limit;
++        assert_eq!(limit, expected);
++        let (_, inputs) = Shape::with_limit(&targets, true, limit).references();
++        let expected_inputs: Vec<_> = colors
++            .iter()
++            .take(expected as usize)
++            .map(|&f| Some((f, FOUR)))
++            .collect();
++        assert!(inputs == Some(expected_inputs));
++        crate::arrays::with_inputs_layout(limit as usize, |info| {
++            assert_eq!(info.binding_count, expected);
++        });
++    }
++}
++
+ #[test]
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 30625b8..649b144 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -276,2 +276,4 @@ pub struct VariantKey {
+     pub input_attachments: bool,
++    #[cfg_attr(feature = "serde", serde(default))]
++    pub input_attachment_limit: u32,
+     /// The fragment function reads each colour it may read in place through the colour's tile
+@@ -315,2 +317,3 @@ impl VariantKey {
+             && !self.input_attachments
++            && self.input_attachment_limit == 0
+             && !self.tile_image_attachments
+diff --git a/crates/metal2vulkan/src/pipeline/api_tests.rs b/crates/metal2vulkan/src/pipeline/api_tests.rs
+index ed63c83..0f0c349 100644
+--- a/crates/metal2vulkan/src/pipeline/api_tests.rs
++++ b/crates/metal2vulkan/src/pipeline/api_tests.rs
+@@ -121,2 +121,3 @@ mod serde_round_trips {
+             input_attachments: true,
++            input_attachment_limit: 5,
+             tile_image_attachments: true,
+diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
+index 1ba8cbe..a1d5c5d 100644
+--- a/crates/metal2vulkan/src/pipeline/color_writes.rs
++++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
+@@ -506,2 +506,3 @@ pub(crate) fn word_colors(
+ /// format (held raw in an integer format), and no format of YCbCr codes.
++#[cfg(test)]
+ pub(crate) fn input_attachments(
+@@ -510,5 +511,19 @@ pub(crate) fn input_attachments(
+     p: &DeviceProfile,
++) -> BTreeMap<u32, crate::pipeline::sym::SampledType> {
++    bounded_inputs(
++        crate::pipeline::IN_PLACE_COLORS,
++        colors,
++        alpha_to_coverage,
++        p,
++    )
++}
++
++pub(crate) fn bounded_inputs(
++    limit: u32,
++    colors: &[Option<ColorAttachmentDescriptor>],
++    alpha_to_coverage: bool,
++    p: &DeviceProfile,
+ ) -> BTreeMap<u32, crate::pipeline::sym::SampledType> {
+     let words = word_colors(colors, alpha_to_coverage, p);
+-    let bound = crate::pipeline::IN_PLACE_COLORS as usize;
++    let bound = limit.clamp(crate::pipeline::IN_PLACE_COLORS, 8) as usize;
+     let mut out: BTreeMap<u32, crate::pipeline::sym::SampledType> =
+diff --git a/crates/metal2vulkan/src/pipeline/compile.rs b/crates/metal2vulkan/src/pipeline/compile.rs
+index acfb403..16a3c99 100644
+--- a/crates/metal2vulkan/src/pipeline/compile.rs
++++ b/crates/metal2vulkan/src/pipeline/compile.rs
+@@ -2498,3 +2498,4 @@ pub(crate) fn fragment_inputs(
+     if v.input_attachments || v.tile_image_attachments {
+-        out.input_attachments = crate::pipeline::color_writes::input_attachments(
++        out.input_attachments = crate::pipeline::color_writes::bounded_inputs(
++            v.input_attachment_limit,
+             d.color_attachments,

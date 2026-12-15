@@ -265,11 +265,8 @@ MTLFunctionConstantValues *vertexConstants(Bytes table)
                    [descriptor.fragmentFunction.name isEqualToString:@"fixed_frag_lph_cpf"];
     if (generic) {
         MTLPixelFormat format = descriptor.colorAttachments[0].pixelFormat;
-        BOOL needsFiveInputs = format == (MTLPixelFormat)550 &&
-                               descriptor.colorAttachments[1].pixelFormat == format &&
-                               descriptor.colorAttachments[2].pixelFormat != MTLPixelFormatInvalid;
         if (format == MTLPixelFormatBGRA8Unorm || format == (MTLPixelFormat)551 ||
-            format == MTLPixelFormatBGRA10_XR_sRGB || needsFiveInputs) {
+            format == MTLPixelFormatBGRA10_XR_sRGB) {
             if (error) *error = pipelineError(@"This framebuffer format requires a specialized pipeline");
             return nil;
         }

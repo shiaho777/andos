@@ -47,11 +47,17 @@ def build(work, args):
     assets = work / "runtime/assets/reims"
     libs.mkdir(parents=True)
     assets.mkdir(parents=True)
-    run("xcrun", "-sdk", "iphoneos", "metal", "-target", "air64-apple-ios16.5",
-        "-c", HERE / "check.metal", "-o", work / "check.air")
-    run("xcrun", "-sdk", "iphoneos", "metallib", work / "check.air", "-o", assets / "check.metallib")
+    shaders = []
+    for name in ("check", "xr_fetch"):
+        air = work / f"{name}.air"
+        shader = assets / f"{name}.metallib"
+        run("xcrun", "-sdk", "iphoneos", "metal", "-target", "air64-apple-ios16.5",
+            "-c", HERE / f"{name}.metal", "-o", air)
+        run("xcrun", "-sdk", "iphoneos", "metallib", air, "-o", shader)
+        shaders.append(shader)
     run("git", "apply", HERE / "android-region.patch", HERE / "quartz-on-demand.patch", cwd=reims)
     run("git", "apply", HERE / "rgb444-fetch.patch", cwd=work / "metal2vulkan")
+    run("git", "apply", HERE / "input-attachments.patch", cwd=work / "metal2vulkan")
     cxx = build_backend(work, reims, llvm, libs)
     compile_host(idroid, reims, cxx, work / "host.o")
     run(llvm / f"{TARGET}31-clang", "-O2", "-Wall", "-Werror", "-c", HERE / "parent_guard.c", "-o", work / "guard.o")
@@ -66,7 +72,7 @@ def build(work, args):
         segments = [line.split() for line in headers.splitlines() if line.strip().startswith("LOAD ")]
         if not segments or any(int(seg[-1], 16) < 16384 for seg in segments):
             raise ValueError(f"{binary.name} does not support 16 KiB pages")
-    artifacts = [*sorted(libs.glob("*.so")), assets / "check.metallib"]
+    artifacts = [*sorted(libs.glob("*.so")), *shaders]
     if args.guest_kernel:
         bootstrap = work / "bootstrap"
         unpack_bootstrap(args.guest_apk, bootstrap, work)
