@@ -77,9 +77,10 @@ struct RelayQueue {
                 require(entry != pending.end() && entry->second == event.header.seqno, "completion identity");
                 if (rings) rings->complete(mirror, event);
                 pending.erase(entry);
-                fprintf(stderr, "reims host completed id=%llu seq=%llu status=%u error=%u\n",
+                fprintf(stderr, "reims host completed id=%llu seq=%llu status=%u error=%u queue=%llu\n",
                         static_cast<unsigned long long>(event.cb_obj_id),
-                        static_cast<unsigned long long>(event.header.seqno), event.status, event.error_code);
+                        static_cast<unsigned long long>(event.header.seqno), event.status, event.error_code,
+                        static_cast<unsigned long long>(id));
             });
             if (pending.empty() && __atomic_load_n(&tx->consumer, __ATOMIC_ACQUIRE) == posted &&
                 __atomic_load_n(&tx->consumer_idle, __ATOMIC_ACQUIRE) == RGFX_CONSUMER_ASLEEP)

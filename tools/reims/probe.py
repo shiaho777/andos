@@ -461,13 +461,15 @@ def verify_android(out, pipelines=False):
             expected.append(f"reims: XR sRGB {code} linear sample and compute read verified across 1024 pixels")
             expected.append(f"reims: XR sRGB {code} mip count 7 verified 4096 compute and 2048 fragment samples")
             expected.append(f"reims: XR sRGB {code} compute write, in-place update and fragment write verified across 1024 pixels")
+        for code in (553, 555):
+            expected.append(f"reims: XR sRGB {code} mip upload, padded blits and GPU writeback verified across 1024 pixels")
         for code in (551, 553):
             for suffix in ("Xm_A2Xghfc", "Xmw_A3Xghfc"):
                 expected.append(f"reims: QuartzCore generic pipeline created: P0{code}{suffix}")
         if (any(results.count(line) != 1 for line in expected) or "pipeline refused:" in host or
                 "rt-refused-gap" in host or "rt-refused-metal" in host or "rt-refused-translation" in host):
             raise RuntimeError(f"Metal pipeline library verification failed, see {out}")
-        print("Verified 1101 descriptors, RGB444, five-input XR and XR sRGB fetch, trilinear sampling and shader writes, "
+        print("Verified 1101 descriptors, RGB444, five-input XR and XR sRGB fetch, trilinear sampling, writes and transfers, "
               f"{states} QuartzCore generic states and {misses} fallbacks")
     verify_panels(out, results)
     layouts = re.findall(r"reims host (size=\d+ alignment=\d+)", host)
@@ -492,7 +494,7 @@ def verify_android(out, pipelines=False):
         raise RuntimeError(f"Unexpected session reuse, see {log}")
     contexts = dict(re.findall(r"gpu-host: client (\d+): context (\d+) at unit", host))
     closed = dict(re.findall(r"gpu-host: context (\d+) closed \((\d+) queues,", host))
-    remaining_queues = {parent: "1", abrupt: "2", normal: "1"}
+    remaining_queues = {parent: "2" if pipelines else "1", abrupt: "2", normal: "1"}
     for _, client in opened:
         if closed.get(contexts.get(client)) != remaining_queues.get(client, "0"):
             raise RuntimeError(f"Missing context cleanup for client {client}, see {log}")
@@ -523,12 +525,18 @@ def verify_android(out, pipelines=False):
             "reims: IOSurface GPU frame 1 verified", "reims: child normal exited",
             "reims: IOSurface CPU frame 2 and padding verified", "reims: IOSurface GPU frame 2 verified"]:
         raise RuntimeError(f"Unexpected IOSurface readback {frames}, see {out}")
-    completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+)", host)
-    sequences = [1, 1, 2, 3, 1, 2, 3, 2, 3]
+    completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+) queue=([1-9]\d*)", host)
+    sequences = [(0, 1), (1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3), (0, 2), (0, 3)]
     if pipelines:
-        sequences.extend(range(4, 19))
-    if len({c[0] for c in completions}) != len(sequences) or [c[1:] for c in completions] != [
-            (str(i), "0", "0") for i in sequences]:
+        sequences.extend((0, i) for i in range(4, 11))
+        for start, transfer in ((11, 1), (16, 5)):
+            sequences.extend((0, i) for i in range(start, start + 4))
+            sequences.extend((3, i) for i in range(transfer, transfer + 3))
+            sequences.extend([(0, start + 4), (3, transfer + 3)])
+    queues = {}
+    actual = [(queues.setdefault(queue, len(queues)), int(seq)) for _, seq, _, _, queue in completions]
+    if (actual != sequences or host.count("reims host completed ") != len(sequences) or
+            len({c[0] for c in completions}) != len(sequences) or any(c[2:4] != ("0", "0") for c in completions)):
         raise RuntimeError(f"Unexpected command completions {completions}, see {log}")
     expected = ["reims: default=RgfxMetalDevice registry verified", "reims: private texture 64x16 RGBA8",
                 "reims: queue created", "reims: blit verified",

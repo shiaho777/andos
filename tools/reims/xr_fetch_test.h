@@ -1,5 +1,6 @@
 #include "xr_mip_test.h"
 #include "xr_write_test.h"
+#include "xr_transfer_test.h"
 
 static float xrChannel(unsigned code, unsigned x, unsigned y, unsigned lane)
 {
@@ -165,6 +166,7 @@ static BOOL checkXRFetch(id<MTLCommandQueue> queue, id<MTLLibrary> library)
         if (!checkXRFormat(queue, library, xr, formats[i])) return NO;
         if (formats[i] != 550 && !checkXRMips(queue, library, xr, formats[i], 7)) return NO;
         if (formats[i] != 550 && !checkXRWrites(queue, library, writes, formats[i])) return NO;
+        if (formats[i] >= 553 && !checkXRTransfers(queue, writes, formats[i])) return NO;
     }
     return YES;
 }

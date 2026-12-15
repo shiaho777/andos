@@ -14,6 +14,7 @@ static BOOL finish(id<MTLCommandBuffer> command)
 
 #include "xr_mip_test.h"
 #include "xr_write_test.h"
+#include "xr_transfer_test.h"
 
 int main(int argc, const char **argv)
 {
@@ -49,6 +50,7 @@ int main(int argc, const char **argv)
         ok &= checkXRMips(queue, lib, lib, 553, 7);
         ok &= checkXRMips(queue, lib, lib, 555, 7);
         for (unsigned code = 551; code <= 555; code += 2) ok &= checkXRWrites(queue, lib, lib, code);
+        for (unsigned code = 553; code <= 555; code += 2) ok &= checkXRTransfers(queue, lib, code);
         return ok ? 0 : 1;
     }
 }

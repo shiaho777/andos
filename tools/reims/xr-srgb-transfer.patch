@@ -1,0 +1,80 @@
+diff --git a/crates/metal2vulkan-runtime/src/tests/sampled_view.rs b/crates/metal2vulkan-runtime/src/tests/sampled_view.rs
+index 3c7b397..0408eb0 100644
+--- a/crates/metal2vulkan-runtime/src/tests/sampled_view.rs
++++ b/crates/metal2vulkan-runtime/src/tests/sampled_view.rs
+@@ -146,3 +146,4 @@ fn xr_shader_writes_require_integer_storage_and_preserve_sampled_reads() {
+             d.storage_mode = StorageMode::Shared;
+-            assert!(form(&profile, &d, usage).is_err());
++            assert_eq!(form(&profile, &d, usage).is_ok(), codes.holds_metal_bytes());
++            assert!(form(limited.profile(), &d, usage).is_err());
+         }
+@@ -157 +158,37 @@ fn xr_shader_writes_require_integer_storage_and_preserve_sampled_reads() {
+ }
++
++#[test]
++fn packed_xr_supports_sampled_uploads_without_storage_images() {
++    use super::StorageMode;
++    use ash::vk::ImageUsageFlags as U;
++    let (description, profile) = profile("lavapipe");
++    let usage = TextureUsage::SHADER_READ;
++    for (pf, bytes) in [
++        (PixelFormat::BGRA10XRSRGB, 8),
++        (PixelFormat::BGR10XRSRGB, 4),
++    ] {
++        let mut d = TextureDescriptor::new(TextureType::Type2D, pf, 64, 16);
++        d.usage = usage;
++        for mode in [StorageMode::Shared, StorageMode::Private] {
++            d.storage_mode = mode;
++            let plan = form(&profile, &d, usage).expect("sampled XR");
++            let unit = plan.unit.expect("packed texels");
++            assert_eq!(unit.bytes, bytes);
++            assert_eq!(unit.block, [1, 1]);
++            assert!(plan.read && plan.sampled.is_some());
++            assert!(plan
++                .usage
++                .contains(U::SAMPLED | U::TRANSFER_SRC | U::TRANSFER_DST));
++            assert!(!plan.usage.intersects(U::COLOR_ATTACHMENT | U::STORAGE));
++            assert!(form(&profile, &d, usage | TextureUsage::PIXEL_FORMAT_VIEW).is_err());
++            if bytes == 4 {
++                assert!(form(&unsampled(&description), &d, usage).is_err());
++            }
++            d.pixel_format = PixelFormat::RGB10A82PXR10SRGB;
++            assert!(form(&profile, &d, usage).is_err());
++            d.pixel_format = pf;
++        }
++        d.storage_mode = StorageMode::Memoryless;
++        assert!(form(&profile, &d, usage).is_err());
++    }
++}
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index bd0f5c2..7630b95 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -4419,4 +4419,5 @@ fn form(
+     let mut usages = formats::texture_usages(pf, usage);
+-    let xr = shader_xr(pf).is_some();
+-    if xr && usage.contains(TextureUsage::SHADER_WRITE) {
++    let xr = shader_xr(pf);
++    let packed_xr = xr.is_some_and(ExtendedRange::holds_metal_bytes);
++    if xr.is_some() && usage.contains(TextureUsage::SHADER_WRITE) {
+         usages.insert(FormatUsage::StorageImage);
+@@ -4433,12 +4434,14 @@ fn form(
+         .map_err(|_| gap(TextureFormatCause::FormatQuery))?;
+-    let raw_target = mapping.emulation == FormatEmulation::ExtendedRange
+-        && xr
++    let raw_xr = mapping.emulation == FormatEmulation::ExtendedRange
++        && xr.is_some()
+         && d.texture_type == TextureType::Type2D
+         && d.sample_count == 1
+-        && d.storage_mode == StorageMode::Private
++        && (d.storage_mode == StorageMode::Private
++            || (packed_xr && d.storage_mode == StorageMode::Shared))
+         && d.swizzle == TextureSwizzleChannels::DEFAULT
+-        && usage.intersects(TextureUsage::RENDER_TARGET | TextureUsage::SHADER_WRITE)
++        && (usage.intersects(TextureUsage::RENDER_TARGET | TextureUsage::SHADER_WRITE)
++            || (packed_xr && usage.contains(TextureUsage::SHADER_READ)))
+         && (TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE)
+             .contains(usage);
+-    if !raw_target && !viewed(mapping.emulation) {
++    if !raw_xr && !viewed(mapping.emulation) {
+         return Err(gap(TextureFormatCause::Conversion));
