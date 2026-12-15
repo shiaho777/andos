@@ -61,6 +61,20 @@ cd apk/com.hakios.vm
 
 三个进程还会读写[同一张 IOSurface 纹理](reims-vgpu.md#跨进程-iosurface-纹理)。客体在两个子进程退出后分别检查图像、版本号和行尾填充，父进程复用旧纹理回读最新画面。Android 按顺序核对初始图案、两次写回和 GPU 回读记录。IOSurface 在客体内使用像素复制，GPU 数据区的共享映射仍保持原样。
 
+### 排查宿主通信故障
+
+如果虚拟机提前退出，先在启动界面查看失败原因，再执行 `adb logcat -d -s HakiOSMetal`。结束会话时，Android 会保留通信日志前 48 行及后续的错误行。搜索 `reims rpc failure=` 可定位失败的请求。
+
+| 标记 | 含义 |
+| --- | --- |
+| `send_timeout`、`reply_timeout` | 发送请求或等待回复超时 |
+| `closed` | 接收时连接已关闭 |
+| `truncated` | 数据或附带的文件描述符被套接字截断 |
+| `length` | 回复头不完整，或实际长度与声明长度不同 |
+| `send`、`receive` | 其他收发错误，查看同一行的 `errno` |
+
+同一行还会记录客户端编号、操作码、方法编号、请求耗时（`elapsed_ms`）和收发字节数。普通请求的发送与接收各有 25 秒超时，等待 GPU 完成通知的专用连接在绑定后允许一直等待。若只看到画面停顿，不能据此推断通信超时。
+
 ### 验证显示输出
 
 自检将两张 IOSurface 提交给 [iOS 显示驱动](reims-vgpu.md#双图层显示)，先显示底图，再叠加第二个图层。QEMU 和常规启动一样，把客体内存开头的 128 MiB 映射到应用私有的临时文件，启动前删除文件名。Android 从加载器报告的地址映射帧缓冲，用现有的 [SharedScanout](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/SharedScanout.kt) 读取画面。

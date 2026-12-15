@@ -534,7 +534,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             item.getString("id") to Pair(item.getLong("addr"), item.getLong("size"))
         })
         metal.memory.unlink(metal.directory)
-        check(metal.alive()) { "Vulkan 宿主或通信进程提前退出。" }
+        metal.failure()?.let { error(it) }
     }
 
     private fun runMetalGuest(args: List<String>, metal: MetalVm, ram: SharedRam,
@@ -561,7 +561,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             attachMetal(qmp, metal)
             ram.unlink()
             qmp.command("cont")
-            while (!stopped && vm.isAlive && metal.alive()) {
+            while (!stopped && vm.isAlive && metal.failure() == null) {
                 if (serial.isFile) {
                     val text = serial.readText()
                     if ("=== init: done ===" in text || "panic(" in text) break
@@ -571,7 +571,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             val lines = if (serial.isFile) serial.readLines() else emptyList()
             lines.filter { it.startsWith("reims: ") }.forEach { Log.i("HakiOSMetal", it) }
             check(!stopped) { "自检已停止。" }
-            check(metal.alive()) { "Vulkan 宿主或通信进程提前退出。" }
+            metal.failure()?.let { error(it) }
             check(MetalMemory.verified(lines)) { "iOS 客体未通过 Metal 设备、计算、像素或显示提交验证。" }
             val frame = checkNotNull(ram.map(lines.joinToString("\n"))) { "找不到 iOS 共享帧缓冲。" }
             val panel = MetalPanel.capture(frame)
@@ -688,7 +688,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 (ready || pausedAt != null || panicAt != null || SystemClock.elapsedRealtime() < deadline)) {
                 val now = SystemClock.elapsedRealtime()
                 if (panicAt?.let { now - it >= 3000 } == true) break
-                if (metal != null && !metal.alive()) return "Vulkan 宿主或通信进程提前退出。"
+                if (metal != null) metal.failure()?.let { return it }
                 if (ipaPending && state?.ipa?.status == IpaTransfer.Status.RECEIVED) {
                     ipaPending = false
                     onStatus(SessionStatus(if (appSession == null) "iOS 已接收并校验 IPA，正在启动桌面…"

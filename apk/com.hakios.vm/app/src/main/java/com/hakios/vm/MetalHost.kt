@@ -9,7 +9,19 @@ import java.util.concurrent.TimeUnit
 
 internal class UnsupportedMetalDevice(detail: String) : IllegalStateException(detail)
 
-internal class MetalVm(val directory: File, val memory: MetalMemory, val alive: () -> Boolean) {
+internal fun metalBridgeError(lines: Sequence<String>): String {
+    val line = lines.firstOrNull { it.startsWith("reims rpc failure=") }
+    return when (line?.substringAfter("failure=")?.substringBefore(' ')) {
+        "send_timeout" -> "向 Vulkan 宿主发送请求超时。"
+        "reply_timeout" -> "等待 Vulkan 宿主回复超时。"
+        "closed" -> "Vulkan 宿主关闭了通信连接。"
+        "truncated", "length" -> "Vulkan 宿主回复不完整或长度错误。"
+        "send", "receive" -> "与 Vulkan 宿主收发数据失败。"
+        else -> "Metal 通信进程提前退出。"
+    }
+}
+
+internal class MetalVm(val directory: File, val memory: MetalMemory, val failure: () -> String?) {
     fun hasCompletions() = directory.resolve("bridge.log").useLines { lines ->
         lines.any { it.startsWith("reims vm wake=") }
     }
@@ -96,17 +108,23 @@ internal class MetalHost private constructor(private val directory: File, privat
     private fun <T> runBridge(verifySessions: Boolean, action: (MetalVm) -> T): T {
         val trace = directory.resolve("bridge.log")
         val bridge = start("libhakios_metal_check.so", trace, socket.absolutePath, "--vm")
-        val alive = { host.isAlive && bridge.isAlive }
+        fun failure(): String? = when {
+            !host.isAlive -> "Vulkan 宿主提前退出（退出码 ${host.exitValue()}）。"
+            !bridge.isAlive -> trace.useLines { metalBridgeError(it) }
+            else -> null
+        }
         try {
             val deadline = SystemClock.elapsedRealtime() + 10_000
-            while (alive() && SystemClock.elapsedRealtime() < deadline) {
+            while (SystemClock.elapsedRealtime() < deadline) {
+                failure()?.let { error(it) }
                 val ready = trace.useLines { it.firstOrNull { line -> line.startsWith("reims vm ready ") } }
                 if (ready != null) {
                     val memory = MetalMemory.parse(ready)
                     memory.checkFiles(directory)
-                    val result = action(MetalVm(directory, memory, alive))
+                    val result = action(MetalVm(directory, memory, ::failure))
                     if (verifySessions) {
-                        check(alive() && MetalMemory.verifiedSessions(trace.readLines())) {
+                        failure()?.let { error(it) }
+                        check(MetalMemory.verifiedSessions(trace.readLines())) {
                             "Metal 多进程队列、共享事件或资源回收验证失败。"
                         }
                     }
@@ -117,7 +135,13 @@ internal class MetalHost private constructor(private val directory: File, privat
             error("无法连接虚拟机和 Vulkan 宿主。")
         } finally {
             stop(bridge)
-            trace.useLines { lines -> lines.take(48).forEach { Log.i("HakiOSMetal", it.take(512)) } }
+            trace.useLines { lines ->
+                lines.forEachIndexed { index, line ->
+                    if (line.startsWith("reims rpc failure=") || line.startsWith("HakiOS Metal check failed:"))
+                        Log.e("HakiOSMetal", line.take(512))
+                    else if (index < 48) Log.i("HakiOSMetal", line.take(512))
+                }
+            }
         }
     }
 

@@ -6,6 +6,21 @@ import org.junit.Test
 class MetalMemoryTest {
     private val ready = "reims vm ready 12616466432 2097152 12889096192 1069547520 4194304"
 
+    @Test fun bridgeFailuresAfterStartupKeepTheirCause() {
+        val trace = List(80) { "reims vm wake=$it client=2" }
+        val causes = mapOf(
+            "send_timeout" to "发送请求超时", "reply_timeout" to "回复超时",
+            "closed" to "关闭了通信连接", "truncated" to "回复不完整", "length" to "长度错误",
+            "send" to "收发数据失败", "receive" to "收发数据失败"
+        )
+        for ((reason, message) in causes) {
+            val failure = "reims rpc failure=$reason client=2 op=4 selector=0x103 elapsed_ms=25100 bytes=-1 errno=11"
+            assertTrue(metalBridgeError((trace + failure).asSequence()).contains(message))
+        }
+        assertEquals("Metal 通信进程提前退出。", metalBridgeError(trace.asSequence()))
+        assertEquals("Metal 通信进程提前退出。", metalBridgeError(sequenceOf("reims rpc failure=unknown")))
+    }
+
     @Test fun mappedAddressesAndReservedPrefix() {
         val memory = MetalMemory.parse(ready)
         val regions = mapOf("metal-control" to (0x2f0000000L to 2097152L),

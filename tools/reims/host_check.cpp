@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <memory>
 #include <cstddef>
 #include <cstdio>
@@ -81,6 +83,7 @@ struct Link {
             request.op = linkabi::kAttach;
             request.client = attach->client;
             request.key = attach->key;
+            client = attach->client;
             require(!transact(request, {}).result, "attach completion channel");
             timeval forever{};
             require(setsockopt(socketFd, SOL_SOCKET, SO_RCVTIMEO, &forever, sizeof(forever)) == 0,
@@ -153,8 +156,21 @@ struct Link {
         Bytes packet;
         append(packet, request);
         packet.insert(packet.end(), data.begin(), data.end());
-        require(send(socketFd, packet.data(), packet.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(packet.size()),
-                "send request");
+        auto start = std::chrono::steady_clock::now();
+        auto fail = [&](const char *reason, ssize_t bytes, int error = 0) {
+            auto elapsed = std::chrono::steady_clock::now() - start;
+            fprintf(stderr, "reims rpc failure=%s client=%llu op=%u selector=%#x elapsed_ms=%lld bytes=%zd errno=%d\n",
+                    reason, static_cast<unsigned long long>(client), request.op, request.selector,
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()),
+                    bytes, error);
+            exit(1);
+        };
+        ssize_t sent;
+        do {
+            sent = send(socketFd, packet.data(), packet.size(), MSG_NOSIGNAL);
+        } while (sent < 0 && errno == EINTR);
+        if (sent != static_cast<ssize_t>(packet.size()))
+            fail(sent < 0 && errno == EAGAIN ? "send_timeout" : "send", sent, sent < 0 ? errno : 0);
         linkabi::Reply reply{};
         answer.resize(linkabi::kStructMax);
         iovec parts[] = {{&reply, sizeof(reply)}, {answer.data(), answer.size()}};
@@ -164,9 +180,15 @@ struct Link {
         message.msg_iovlen = 2;
         message.msg_control = control;
         message.msg_controllen = sizeof(control);
-        ssize_t n = recvmsg(socketFd, &message, MSG_CMSG_CLOEXEC);
-        require(n >= static_cast<ssize_t>(sizeof(reply)) && !(message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) &&
-                sizeof(reply) + reply.struct_out_size == static_cast<size_t>(n), "truncated reply or timeout");
+        ssize_t n;
+        do {
+            n = recvmsg(socketFd, &message, MSG_CMSG_CLOEXEC);
+        } while (n < 0 && errno == EINTR);
+        if (n < 0) fail(errno == EAGAIN ? "reply_timeout" : "receive", n, errno);
+        if (!n) fail("closed", n);
+        if (message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) fail("truncated", n);
+        if (n < static_cast<ssize_t>(sizeof(reply)) || sizeof(reply) + reply.struct_out_size != static_cast<size_t>(n))
+            fail("length", n);
         auto *header = CMSG_FIRSTHDR(&message);
         if (request.op == linkabi::kOpen) {
             require(header && header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_RIGHTS &&
