@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit
 
 class LayerReplayTest : Instrumentation() {
     private var wifiBridge: String? = null
+    private var userspaceChecks = false
     private var launcherChecks = false
     private var immersiveChecks = false
     private var softwareChecks = false
@@ -60,6 +61,7 @@ class LayerReplayTest : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         wifiBridge = arguments?.getString("wifiBridge")?.also { require(it == "true" || it == "relay") }
+        userspaceChecks = arguments?.getString("userspace") == "true"
         launcherChecks = arguments?.getString("launcher") == "true"
         immersiveChecks = arguments?.getString("immersive") == "true"
         softwareChecks = arguments?.getString("software") == "true"
@@ -104,6 +106,7 @@ class LayerReplayTest : Instrumentation() {
             putString("class", this@LayerReplayTest.javaClass.name)
             putString("test", when {
                 wifiBridge != null -> "verifyAndroidWifiBridge"
+                userspaceChecks -> "verifyUserspace"
                 launcherChecks -> "verifyLauncherChecks"
                 immersiveChecks -> "verifyImmersive"
                 softwareChecks -> "verifySoftwareScanout"
@@ -122,6 +125,10 @@ class LayerReplayTest : Instrumentation() {
         try {
             when {
                 wifiBridge != null -> verifyAndroidWifiBridge(wifiBridge == "relay")
+                userspaceChecks -> {
+                    QemuLauncher(targetContext).verifyUserspace { android.util.Log.i("HakiOSUserspace", it) }
+                    check(!targetContext.noBackupFilesDir.resolve("userspace-probe").exists())
+                }
                 launcherChecks -> verifyLauncherChecks(targetContext)
                 immersiveChecks -> verifyImmersive()
                 softwareChecks -> verifySoftwareScanout()
@@ -144,6 +151,7 @@ class LayerReplayTest : Instrumentation() {
             }
             result.putString("stream", when {
                 wifiBridge != null -> "Wi-Fi state and Android settings request passed"
+                userspaceChecks -> "ARM64 iOS dyld, BSD and pthread Mach IPC passed without KVM"
                 launcherChecks -> "Launch readiness and atomic APFS import checks passed"
                 immersiveChecks -> "Immersive session and touch checks passed"
                 softwareChecks -> "Software scanout pixel checks passed"

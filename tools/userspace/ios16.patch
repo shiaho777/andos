@@ -1,0 +1,102 @@
+diff --git a/kernel/bsd_proc.cpp b/kernel/bsd_proc.cpp
+index 466f9b8..e9a7d0f 100644
+--- a/kernel/bsd_proc.cpp
++++ b/kernel/bsd_proc.cpp
+@@ -14,2 +14,3 @@
+ #include "loader.h"
++#include "vm.h"
+ #include "log.h"
+@@ -229,5 +230,9 @@ Sys proc_info(Ctx&, const uint64_t* a) {
+     }
++    case 0xf:
++      if (self != pid || !vm::range_in_guest(buf, cap)) return Sys::fail(d::EINVAL_);
++      loader::g_cache.image_info = buf;
++      loader::g_cache.image_info_size = cap;
++      return Sys::ok();
+     case 5:   // SETCONTROL
+     case 8:   // DIRTYCONTROL
+-    case 0xf: // SET_DYLD_IMAGES
+     case 0xe: // UDATA_INFO
+diff --git a/kernel/loader.cpp b/kernel/loader.cpp
+index 9e38242..b71e2b7 100644
+--- a/kernel/loader.cpp
++++ b/kernel/loader.cpp
+@@ -59,3 +59,3 @@ const char* cache_guest_path() {
+   static char p[320];
+-  snprintf(p, sizeof p, "%s/dyld_shared_cache_arm64e", g_cache_dir);
++  snprintf(p, sizeof p, "%s/dyld_shared_cache_arm64", g_cache_dir);
+   return p;
+@@ -93,3 +93,3 @@ uint64_t be64(const uint8_t* p) { return (uint64_t(be32(p)) << 32) | be32(p + 4)
+ bool is_cache_file(const char* name) {
+-  static const char kPrefix[] = "dyld_shared_cache_arm64e";
++  static const char kPrefix[] = "dyld_shared_cache_arm64";
+   if (strncmp(name, kPrefix, sizeof kPrefix - 1) != 0) return false;
+@@ -177,6 +177,2 @@ void map_cache_file(const char* host_path, bool first) {
+
+-// The cache's dynamic region: on iOS launchd's dyld builds it and the kernel copies it
+-// next to the cache. Layout (dyld-1378 DynamicRegion, v3): magic[16], FileIdTuple
+-// {fsid_t, fsobj_id_t}, u32 osCryptexPathOffset, u32 cachePathOffset, u64 pad,
+-// u128 systemWideFunctionVariantFlags, u128 processorFunctionVariantFlags; strings after.
+ void make_dynamic_region(const char* guest_dir) {
+@@ -190,3 +186,3 @@ void make_dynamic_region(const char* guest_dir) {
+   auto* p = reinterpret_cast<uint8_t*>(addr);
+-  memcpy(p, "dyld_data    v3", 16);
++  memcpy(p, "dyld_data    v0", 16);
+   uint32_t fsid[2] = {static_cast<uint32_t>(g_cache.dev), 0};
+@@ -609,3 +605,3 @@ const char* shared_cache_dir() {
+     char guest[path::kMax], host[path::kMax];
+-    snprintf(guest, sizeof guest, "%s/dyld_shared_cache_arm64e", d);
++    snprintf(guest, sizeof guest, "%s/dyld_shared_cache_arm64", d);
+     if (path::resolve(guest, true, host) == 0 && access(host, R_OK) == 0) return found = d;
+@@ -629,3 +625,3 @@ void map_shared_cache(const char* guest_dir) {
+   char main_path[path::kMax];
+-  snprintf(main_path, sizeof main_path, "%s/dyld_shared_cache_arm64e", host);
++  snprintf(main_path, sizeof main_path, "%s/dyld_shared_cache_arm64", host);
+   map_cache_file(main_path, true);
+@@ -633,3 +629,3 @@ void map_shared_cache(const char* guest_dir) {
+   while (dirent* e = readdir(d)) {
+-    if (!is_cache_file(e->d_name) || strcmp(e->d_name, "dyld_shared_cache_arm64e") == 0) continue;
++    if (!is_cache_file(e->d_name) || strcmp(e->d_name, "dyld_shared_cache_arm64") == 0) continue;
+     char p[path::kMax];
+@@ -876,2 +872,15 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+         if (!vm::range_in_guest(vmaddr, vmsize)) { close(fd); return 8; }
++        if (filetype == 7) {
++          const uint32_t count = rd<uint32_t>(c + 64);
++          if (count > (size - 72) / 80) { close(fd); return 8; }
++          for (uint32_t index = 0; index < count; ++index) {
++            const uint8_t* section = c + 72 + 80 * index;
++            if (memcmp(section, "__all_image_info", 16)) continue;
++            const uint64_t addr = rd<uint64_t>(section + 32) + slide;
++            const uint64_t bytes = rd<uint64_t>(section + 40);
++            if (addr < vmaddr || bytes > vmsize || addr - vmaddr > vmsize - bytes) { close(fd); return 8; }
++            g_cache.image_info = addr;
++            g_cache.image_info_size = bytes;
++          }
++        }
+         uint64_t mapped = 0;
+diff --git a/kernel/loader.h b/kernel/loader.h
+index 8c27ea0..80bae73 100644
+--- a/kernel/loader.h
++++ b/kernel/loader.h
+@@ -10,2 +10,3 @@ namespace idroid::loader {
+ struct SharedCache {
++  uint64_t image_info = 0, image_info_size = 0;
+   uint64_t base = 0;   // mapped address of the first subcache header
+diff --git a/kernel/mig.cpp b/kernel/mig.cpp
+index 023f7e9..c52d789 100644
+--- a/kernel/mig.cpp
++++ b/kernel/mig.cpp
+@@ -25,2 +25,3 @@
+ #include "proc.h"
++#include "loader.h"
+ #include "memobj.h"
+@@ -490,3 +491,8 @@ uint32_t task_info(int task, int32_t flavor, int32_t* out, uint32_t cap) {
+     }
+-    case 17:  // TASK_DYLD_INFO: all_image_info_addr, size, format (none registered)
++    case 17:
++      if (cap >= 5 && ipc::pid_of_task(task) == proc::self_pid()) {
++        memcpy(out, &loader::g_cache.image_info, 8);
++        memcpy(out + 2, &loader::g_cache.image_info_size, 8);
++        out[4] = 1;
++      }
+       return cap < 5 ? cap : 5;

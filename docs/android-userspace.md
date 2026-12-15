@@ -1,0 +1,48 @@
+# 在 Android 上运行 iOS 用户空间自检
+
+这个实验在 ARM64 Android 上直接运行一个动态链接的 iOS 16.5 Mach-O 程序。它使用 HakiOS 的系统镜像和独立的 [iDroid ikernel](https://github.com/tiann/iDroid/tree/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/kernel) 进程，不启动 QEMU、TCG、KVM 或 XNU。默认构建不含这个后端。
+
+当前入口只运行随 APK 构建的[自检程序](../tools/userspace/probe.c)。它验证以下行为。
+
+1. iOS 的 dyld 加载程序，进程枚举到共享缓存里的 `/usr/lib/libSystem.B.dylib`。
+2. 程序分配内存，用 BSD 文件接口写入、读回、比对并删除一次性的随机字符串。
+3. 主线程分配 Mach 接收权，pthread 工作线程发送带有指定消息号和内容的消息。主线程核对消息、回收线程、释放接收权。
+4. Android 同时检查程序退出码、三项输出和本次随机字符串，再清理临时文件。
+
+这个入口尚不运行 SpringBoard、UIKit 或用户 IPA。现有的安装和打开应用功能仍使用 XNU 虚拟机。通过自检只能确认这组系统接口在当前设备上可用。
+
+## 本机构建
+
+使用 macOS、Xcode、项目的 iPhoneOS 16.5 SDK、Android SDK 中的 NDK 28.2.13676358 和 CMake 3.22.1。APK 本身还需要项目 Gradle 配置中的 NDK。用自己有权使用的文件[生成系统镜像](android-install.md#准备文件)。在仓库根目录执行以下命令，输出目录应尚不存在。
+
+```sh
+python3 tools/userspace/build.py userland/system.apfs out/userspace/runtime
+cd apk/com.hakios.vm
+./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug :app:assembleDebugAndroidTest
+```
+
+[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
+
+## 在手机上验证
+
+安装 `app/build/outputs/apk/debug/app-debug.apk`。从文件选择器导入**构建时使用的同一份** `system.apfs`，再点「无 KVM 用户空间自检（实验）」。手机需在已安装系统镜像之外留出约 2.7 GiB 临时空间。无需 root。测试通过后，界面会显示文件和线程通信结果。要重复自动验证，可在同一个 Android 项目目录执行以下命令。
+
+```sh
+adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w -r -e userspace true com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb logcat -d -s HakiOSUserspace
+```
+
+自动测试要求 `INSTRUMENTATION_CODE: -1` 且临时工作目录已删除。测试读取已安装的 APFS 文件，在应用私有临时目录创建独立根目录，全程不挂载或修改 XNU 虚拟机的数据盘。运行阶段最多等待 30 秒，镜像校验和解压时间另计。如果系统在运行中强行结束应用，下次自检会先删除残留目录。
+
+## 镜像和兼容性边界
+
+- 构建时读取 iOS 16.5（20F66）的 dyld 和 ARM64 缓存。APK 仅携带文件索引、摘要和需要适配的指令位置，不携带 Apple 系统文件。当前索引要求 HakiOS 生成的连续 zlib 资源分支及 v2 重定位表。
+- 文件偏移随构建变化。即使系统版本相同，整盘 SHA-256 不一致也会拒绝运行。镜像变化后，用新目录重新生成索引和 APK。
+- [Android 端](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/UserspaceCache.kt)检查分块表、长度和每个原始文件的 SHA-256，在临时副本内将线程指针读取适配到运行时的 x18，并按零偏移解析 v2 指针链。原始 APFS 文件保持只读。
+- [运行时补丁](../tools/userspace/ios16.patch)选择 arm64 缓存和 dyld v0 动态配置，读取动态链接器的 `__all_image_info` 段信息，支持当前任务通过 `TASK_DYLD_INFO` 查询和 `proc_info` 更新它。运行时尚未完整模拟 iOS 16.5 的设备身份与所有系统调用。
+- 已在没有 `/dev/kvm` 的 API 35 ARM64 Android 模拟器、4 KiB 宿主页上验证。尚未覆盖 Android 真机、16 KiB 宿主页或其他 iOS 版本。仅使用自己信任的镜像，用户空间进程与应用使用同一 Android UID。
+
+## 源码和许可
+
+ikernel 基于 iDroid 提交 `b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5`，版权归 iDroid 作者，适用 [GPL-3.0-or-later](../tools/userspace/LICENSE.iDroid)。本地补丁采用相同许可。生成的 APK 在 `assets/userspace` 中保留许可证、补丁和源码版本。仓库未提交编译后的 ikernel 或 iOS 镜像。此流程用于本地实验，对外分发前还需核对完整对应源码和第三方组件的分发条件。

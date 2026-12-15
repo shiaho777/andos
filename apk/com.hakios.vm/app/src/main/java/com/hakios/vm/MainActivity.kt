@@ -109,6 +109,7 @@ class MainActivity : Activity() {
         setup.test.setOnClickListener { boot(false) }
         setup.compatibility.setOnClickListener { refreshReadiness(true) }
         setup.metalBoard.setOnClickListener { boot(true, mode = RenderMode.METAL) }
+        setup.userspace.setOnClickListener { probeUserspace() }
         setup.metal.setOnClickListener { probeMetal(false) }
         setup.guestMetal.setOnClickListener { probeMetal(true) }
         setup.avf.setOnClickListener { probeAvf() }
@@ -356,6 +357,27 @@ class MainActivity : Activity() {
                 "启动失败：${error.message}"
             }
             finishRun(result)
+        }
+    }
+
+    private fun probeUserspace() {
+        checking = true
+        updateControls()
+        executor.execute {
+            val result = runCatching {
+                launcher.verifyUserspace { text -> runOnUiThread { if (!isDestroyed) setup.status(text) } }
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                checking = false
+                result.onSuccess {
+                    setup.status("无 KVM 自检通过。iOS 程序已完成动态链接、文件读写和跨线程 Mach 消息收发。")
+                }.onFailure {
+                    Log.w("HakiOSUserspace", "Probe failed", it)
+                    setup.status("用户空间自检失败 · ${it.message ?: it.javaClass.simpleName}", true)
+                }
+                updateControls()
+            }
         }
     }
 

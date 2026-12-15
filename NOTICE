@@ -3,6 +3,8 @@ Third-party components in or used by HakiOS
 
 In the repository:
 
+- tools/userspace/ios16.patch adapts iDroid ikernel, Copyright (C) 2026 the iDroid authors.
+  The patch and ikernel are GPL-3.0-or-later. See tools/userspace/LICENSE.iDroid.
 - XNU (Apple): the kernel sources are fetched by xnu/apply.sh from github.com/apple-oss-distributions/xnu;
   our patch and files are a derivative work under the Apple Public Source License 2.0 (LICENSE.APSL).
 - libdeflate (Eric Biggers), xnu/files/bsd/miscfs/apfs/libdeflate/: MIT, see its COPYING.

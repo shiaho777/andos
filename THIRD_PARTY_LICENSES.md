@@ -10,6 +10,7 @@ This supersedes the summary in `NOTICE`, which stays as the short, canonical lis
 
 | Component | Path | Origin | License | Notes |
 |---|---|---|---|---|
+| iDroid runtime adaptation | `tools/userspace/ios16.patch` | [iDroid kernel](https://github.com/tiann/iDroid/tree/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/kernel) | [GPL-3.0-or-later](tools/userspace/LICENSE.iDroid) | Optional local Android build for iOS 16.5 |
 | XNU modifications | `xnu/hakios.patch`, `xnu/files/` | derivative of Apple XNU | APSL 2.0 (`LICENSE.APSL`) | base tag `xnu-8796.121.2`, fetched by `xnu/apply.sh` |
 | libdeflate | `xnu/files/bsd/miscfs/apfs/libdeflate/` | Eric Biggers | MIT | see its `COPYING` |
 | libzbitmap | `xnu/files/bsd/miscfs/apfs/libzbitmap/`, `xnu-deps/build/lzbitmap/` | Corellium LLC (port of eafer/libzbitmap) | GPL-2.0+ OR MIT | used under MIT |
@@ -27,6 +28,7 @@ This supersedes the summary in `NOTICE`, which stays as the short, canonical lis
 
 | Component | Fetched by | Origin | License |
 |---|---|---|---|
+| ikernel | `tools/userspace/build.py` | [iDroid](https://github.com/tiann/iDroid/tree/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5) | GPL-3.0-or-later |
 | iOS 16.5 IPSW (user space of the system image) | `sysimage/fetch.sh` | Apple | Apple's — user supplies, user's own copy |
 | iPhoneOS 16.5 SDK | `xnu-deps/setup.sh` (github.com/theos/sdks) | Apple (headers) via theos | Apple's / theos |
 | Apple open sources (AvailabilityVersions, libdispatch, libpthread, cctools, bootstrap_cmds) | `xnu-deps/setup.sh` | Apple | APSL 2.0 |

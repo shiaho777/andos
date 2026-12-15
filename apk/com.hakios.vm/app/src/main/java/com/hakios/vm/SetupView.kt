@@ -53,6 +53,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
     val cancel = action("取消安装")
     val test = action(context.getString(R.string.xnu_self_test))
     val compatibility = action("兼容性自检")
+    val userspace = action("无 KVM 用户空间自检（实验）")
     val metal = action("Metal → Vulkan 宿主自检").apply { if (!BuildConfig.METAL_HOST) visibility = GONE }
     val metalBoard = action("使用 Metal 启动 iOS（实验）").apply { if (!BuildConfig.METAL_BOARD) visibility = GONE }
     val guestMetal = action("iOS Metal 计算与显示自检").apply { if (!BuildConfig.METAL_GUEST) visibility = GONE }
@@ -131,7 +132,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         meter.progressTintList = ColorStateList.valueOf(primary)
         column.addView(meter, row(14))
         column.addView(progress, row(6))
-        for (button in listOf(choose, install, start, secondary, cancel, apps, cancelIpa)) column.addView(button, row(12))
+        for (button in listOf(choose, install, start, userspace, secondary, cancel, apps, cancelIpa)) column.addView(button, row(12))
         column.addView(notice, row(12))
         column.addView(message, row(12))
         column.addView(metalPreview, row(12).apply { height = dp(180) })
@@ -247,7 +248,9 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         install.visibility = if (reviewing) VISIBLE else GONE
         install.isEnabled = idle && enough
         install.text = if (hasImage) "确认替换" else "开始安装"
-        start.visibility = if (ready) VISIBLE else GONE
+        userspace.visibility = if (BuildConfig.USERSPACE && ready) VISIBLE else GONE
+        userspace.isEnabled = idle && ready
+        start.visibility = if (ready && (!BuildConfig.USERSPACE || state?.runtimeAvailable == true)) VISIBLE else GONE
         start.isEnabled = idle && state != null && state.iosIssue == null
         secondary.visibility = if (ready || reviewing) VISIBLE else GONE
         secondary.isEnabled = idle
@@ -265,6 +268,8 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         notice.text = when {
             !enough -> "存储空间不足，请释放空间后重试。"
             state == null && !checking -> "未能检查设备，请在高级选项中重新自检。"
+            BuildConfig.USERSPACE && ready && (state?.runtimeAvailable != true || state.kvmIssue != null) ->
+                "可以运行用户空间自检。启动完整 iOS 桌面仍需虚拟机和 KVM。"
             state?.runtimeAvailable == false -> state.xnuIssue
             state?.kvmIssue != null -> if (ready) "启动 iOS 需要 KVM。请在高级选项中查看自检结果。"
                 else "这台设备暂时无法使用 KVM，可以安装镜像，但无法启动 iOS。"
@@ -288,7 +293,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         metal.isEnabled = idle && !reviewing
         guestMetal.isEnabled = idle && ready && state?.runtimeAvailable == true
         avf.isEnabled = idle && state != null && state.avfIssue == null && !reviewing
-        for (button in listOf(choose, install, start, secondary, cancel, apps, compatibility, metalBoard, metal, guestMetal, test, avf)) {
+        for (button in listOf(choose, install, start, userspace, secondary, cancel, apps, compatibility, metalBoard, metal, guestMetal, test, avf)) {
             button.alpha = if (button.isEnabled) 1f else .48f
         }
     }

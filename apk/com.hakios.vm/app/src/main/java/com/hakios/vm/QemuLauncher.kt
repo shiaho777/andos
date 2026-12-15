@@ -82,6 +82,11 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         listOfNotNull(internalImage, context.getExternalFilesDir(null)?.resolve("system.apfs"))
             .firstOrNull { ImageInstaller.installedSize(it) != null }
 
+    internal fun verifyUserspace(progress: (String) -> Unit = {}) = synchronized(runtimeLock) {
+        val disk = checkNotNull(findSystemImage()) { "请先安装系统镜像。" }
+        UserspaceRuntime.verify(context, disk, progress)
+    }
+
     internal fun installedApps(cancelled: () -> Boolean): List<SavedApp> = synchronized(runtimeLock) {
         val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
         val image = SystemImage(disk, cancelled = cancelled)

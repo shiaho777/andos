@@ -8,6 +8,7 @@ dependencies {
 }
 
 val qemuRuntime = providers.gradleProperty("hakiosQemuRuntime").map { file(it) }
+val userspaceRuntime = providers.gradleProperty("hakiosUserspaceRuntime").map { file(it) }
 val metalRuntime = providers.gradleProperty("hakiosMetalRuntime").map { file(it) }
 val metalLibraries = listOf("libreims_vgpu", "libreims_vgpu_compile", "libhakios_metal_host", "libhakios_metal_check")
 val guestGpuRegistry = providers.gradleProperty("hakiosGuestGpuRegistry").map { file(it) }
@@ -32,6 +33,7 @@ android {
         versionCode = 4
         versionName = "0.4"
         buildConfigField("boolean", "GUEST_GPU", (qemuRuntime.isPresent && guestGpuRegistry.isPresent).toString())
+        buildConfigField("boolean", "USERSPACE", userspaceRuntime.isPresent.toString())
         buildConfigField("boolean", "METAL_HOST", metalRuntime.isPresent.toString())
         buildConfigField("boolean", "METAL_GUEST", (qemuRuntime.isPresent &&
             metalRuntime.orNull?.resolve("assets/reims/guest.bin")?.isFile == true).toString())
@@ -50,6 +52,13 @@ android {
         java.exclude("**/HakiosHost.java")
         jniLibs.setSrcDirs(emptyList<String>())
         if (qemuRuntime.isPresent || metalRuntime.isPresent) jniLibs.srcDir(scanoutLibraries)
+        userspaceRuntime.orNull?.let { runtime ->
+            for (asset in listOf("index.json", "probe", "LICENSE", "ios16.patch"))
+                require(runtime.resolve("assets/userspace/$asset").isFile) { "Missing userspace asset $asset" }
+            require(runtime.resolve("jniLibs/arm64-v8a/libhakios_userspace.so").isFile)
+            jniLibs.srcDir(runtime.resolve("jniLibs"))
+            assets.srcDir(runtime.resolve("assets"))
+        }
         metalRuntime.orNull?.let { runtime ->
             val libraries = runtime.resolve("jniLibs/arm64-v8a")
             for (library in metalLibraries) {
@@ -66,6 +75,7 @@ android {
         }
     }
     packaging.jniLibs.useLegacyPackaging = true
+    if (userspaceRuntime.isPresent) packaging.jniLibs.keepDebugSymbols.add("**/libhakios_userspace.so")
     if (metalRuntime.isPresent) {
         packaging.jniLibs.keepDebugSymbols.addAll(metalLibraries.map { "**/$it.so" })
     }
