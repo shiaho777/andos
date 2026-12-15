@@ -28,7 +28,7 @@ def icon(size):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
 
 
-def build_orbit(output, sdk, extra_args=()):
+def build_orbit(output, sdk):
     here = Path(__file__).resolve().parent
     with TemporaryDirectory() as work:
         bundle = Path(work) / "Payload/Orbit.app"
@@ -44,7 +44,7 @@ def build_orbit(output, sdk, extra_args=()):
         (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
         subprocess.run(["xcrun", "clang", "-target", "arm64-apple-ios16.0", "-isysroot", sdk,
                         "-fobjc-arc", "-framework", "Foundation", "-framework", "UIKit", "-framework", "CoreGraphics",
-                        *extra_args, "-o", bundle / "Orbit", here / "Orbit.m"], check=True)
+                        "-o", bundle / "Orbit", here / "Orbit.m"], check=True)
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", bundle], check=True)
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", bundle], check=True)
         output.parent.mkdir(parents=True, exist_ok=True)

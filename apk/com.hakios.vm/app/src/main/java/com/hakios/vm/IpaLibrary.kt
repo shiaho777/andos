@@ -40,11 +40,45 @@ internal class IpaLibrary(private val folder: File) {
         val info = bundle.info
         val bytes = temp.length()
 
-        fun unpackForUserspace(root: File, expectedId: String, expectedDigest: String): String {
+        private fun checkStaged(expectedId: String, expectedDigest: String) {
             require(info.id == expectedId && sha256 == expectedDigest) { "用户空间应用包与构建记录不匹配。" }
             check(temp.length() == bytes && temp.inputStream().use { IpaTransfer.hash(it) { false }.hex() } == sha256) {
                 "用户空间应用包已变化。"
             }
+        }
+
+        fun unpackImported(root: File, store: IpaLibrary, selected: IpaSelection, trustedDigest: String): String {
+            checkStaged(selected.id, trustedDigest)
+            require(!selected.install)
+            val source = synchronized(lock) {
+                val saved = store.target(info.id)
+                check(saved.isFile) { "未找到匹配的无 KVM 示例应用包。" }
+                saved.inputStream()
+            }
+            val staged = source.use { prepare(it, InstallRequest()) }
+            return staged.use { candidate ->
+                require(candidate.sha256 == selected.sha256) { "所选 IPA 已变更，请重新选择。" }
+                require(matchesContents(candidate)) { "该 IPA 的文件与已验证的示例版本不同，无法在无 KVM 模式下运行。" }
+                candidate.unpackForUserspace(root, info.id, selected.sha256)
+            }
+        }
+
+        private fun matchesContents(candidate: Pending): Boolean {
+            fun ZipFile.hash(entry: ZipEntry) = getInputStream(entry).use { IpaTransfer.hash(it) { false } }
+
+            ZipFile(temp).use { trusted ->
+                ZipFile(candidate.temp).use { imported ->
+                    return trusted.size() == imported.size() && trusted.entries().asSequence().all { entry ->
+                        val other = imported.getEntry(entry.name) ?: return@all false
+                        other.name == entry.name && other.size == entry.size &&
+                            trusted.hash(entry).contentEquals(imported.hash(other))
+                    }
+                }
+            }
+        }
+
+        fun unpackForUserspace(root: File, expectedId: String, expectedDigest: String): String {
+            checkStaged(expectedId, expectedDigest)
             val prefix = "Payload/${bundle.directory}/"
             val path = "Applications/${bundle.directory}"
             val output = root.resolve(path)

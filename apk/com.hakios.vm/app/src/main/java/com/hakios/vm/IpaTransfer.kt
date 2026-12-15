@@ -4,6 +4,7 @@ import java.io.DataInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -187,7 +188,7 @@ internal class IpaTransfer private constructor(disk: File, private val input: Fi
             }
         }
 
-        fun hash(input: FileInputStream, cancelled: () -> Boolean): ByteArray {
+        fun hash(input: InputStream, cancelled: () -> Boolean): ByteArray {
             val digest = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(256 * 1024)
             while (true) {

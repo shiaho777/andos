@@ -37,7 +37,14 @@ def digest(path):
     return h.hexdigest()
 
 
-WINDOW_ARGS = ("-framework", "CoreFoundation", "-framework", "QuartzCore", HERE / "UIKitMain.m")
+def build_window(sdk, output):
+    run("xcrun", "clang", "-target", "arm64-apple-ios16.5", "-isysroot", sdk,
+        "-Wall", "-Wextra", "-Werror", "-O2", "-fobjc-arc", "-dynamiclib",
+        "-framework", "Foundation", "-framework", "UIKit", "-framework", "CoreGraphics",
+        "-framework", "CoreFoundation", "-framework", "QuartzCore",
+        "-install_name", "/Library/HakiOS/HakiOSWindow.dylib", HERE / "UIKitMain.m", "-o", output)
+    run("codesign", "--force", "--sign", "-", "--timestamp=none", output)
+    run("codesign", "--verify", "--strict", output)
 
 
 def build_atlas(sdk, work, output):
@@ -51,7 +58,7 @@ def build_atlas(sdk, work, output):
     shutil.copyfile(HERE / "route.json", app / "route.json")
     run("xcrun", "clang", "-target", "arm64-apple-ios16.5", "-isysroot", sdk,
         "-Wall", "-Wextra", "-Werror", "-O2", "-fobjc-arc", "-framework", "Foundation",
-        "-framework", "UIKit", "-framework", "CoreGraphics", *WINDOW_ARGS,
+        "-framework", "UIKit", "-framework", "CoreGraphics", "-framework", "QuartzCore",
         HERE / "Atlas.m", HERE / "AtlasView.m", "-o", app / "Atlas")
     run("codesign", "--force", "--sign", "-", "--timestamp=none", app)
     run("codesign", "--verify", "--strict", app)
@@ -203,11 +210,14 @@ def main():
         run("xcrun", "clang", "-target", "arm64-apple-ios16.5", "-isysroot", args.sdk,
             "-Wall", "-Wextra", "-Werror", "-O2", HERE / "probe.c", "-o", assets / "probe")
         run("codesign", "-s", "-", "-f", assets / "probe")
+        window = assets / "HakiOSWindow.dylib"
+        build_window(args.sdk, window)
         build_atlas(args.sdk, work, assets / "Atlas.ipa")
         build_orbit = runpy.run_path(str(REPO / "tools/android/fixtures/build_orbit.py"))["build_orbit"]
-        build_orbit(assets / "Orbit.ipa", args.sdk, WINDOW_ARGS)
+        build_orbit(assets / "Orbit.ipa", args.sdk)
         index = index_image(args.image)
         index["kernel"] = digest(kernel)
+        index["window"] = digest(window)
         index["atlas"] = digest(assets / "Atlas.ipa")
         index["orbit"] = digest(assets / "Orbit.ipa")
         (assets / "index.json").write_text(json.dumps(index, separators=(",", ":")) + "\n")

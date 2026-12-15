@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit
 
 internal object UserspaceRuntime {
     private const val TAG = "HakiOSUserspace"
+    private const val WINDOW = "/Library/HakiOS/HakiOSWindow.dylib"
     private const val CACHE = "System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/"
     private val cacheFile = Regex("""dyld_shared_cache_arm64(?:\.\d+(?:\.dyld(?:data|linkedit))?)?""")
 
@@ -19,8 +20,11 @@ internal object UserspaceRuntime {
         "System/Library/Fonts/LanguageSupport/PingFang.ttc"
     )
 
-    fun verify(context: Context, disk: File, panel: WindowPanel?, progress: (String) -> Unit): Map<WindowApp, String> {
+    fun verify(context: Context, disk: File, panel: WindowPanel?, selected: IpaSelection?,
+               progress: (String) -> Unit): Map<WindowApp, String> {
         check(BuildConfig.USERSPACE) { "此构建未包含用户空间运行时。" }
+        val apps = if (panel == null) WindowApp.entries else listOf(panel.app)
+        require(selected == null || apps.any { it.bundle == selected.id }) { "该应用尚未通过无 KVM 兼容性验证。" }
         val kernel = File(context.applicationInfo.nativeLibraryDir, "libhakios_userspace.so")
         check(kernel.canExecute()) { "需要 ARM64 用户空间运行时。" }
         val work = context.noBackupFilesDir.resolve("userspace-probe")
@@ -41,12 +45,28 @@ internal object UserspaceRuntime {
             context.assets.open("userspace/probe").use { input ->
                 root.resolve("usr/bin/probe").outputStream().use { input.copyTo(it) }
             }
+            val window = root.resolve(WINDOW.removePrefix("/"))
+            check(window.parentFile!!.mkdirs())
+            context.assets.open("userspace/HakiOSWindow.dylib").use { input ->
+                window.outputStream().use { input.copyTo(it) }
+            }
+            check(window.inputStream().use { IpaTransfer.hash(it) { false }.hex() } == index.getString("window")) {
+                "UIKit 窗口运行库与构建记录不匹配。"
+            }
             val library = IpaLibrary(work.resolve("packages"))
-            val apps = if (panel == null) WindowApp.values() else arrayOf(panel.app)
             val executables = apps.associateWith { app ->
                 context.assets.open("userspace/${app.title}.ipa").use { input ->
                     library.prepare(input, InstallRequest()).use { pending ->
-                        pending.unpackForUserspace(root, app.bundle, index.getString(app.key))
+                        val digest = index.getString(app.key)
+                        if (selected == null || app.bundle != selected.id) {
+                            pending.unpackForUserspace(root, app.bundle, digest)
+                        } else {
+                            progress("正在核对导入的 ${app.title} 和示例版本…")
+                            val store = IpaLibrary(context.noBackupFilesDir.resolve("ipa"))
+                            pending.unpackImported(root, store, selected, digest).also {
+                                Log.i(TAG, "Imported ${selected.id} verified ${selected.sha256}")
+                            }
+                        }
                     }
                 }
             }
@@ -121,7 +141,9 @@ internal object UserspaceRuntime {
         val name = executable.substringAfterLast('/')
         val log = work.resolve("probe.log")
         val command = mutableListOf(kernel.absolutePath, "--root", root.absolutePath)
-        if (viewport != null) command.addAll(listOf("-e", "HAKIOS_VIEWPORT=$viewport"))
+        if (viewport != null) {
+            command.addAll(listOf("-e", "HAKIOS_VIEWPORT=$viewport", "-e", "DYLD_INSERT_LIBRARIES=$WINDOW"))
+        }
         val process = ProcessBuilder(command + listOf(executable, token))
             .directory(work).redirectErrorStream(true).redirectOutput(log).start()
         try {

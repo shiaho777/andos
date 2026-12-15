@@ -2,25 +2,25 @@
 
 这个实验在 ARM64 Android 上直接运行动态链接的 iOS 16.5 Mach-O 程序。它使用 HakiOS 的系统镜像和独立的 [iDroid ikernel](https://github.com/tiann/iDroid/tree/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/kernel) 进程，不启动 QEMU、TCG、KVM 或 XNU。默认构建不含这个后端。
 
-手动运行时可选择两个内置应用之一。自动测试会在同一个临时系统目录内依次启动两个应用，分别核对结果。
+手动运行时可选择内置示例，也可从应用包列表运行内容匹配的导入包。自动测试会在同一个临时系统目录内依次启动两个应用，分别核对结果。
 
 | 应用 | 窗口尺寸 | 可验证的行为 |
 |---|---|---|
 | [Atlas](../tools/userspace/Atlas.m) | 336 × 392 点 | 读取中文路线，显示 4.15 公里，切换「开始徒步」和「结束徒步」 |
 | [Orbit](../tools/android/fixtures/Orbit.m) | 375 × 812 点 | 点按「Tap to launch」，背景从靛蓝变成青绿，按钮变为「In orbit」。再次点按恢复 |
 
-此入口只接收随 APK 构建并通过摘要校验的示例。现有 IPA 库、用户导入的应用和 SpringBoard 仍走 XNU 虚拟机。
+无 KVM 路径仅支持上表中的两个已验证版本。其他应用的安装、启动和 SpringBoard 仍走 XNU 虚拟机。
 
 ## 程序与窗口如何启动
 
-1. Android 从 APK 读取所选应用包，复用 IPA 导入校验，另行核对包标识和构建时记录的 SHA-256。通过后只解压 `Payload` 下的应用目录。自检不读写手机上的 IPA 库。
+1. Android 核对 APK 内示例的应用标识和构建时记录的 SHA-256。使用导入包时还会核对所选文件的 SHA-256，逐项比对内容后才将导入包的 `Payload` 应用目录解压到临时目录。
 2. [C 自检程序](../tools/userspace/probe.c)通过 dyld 加载共享缓存中的 libSystem，用 BSD 文件接口写入并读回随机字符串，再让 pthread 工作线程向主线程发送 Mach 消息。Android 核对退出码、阶段输出和随机值。
-3. 每个应用由独立进程运行。应用的 `main` 调用 `UIApplicationMain`，实验构建在链接时使用[项目的兼容实现](../tools/userspace/UIKitMain.m)。它在主屏幕尺寸为空时提供指定的逻辑尺寸和 2 倍缩放，调用 iOS 16.5 的私有接口 `UIApplicationInstantiateSingleton` 创建 UIApplication，并根据应用传入的类名构造委托。
+3. 每个应用由独立进程运行。应用的 `main` 仍调用 UIKit 的 `UIApplicationMain`。Android 校验独立的 [HakiOSWindow.dylib](../tools/userspace/UIKitMain.m)，将它放到临时 iOS 根目录，仅为所选示例进程加载。该库负责在缺少 backboardd 的环境中接管窗口启动。它在主屏幕尺寸为空时提供指定的逻辑尺寸和 2 倍缩放，调用 iOS 16.5 的私有接口 `UIApplicationInstantiateSingleton` 创建 UIApplication，并根据应用传入的类名构造委托。
 4. 委托在 `application:didFinishLaunchingWithOptions:` 内创建 UIWindow，设置根控制器并显示窗口。兼容入口检查窗口和控制器，驱动主线程的 CFRunLoop，退出时调用委托已实现的失活、转入后台和终止回调。Android 核对窗口尺寸、包标识、请求随机值及进程的退出记录。
 
 [Atlas 界面](../tools/userspace/AtlasView.m)由 Core Graphics、UILabel 和 UIButton 绘制。应用从 NSBundle 读取[路线数据](../tools/userspace/route.json)，在 NSOperationQueue 上合计距离，使用 Foundation 原子写入 JSON 报告并读回。Android 另行核对请求值、应用标识和「江湾 → 竹林 → 山顶 · 4150 米」。
 
-Orbit 复用了虚拟机安装测试的同一份 Objective-C 源码。单独运行 `tools/android/fixtures/build_orbit.py` 仍生成调用系统入口的虚拟机版本。该版本直接放到当前用户空间环境会因缺少 backboardd 退出，两个版本的 IPA 不能互换。
+Orbit 与虚拟机安装测试使用同一个[构建脚本](../tools/android/fixtures/build_orbit.py)。IPA 内不链接 HakiOS 窗口运行库。两个后端可以共享同一份包，虚拟机内仍由系统 UIKit 启动应用。
 
 ## 显示和输入
 
@@ -38,16 +38,34 @@ cd apk/com.hakios.vm
 ./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。旧版运行时目录缺少新版窗口入口或 `Orbit.ipa`，升级时请在新目录生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
+[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。旧版运行时目录缺少 `HakiOSWindow.dylib`，升级时请在新目录生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
 
 ## 在手机上验证
 
-安装 `app/build/outputs/apk/debug/app-debug.apk`。从文件选择器导入**构建时使用的同一份** `system.apfs`，再点「无 KVM · 运行示例应用（实验）」并选择 Atlas 或 Orbit。手机需在已安装系统镜像之外留出约 2.7 GiB 临时空间。无需 root。在窗口内点按按钮切换状态，点「返回 HakiOS」查看自检结果。切到后台或连续 120 秒没有点按时，窗口也会关闭。要重复自动验证，可在同一个 Android 项目目录执行以下命令。
+安装 `app/build/outputs/apk/debug/app-debug.apk`。从文件选择器导入**构建时使用的同一份** `system.apfs`，再点「无 KVM · 运行示例应用（实验）」并选择 Atlas 或 Orbit。手机需在已安装系统镜像之外留出约 2.7 GiB 临时空间。无需 root。在窗口内点按按钮切换状态，点「返回 HakiOS」查看自检结果。切到后台或连续 120 秒没有点按时，窗口也会关闭。
+
+### 从 IPA 应用包列表启动
+
+1. 将构建目录中的 `assets/userspace/Orbit.ipa` 或 `assets/userspace/Atlas.ipa` 复制到手机。也可使用之前用于虚拟机安装测试的同版本 Orbit。
+2. 在首页点「管理 IPA 应用包」，选择文件并确认导入，再点「核对并运行 · 无 KVM（实验）」。此操作不会安排虚拟机安装或改动已有的安装计划。
+3. 验证通过后运行导入的副本。退出后临时系统目录会被删除，应用包仍保留在列表中。
+
+按钮按应用标识显示。启动时还会检查整个归档的条目数、每个条目的完整路径、大小和解压内容的 SHA-256。允许 ZIP 时间戳、排列顺序和压缩方式不同。主程序、资源或签名发生变化，即使包名和版本号相同也会拒绝运行。此时可用当前构建输出的 IPA 再试。校验失败会直接报告错误。
+
+### 自动验证
+
+在同一个 Android 项目目录执行以下命令。
 
 ```sh
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w -r -e userspace true com.hakios.vm.test/com.hakios.vm.LayerReplayTest
 adb logcat -d -s HakiOSUserspace
+```
+
+导入 Orbit 后，可加上 `userspaceIpa` 参数，验证应用库中的文件在运行前后保持一致。测试仍会运行内置的 Atlas。若要验证导入的 Atlas，将应用标识改为 `org.hakios.atlas`。
+
+```sh
+adb shell am instrument -w -r -e userspace true -e userspaceIpa org.hakios.orbit com.hakios.vm.test/com.hakios.vm.LayerReplayTest
 ```
 
 自动测试要求两个应用各完成四帧校验并退出。日志应包含两组 `UIKit window` 和 `UIKit shutdown` 记录，每组随机值一致。测试结果须为 `INSTRUMENTATION_CODE: -1` 且临时工作目录已删除。测试读取已安装的 APFS 文件，在应用私有临时目录创建独立根目录，全程不挂载或修改 XNU 虚拟机的数据盘。每帧最多等待 15 秒，关闭输入后最多等待 30 秒让进程退出，镜像校验和解压时间另计。如果系统在运行中强行结束应用，下次自检会先删除残留目录。

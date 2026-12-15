@@ -41,9 +41,11 @@ class IpaLibraryTest {
     private val arm = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
         .putInt(0xfeedfacf.toInt()).putInt(0x0100000c).putInt(0).putInt(2).array()
 
-    private fun ipa(info: ByteArray = xml.toByteArray(), exe: ByteArray = arm, extra: String? = null) =
+    private fun ipa(info: ByteArray = xml.toByteArray(), exe: ByteArray = arm, extra: String? = null,
+                    comment: String = "") =
         ByteArrayOutputStream().apply {
             ZipOutputStream(this).use { stream ->
+                stream.setComment(comment)
                 fun add(path: String, data: ByteArray) {
                     stream.putNextEntry(ZipEntry(path))
                     stream.write(data)
@@ -57,6 +59,62 @@ class IpaLibraryTest {
         }.toByteArray()
 
     private fun stage(bytes: ByteArray) = store.prepare(bytes.inputStream(), InstallRequest())
+
+    private fun savedCopy(bytes: ByteArray): IpaSelection {
+        stage(bytes).use { it.save() }
+        return store.select(store.items().single()) { false }
+    }
+
+    @Test fun userspaceAcceptsMatchingContentsWithDifferentZipMetadata() {
+        val saved = ipa(comment = "VM build")
+        val selected = savedCopy(saved)
+        val guest = folder.newFolder("guest")
+        val scratch = IpaLibrary(folder.newFolder("scratch"))
+        scratch.prepare(ipa().inputStream(), InstallRequest()).use { sample ->
+            assertNotEquals(sample.sha256, selected.sha256)
+            val path = sample.unpackImported(guest, store, selected, sample.sha256)
+            assertEquals("/Applications/Orbit.app/Orbit", path)
+            assertArrayEquals(arm, guest.resolve(path.removePrefix("/")).readBytes())
+        }
+        assertArrayEquals(saved, store.items().single().file.readBytes())
+        assertTrue(scratch.items().isEmpty())
+    }
+
+    @Test fun userspaceRejectsSubstitutedCodeResourcesAndExtraEntries() {
+        val guest = folder.newFolder("guest")
+        for (saved in listOf(
+            ipa(exe = arm.clone().apply { this[31] = 1 }),
+            ipa(info = xml.replace("Sun", "Sky").toByteArray()),
+            ipa(extra = app + "additional")
+        )) {
+            val selected = savedCopy(saved)
+            stage(ipa()).use { sample ->
+                assertThrows(IllegalArgumentException::class.java) {
+                    sample.unpackImported(guest, store, selected, sample.sha256)
+                }
+            }
+            assertTrue(guest.listFiles()!!.isEmpty())
+        }
+    }
+
+    @Test fun userspaceRequiresUnchangedSelectionAndTrustedReference() {
+        val guest = folder.newFolder("guest")
+        val old = savedCopy(ipa())
+        val latest = savedCopy(ipa(comment = "updated archive"))
+        stage(ipa()).use { sample ->
+            assertThrows(IllegalArgumentException::class.java) {
+                sample.unpackImported(guest, store, old, sample.sha256)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                sample.unpackImported(guest, store, latest, "0".repeat(64))
+            }
+            store.remove(store.items().single())
+            assertThrows(IllegalStateException::class.java) {
+                sample.unpackImported(guest, store, latest, sample.sha256)
+            }
+        }
+        assertTrue(guest.listFiles()!!.isEmpty())
+    }
 
     @Test fun userspaceUnpacksOnlyTheCheckedBundleAndPreservesExistingFiles() {
         val bytes = ipa(extra = "iTunesArtwork")

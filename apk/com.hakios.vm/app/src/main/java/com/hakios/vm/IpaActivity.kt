@@ -149,9 +149,10 @@ class IpaActivity : Activity() {
         }
     }
 
-    private fun select(file: IpaLibrary.Item, install: Boolean) {
+    private fun select(file: IpaLibrary.Item, install: Boolean, userspace: Boolean = false) {
         runJob("正在核对应用包…", true, { request -> store.select(file, install) { request.cancelled } }) {
             val data = Intent().putExtra("ipaId", it.id).putExtra("ipaDigest", it.sha256)
+            if (userspace) data.putExtra("userspace", true)
             it.installBytes?.let { bytes -> data.putExtra("installBytes", bytes) }
             setResult(RESULT_OK, data)
             finish()
@@ -232,7 +233,13 @@ class IpaActivity : Activity() {
                 card.addView(label(info?.id ?: file.file.name, 14f))
                 card.addView(label(description(info, file.bytes), 14f, primary), row(6))
                 if (allowTransfer && info != null) {
-                    card.addView(action("下次启动时安装", true) {
+                    val hasExample = BuildConfig.USERSPACE && WindowApp.entries.any { it.bundle == info.id }
+                    if (hasExample) {
+                        card.addView(action("核对并运行 · 无 KVM（实验）", true) {
+                            select(file, install = false, userspace = true)
+                        }, row(12))
+                    }
+                    card.addView(action("下次启动时安装", !hasExample) {
                         show(AlertDialog.Builder(this).setTitle("安装到当前 iOS？")
                             .setMessage("${info.name}\n${info.id}\n\n可能替换同标识的已安装应用。请仅安装可信来源的应用包，安装后选择“保存并退出”以保留应用。")
                             .setNegativeButton("取消", null)

@@ -208,6 +208,11 @@ class MainActivity : Activity() {
                 return
             }
             val digest = data.getStringExtra("ipaDigest") ?: return
+            if (BuildConfig.USERSPACE && data.getBooleanExtra("userspace", false)) {
+                val app = WindowApp.entries.singleOrNull { it.bundle == id } ?: return
+                runUserspace(app, IpaSelection(id, digest))
+                return
+            }
             val bytes = data.getLongExtra("installBytes", 0L).takeIf { it > 0 }
             ipaToSend = IpaSelection(id, digest, bytes)
             setup.status(if (bytes != null) "下次启动时会在 iOS 中安装该应用。安装后请保存并退出。"
@@ -372,14 +377,14 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun runUserspace(app: WindowApp) {
+    private fun runUserspace(app: WindowApp, selected: IpaSelection? = null) {
         val panel = WindowPanel(this, app)
         userspacePanel = panel
         checking = true
         updateControls()
         executor.execute {
             val result = runCatching {
-                launcher.verifyUserspace(panel) { text ->
+                launcher.verifyUserspace(panel, selected) { text ->
                     runOnUiThread { if (!isDestroyed) setup.status(text) }
                 }.getValue(app)
             }
@@ -389,7 +394,8 @@ class MainActivity : Activity() {
                 if (isDestroyed) return@runOnUiThread
                 checking = false
                 result.onSuccess { summary ->
-                    setup.status("无 KVM 自检通过。${app.title} 已完成 UIKit 窗口绘制、按钮交互和退出。\n$summary")
+                    val title = if (selected == null) app.title else "导入的 ${app.title}"
+                    setup.status("无 KVM 自检通过。$title 已完成 UIKit 窗口绘制、按钮交互和退出。\n$summary")
                 }.onFailure {
                     Log.w("HakiOSUserspace", "Probe failed", it)
                     setup.status("用户空间自检失败 · ${it.message ?: it.javaClass.simpleName}", true)

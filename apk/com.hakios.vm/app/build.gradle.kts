@@ -53,7 +53,7 @@ android {
         jniLibs.setSrcDirs(emptyList<String>())
         if (qemuRuntime.isPresent || metalRuntime.isPresent) jniLibs.srcDir(scanoutLibraries)
         userspaceRuntime.orNull?.let { runtime ->
-            for (asset in listOf("index.json", "probe", "Atlas.ipa", "Orbit.ipa", "LICENSE", "ios16.patch"))
+            for (asset in listOf("index.json", "probe", "HakiOSWindow.dylib", "Atlas.ipa", "Orbit.ipa", "LICENSE", "ios16.patch"))
                 require(runtime.resolve("assets/userspace/$asset").isFile) { "Missing userspace asset $asset" }
             require(runtime.resolve("jniLibs/arm64-v8a/libhakios_userspace.so").isFile)
             jniLibs.srcDir(runtime.resolve("jniLibs"))

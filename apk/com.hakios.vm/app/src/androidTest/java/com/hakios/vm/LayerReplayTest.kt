@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit
 class LayerReplayTest : Instrumentation() {
     private var wifiBridge: String? = null
     private var userspaceChecks = false
+    private var userspaceIpa: String? = null
     private var launcherChecks = false
     private var immersiveChecks = false
     private var softwareChecks = false
@@ -62,6 +63,9 @@ class LayerReplayTest : Instrumentation() {
         super.onCreate(arguments)
         wifiBridge = arguments?.getString("wifiBridge")?.also { require(it == "true" || it == "relay") }
         userspaceChecks = arguments?.getString("userspace") == "true"
+        userspaceIpa = arguments?.getString("userspaceIpa")?.also { id ->
+            require(userspaceChecks && WindowApp.entries.any { it.bundle == id })
+        }
         launcherChecks = arguments?.getString("launcher") == "true"
         immersiveChecks = arguments?.getString("immersive") == "true"
         softwareChecks = arguments?.getString("software") == "true"
@@ -126,7 +130,16 @@ class LayerReplayTest : Instrumentation() {
             when {
                 wifiBridge != null -> verifyAndroidWifiBridge(wifiBridge == "relay")
                 userspaceChecks -> {
-                    val results = QemuLauncher(targetContext).verifyUserspace { android.util.Log.i("HakiOSUserspace", it) }
+                    val store = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
+                    fun selected(id: String): IpaSelection {
+                        val saved = checkNotNull(store.items().singleOrNull { it.info?.id == id }) { "Missing imported $id" }
+                        return store.select(saved) { false }
+                    }
+                    val imported = userspaceIpa?.let(::selected)
+                    val results = QemuLauncher(targetContext).verifyUserspace(selected = imported) {
+                        android.util.Log.i("HakiOSUserspace", it)
+                    }
+                    if (imported != null) assertEquals("Preserved IPA", imported, selected(imported.id))
                     assertEquals("Atlas report", "江湾 → 竹林 → 山顶 · 4150 米", results.getValue(WindowApp.ATLAS))
                     assertEquals("Orbit window", "375 × 812 点 · 已验证入轨和返回", results.getValue(WindowApp.ORBIT))
                     results.forEach { (app, summary) -> android.util.Log.i("HakiOSUserspace", "${app.title} · $summary") }
@@ -154,6 +167,7 @@ class LayerReplayTest : Instrumentation() {
             }
             result.putString("stream", when {
                 wifiBridge != null -> "Wi-Fi state and Android settings request passed"
+                userspaceIpa != null -> "Imported $userspaceIpa passed UIKit window checks without KVM and stayed unchanged"
                 userspaceChecks -> "ARM64 iOS dyld, BSD, Mach IPC, Foundation, Atlas and Orbit UIKit windows passed without KVM"
                 launcherChecks -> "Launch readiness and atomic APFS import checks passed"
                 immersiveChecks -> "Immersive session and touch checks passed"

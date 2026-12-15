@@ -81,7 +81,7 @@ static int runWindow(UIWindow *window)
     }
 }
 
-int UIApplicationMain(int argc, char **argv, NSString *principalName, NSString *delegateName)
+static int HakiOSWindowMain(int argc, char **argv, NSString *principalName, NSString *delegateName)
 {
     @autoreleasepool {
         Class principal = principalName ? NSClassFromString(principalName) : UIApplication.class;
@@ -116,3 +116,6 @@ int UIApplicationMain(int argc, char **argv, NSString *principalName, NSString *
         return result;
     }
 }
+
+__attribute__((used, section("__DATA,__interpose")))
+static const struct { void *window; void *system; } launch = { HakiOSWindowMain, UIApplicationMain };
