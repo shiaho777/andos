@@ -21,7 +21,7 @@ static void require(bool ok, const char *reason)
 
 #include "relay_queue.hpp"
 
-static void testRingReadback()
+static void testRingReadback(RingCapture &capture, bool filled)
 {
     constexpr uint32_t size = 258 * 258 * 4;
     constexpr uint64_t base = HK_REIMS_FIRST_BLOCK;
@@ -30,9 +30,10 @@ static void testRingReadback()
     mirror.limit = base + pixels.size();
     assert(hk_add(&mirror, base, pixels.size(), pixels.data()));
     pixels[64] = 123;
-    FILE *out = tmpfile();
-    assert(out);
-    RingReadback rings(out);
+    FILE *out = capture.file;
+    long before = ftell(out);
+    auto previous = capture.completed;
+    RingReadback rings(capture);
     auto submit = [&](auto &record, uint32_t type) {
         record.header.type = type;
         rings.submit(reinterpret_cast<const uint8_t *>(&record), sizeof(record));
@@ -56,7 +57,8 @@ static void testRingReadback()
     struct Pipeline {
         RgfxRenderPipelineCreate create;
         char label[24];
-    } pipeline{{}, "ARUIRingsFillState"};
+    } pipeline{};
+    strcpy(pipeline.label, filled ? "ARUIRingsFillState" : "ARUIRingsEmptyState");
     pipeline.create.header.type = RGFX_CMD_RENDER_PIPELINE_CREATE;
     pipeline.create.obj_id = 13;
     pipeline.create.label_offset = offsetof(Pipeline, label);
@@ -99,19 +101,70 @@ static void testRingReadback()
     RgfxCbComplete event{};
     event.cb_obj_id = 1;
     rings.complete(mirror, event);
-    assert(ftell(out) == 0);
+    assert(ftell(out) == before && capture.completed == previous);
     event.cb_obj_id = 2;
+    event.status = 1;
+    try {
+        rings.complete(mirror, event);
+        assert(false);
+    } catch (const char *failure) {
+        assert(!strcmp(failure, "ring copy failed"));
+    }
+    assert(ftell(out) == before && capture.completed == previous);
+    event.status = 0;
     rings.complete(mirror, event);
-    assert(ftell(out) == size + 1);
-    rewind(out);
-    assert(fgetc(out) == 'F' && fgetc(out) == 123);
-    fclose(out);
+    assert(ftell(out) == before + size + 1);
+    assert(!fseek(out, before, SEEK_SET));
+    assert(fgetc(out) == (filled ? 'F' : 'E') && fgetc(out) == 123);
+    assert(!fseek(out, 0, SEEK_END));
     hk_drop(&mirror, hk_find(&mirror, base, 1));
+}
+
+static void testWidgetCapture()
+{
+    HkReimsMessage message{};
+    message.selector = kReimsQueueCreate;
+    assert(hk_widget_queue_reply(&message));
+    message.selector = kReimsDoorbell;
+    assert(hk_widget_queue_reply(&message));
+    message.result = -1;
+    assert(!hk_widget_queue_reply(&message));
+    message.result = 0;
+    message.selector = kReimsSubmit;
+    assert(!hk_widget_queue_reply(&message));
+    assert(!hk_panel_ready(2, false, 0) && hk_panel_ready(3, false, 0));
+    for (bool filled : {false, true}) {
+        RingCapture capture{tmpfile()};
+        assert(capture.file);
+        int fds[2];
+        assert(!pipe(fds));
+        uint8_t progress = 0;
+        auto send = [&](uint8_t next) {
+            assert(hk_transfer(fds[1], &next, sizeof(next), 1));
+            return hk_receive_rings(fds[0], &progress);
+        };
+        assert(send(0) && !hk_panel_ready(3, true, progress));
+        for (int i = 0; i < 2; ++i) {
+            testRingReadback(capture, filled);
+            assert(send(capture.completed));
+            assert(progress == (filled ? HK_RING_FILL : HK_RING_EMPTY));
+            assert(!hk_panel_ready(3, true, progress));
+        }
+        assert(!send(0) && !send(0xff));
+        assert(progress == (filled ? HK_RING_FILL : HK_RING_EMPTY));
+        testRingReadback(capture, !filled);
+        assert(send(capture.completed));
+        assert(!hk_panel_ready(2, true, progress) && hk_panel_ready(3, true, progress));
+        close(fds[1]);
+        assert(!hk_receive_rings(fds[0], &progress));
+        close(fds[0]);
+        fclose(capture.file);
+    }
 }
 
 int main()
 {
-    testRingReadback();
+    testWidgetCapture();
     constexpr uint64_t base = HK_REIMS_FIRST_BLOCK;
     alignas(64) uint8_t data[HK_REIMS_PAGE] = {};
     HkMirror mirror{};

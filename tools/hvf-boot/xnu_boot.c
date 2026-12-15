@@ -18,7 +18,7 @@
 #include <signal.h>
 #include <pthread.h>
 #include <sys/socket.h>
-#include "../reims/mirror.h"
+#include "../reims/widget_capture.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <limits.h>
@@ -165,6 +165,8 @@ die(const char *what, hv_return_t err)
 }
 
 static int reims_fd;
+static int widgets;
+static uint8_t ring_progress;
 static uint8_t *reims_data;
 static struct HkMirror reims_mirrors[HK_REIMS_SESSIONS + 1];
 
@@ -198,6 +200,8 @@ reims_exchange(struct HkReimsMailbox *box, unsigned i)
 	} else if (!message.result && (sync || (selector == kReimsEventPoll && message.words[0]))) {
 		if (!hk_receive_changes(reims_fd, mirror)) die("reims readback", -1);
 	}
+	if (widgets && hk_widget_queue_reply(&message) && !hk_receive_rings(reims_fd, &ring_progress))
+		die("reims ring progress", -1);
 	box->message = message;
 }
 
@@ -400,6 +404,11 @@ static void
 on_alarm(int sig)
 {
 	(void)sig;
+	if (widgets) {
+		uint8_t rings = __atomic_load_n(&ring_progress, __ATOMIC_ACQUIRE);
+		fprintf(stderr, "\n[timeout] ActivityRingsUI readbacks empty=%d filled=%d\n",
+		    !!(rings & HK_RING_EMPTY), !!(rings & HK_RING_FILL));
+	}
 	fprintf(stderr, "\n[timeout] uart bytes %zu\n", uart_len);
 	fwrite(uart_log, 1, uart_len, stderr);
 	_exit(2);
@@ -1453,7 +1462,7 @@ main(int argc, char **argv)
 	const char *reims = disk_boot ? getenv("HAKIOS_REIMS_FD") : NULL;
 	const char *panel_dir = reims ? getenv("HAKIOS_REIMS_PANEL") : NULL;
 	int metal_board = panel_dir && getenv("HAKIOS_REIMS_SPRINGBOARD");
-	int widgets = metal_board && getenv("HAKIOS_REIMS_WIDGETS");
+	widgets = metal_board && getenv("HAKIOS_REIMS_WIDGETS");
 	unsigned fb_row = FB_ROW + (metal_board ? 8 : 0);
 	size_t fb_size = (fb_row * FB_HEIGHT + PAGE - 1) & ~(PAGE - 1);
 	if (disk_boot) {
@@ -1754,6 +1763,7 @@ main(int argc, char **argv)
 	uint32_t screen_seq = 0;
 	int board_ready = 0;
 	unsigned colored_frames = 0;
+	int waiting_for_rings = 0;
 	time_t widget_snapshot = time(NULL) + 30;
 	for (steps = 0; steps < 40000000; steps++) {
 		uint64_t esr, pc = 0;
@@ -1774,22 +1784,30 @@ main(int argc, char **argv)
 		if (metal_board) {
 			uint32_t *screen = (uint32_t *)((uint8_t *)fb + FB_ROW);
 			uint32_t seq = __atomic_load_n(screen + 1, __ATOMIC_ACQUIRE);
-			if (screen[0] == 0x484b5343 && seq && !(seq & 1) && seq != screen_seq) {
+			int stable = screen[0] == 0x484b5343 && seq && !(seq & 1);
+			int new_frame = stable && seq != screen_seq;
+			if (new_frame) {
 				screen_seq = seq;
 				if (board_ready) {
 					snapped++;
 					int visible = has_color(fb, fb_row) && (!widgets || has_widget_content(fb, fb_row));
 					colored_frames = visible ? colored_frames + 1 : 0;
-					if (widgets && !visible && time(NULL) >= widget_snapshot) {
-						char path[PATH_MAX];
-						int n = snprintf(path, sizeof(path), "%s/widgets-pending.ppm", panel_dir);
-						if (n < 0 || (size_t)n >= sizeof(path)) die("widget path", -1);
-						write_panel_to(fb, path, fb_row);
-						widget_snapshot = time(NULL) + 30;
-					}
 				}
 			}
-			capture = colored_frames >= 3;
+			uint8_t rings = __atomic_load_n(&ring_progress, __ATOMIC_ACQUIRE);
+			capture = stable && hk_panel_ready(colored_frames, widgets, rings);
+			if (widgets && colored_frames >= 3 && rings != HK_RINGS_READY && !waiting_for_rings) {
+				fprintf(stderr, "\n[widgets] waiting for ActivityRingsUI readbacks empty=%d filled=%d\n",
+				    !!(rings & HK_RING_EMPTY), !!(rings & HK_RING_FILL));
+				waiting_for_rings = 1;
+			}
+			if (widgets && board_ready && new_frame && !capture && time(NULL) >= widget_snapshot) {
+				char path[PATH_MAX];
+				int n = snprintf(path, sizeof(path), "%s/widgets-pending.ppm", panel_dir);
+				if (n < 0 || (size_t)n >= sizeof(path)) die("widget path", -1);
+				write_panel_to(fb, path, fb_row);
+				widget_snapshot = time(NULL) + 30;
+			}
 		}
 		if (panel_dir && capture) {
 			char path[PATH_MAX];
@@ -1798,7 +1816,10 @@ main(int argc, char **argv)
 			if (n < 0 || (size_t)n >= sizeof(path)) die("panel path", -1);
 			write_panel_to(fb, path, fb_row);
 			if (metal_board) {
-				if (widgets) fprintf(stderr, "\n[ok] Weather and Calendar content visible for three frames\n");
+				if (widgets) {
+					fprintf(stderr, "\n[ok] Weather and Calendar content visible for three frames\n");
+					fprintf(stderr, "[ok] ActivityRingsUI empty and filled readbacks complete\n");
+				}
 				fprintf(stderr, "\n[ok] SpringBoard submitted %u display frames\n", snapped);
 				return 0;
 			}

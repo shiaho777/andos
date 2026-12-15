@@ -22,9 +22,9 @@ open "$work/board/springboard.ppm"
 
 脚本先用独立队列测试核对共享内存引用和分段提交的完成序号，并检查越界引用和错误序号会被拒绝。随后核对启动镜像和四个着色器库的 SHA-256，使用 APK 内的内核和启动盘。HVF 使用自身的启动参数和单个虚拟 CPU。驱动将 Apple GPU 能力限制到第三代，避开当前 Vulkan 后端不支持的像素顺序功能。验收会检查两个系统进程创建的 IOSurface、加速渲染器、Vulkan 绘制和命令完成状态。读到连续三帧有足够彩色像素的画面后，工具保存 1125 × 2436 的截图并检查颜色数量。该条件可排除黑屏和灰度锁屏，界面内容仍需人工核对。
 
-验证小组件时，将命令中的 `--springboard` 换为 `--widgets`。它会额外等待天气和日历连续三帧显示内容，最多等待 180 秒，检查 `chronod` 创建了 IOSurface，并检查小组件相关进程的异常退出记录。此项针对 iOS 16.5 首次启动的默认浅色桌面布局，检查蓝色天气背景、浅色文字和日历各行的像素特征。日程文字必须延伸到卡片右侧，避免将截断的文字判为完整。首屏图标出现后，小组件可能仍需数十秒才能加载。
+验证小组件时，将命令中的 `--springboard` 换为 `--widgets`。测试最多等待 180 秒，直到天气和日历连续三帧显示内容，并且 FitnessWidget 的空环和填充圆环都已完成回读。脚本还会检查 `chronod` 创建了 IOSurface，并检查小组件相关进程的异常退出记录。此项针对 iOS 16.5 首次启动的默认浅色桌面布局，检查蓝色天气背景、浅色文字和日历各行的像素特征。日程文字必须延伸到卡片右侧，避免将截断的文字判为完整。首屏图标出现后，小组件可能仍需数十秒才能加载。
 
-等待时每隔约 30 秒保存一张 `widgets-pending.ppm`，供超时后排查。若卡片一直空白，检查 `guest.log` 中的 `killing extension hanging on launch`。若文字被截断，确认已重新构建 Metal 启动镜像，启用了[全帧重绘](android-metal.md#天气和日历小组件)。通过后查看 `springboard.ppm` 核对文字。HVF 使用客体时钟，显示的日期可能与宿主不同。
+等待时若有新帧，每隔约 30 秒保存一张 `widgets-pending.ppm`，供超时后排查。若卡片一直空白，检查 `guest.log` 中的 `killing extension hanging on launch`。若文字被截断，确认已重新构建 Metal 启动镜像，启用了[全帧重绘](android-metal.md#天气和日历小组件)。若两张卡片均已显示，查看终端或 `guest.log` 中的 `[timeout] ActivityRingsUI readbacks`。`empty=0` 或 `filled=0` 表示还未收到对应的回读完成通知。通过后查看 `springboard.ppm` 核对文字。HVF 使用客体时钟，显示的日期可能与宿主不同。
 
 测试在截图后结束虚拟机。转发器与 Vulkan 宿主都必须以 0 退出，且 `android.log` 中应依次出现 `gpu-host: device released` 和 `gpu-host: quiesced (clean)`。旧版宿主需[重新构建并打包](android-metal.md#核对-vulkan-宿主退出)。可在输出目录的 `guest.log` 和 `android.log` 核对。此项未覆盖 Android 本机 KVM 启动、交互、长时间运行或正常关机。
 
@@ -85,6 +85,8 @@ RenderBox 的 `34121e00000000:1` 会读取颜色附件 0 已有的像素。Metal
 
 默认首屏显示天气和日历，FitnessWidget 会在后台生成圆环纹理。只有 `--widgets` 会启用[圆环回读](../tools/reims/ring_readback.hpp)。转发器在每个 Metal 会话内跟踪 `ARUIRingsEmptyState` 和 `ARUIRingsFillState`，识别向同一张 BGRA8 纹理提交的三次 180 索引绘制。它跟随扩展自身的纹理到缓冲区复制命令，核对目标缓冲区在共享堆中的范围，等对应的命令缓冲区完成后再取像素。
 
+转发器将完整纹理写入文件并刷新后，才会在成功的队列创建或门铃应答末尾附上一个字节的[累计进度](../tools/reims/widget_capture.h)。两种纹理可以按任意顺序完成，也可以来自不同会话。若天气和日历先满足要求，HVF 会记录 `[widgets] waiting for ActivityRingsUI readbacks`。只要画面保持稳定，收到两种通知即可截图，无需再提交一帧。成功时 `guest.log` 会记录 `[ok] ActivityRingsUI empty and filled readbacks complete`。普通 `--springboard` 不传输这个字节。
+
 输出目录的 `rings.bgra` 按完成顺序保存每次回读。每条记录以一个字节 `E` 或 `F` 开头，后面是 258 × 258 个紧密排列的 BGRA 像素。测试要求两种记录都出现，逐张检查三圈的颜色、透明度、圆心、间隙、背景和六条边缘的抗锯齿覆盖。边缘允许 1.5 像素的偏差，各通道允许 2 个量化级的误差。
 
 | 管线 | 首次启动时的环内 BGRA | 首张纹理的透明度预览 |
@@ -92,7 +94,9 @@ RenderBox 的 `34121e00000000:1` 会读取颜色附件 0 已有的像素。Metal
 | 空环 | 38, 38, 38, 38 | `rings-empty-alpha.pgm` |
 | 填充 | 0, 0, 0, 255 | `rings-fill-alpha.pgm` |
 
-Mac HVF 连接 API 35 ARM64 模拟器的 Vulkan 宿主，三次冷启动各读回三张空环纹理、一张填充纹理，三份原始记录逐字节一致。该测试覆盖 iOS 16.5 首次启动时的离屏纹理。它没有验证带用户健康数据的彩色圆环或圆环在桌面的最终合成。运行 `python3 -B tools/reims/test_ring_readback.py` 可以离线检查缺帧、截断、缺圈、颜色错误和边缘异常。
+Mac HVF 连接 API 35 ARM64 模拟器的 Vulkan 宿主，四次冷启动各读回三张空环纹理、一张填充纹理。另用临时转发器将填充通知推迟 6 秒，观察到 `empty=1 filled=0` 后继续等待，最终五份原始记录逐字节一致。完全屏蔽填充通知并在等待时向 HVF 发送 `SIGALRM`，测试按预期报出 `empty=1 filled=0`，未生成 `springboard.ppm`。
+
+该测试覆盖 iOS 16.5 首次启动时的离屏纹理。它没有验证带用户健康数据的彩色圆环或圆环在桌面的最终合成。运行 `python3 -B tools/reims/test_ring_readback.py` 可以离线检查缺帧、截断、缺圈、颜色错误和边缘异常。
 
 ## 连接 Android 验证命令队列和回读
 

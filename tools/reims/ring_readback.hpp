@@ -1,7 +1,12 @@
 #pragma once
-#include "mirror.h"
+#include "widget_capture.h"
 #include <map>
 #include <string_view>
+
+struct RingCapture {
+    FILE *file;
+    uint8_t completed = 0;
+};
 
 class RingReadback {
     static constexpr uint64_t side = 258;
@@ -15,7 +20,7 @@ class RingReadback {
     std::map<uint64_t, RgfxHeapOverHostMemory> heaps;
     std::map<uint64_t, RgfxBufferAtOffset> buffers;
     std::map<uint64_t, Capture> copies;
-    FILE *output;
+    RingCapture &output;
 
     void capture(uint64_t cb, const RgfxBlitOpCopyTextureToBuffer &copy)
     {
@@ -39,7 +44,7 @@ class RingReadback {
     }
 
 public:
-    explicit RingReadback(FILE *file) : output(file) {}
+    explicit RingReadback(RingCapture &capture) : output(capture) {}
 
     void submit(const uint8_t *data, uint32_t length)
     {
@@ -125,7 +130,9 @@ public:
         auto *block = hk_find(&mirror, frame.offset, bytes);
         require(block, "ring readback mapping");
         const auto *pixels = block->live + (frame.offset - block->offset);
-        require(fputc(frame.kind, output) != EOF && fwrite(pixels, 1, bytes, output) == bytes, "write ring pixels");
+        require(fputc(frame.kind, output.file) != EOF && fwrite(pixels, 1, bytes, output.file) == bytes &&
+                !fflush(output.file), "write ring pixels");
+        output.completed |= frame.kind == 'E' ? HK_RING_EMPTY : HK_RING_FILL;
         copies.erase(it);
     }
 };

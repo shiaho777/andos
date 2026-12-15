@@ -366,7 +366,8 @@ def verify_springboard(out, widgets=False):
     if widgets:
         required.extend(["MiniIOSurface: chronod[", "reims: RenderBox named pipeline created:",
                          "reims: RenderBox RGB8_444_2P pipeline created: 34121e00000000:1",
-                         "[ok] Weather and Calendar content visible for three frames"])
+                         "[ok] Weather and Calendar content visible for three frames",
+                         "[ok] ActivityRingsUI empty and filled readbacks complete"])
         if not re.search(r"com\.apple\.Fitness\.FitnessWidget\.[^\n]+extension checked in as alive", guest):
             raise RuntimeError(f"FitnessWidget did not check in, see {out}")
         failed.extend(["userabort: chronod[", "userabort: FitnessWidget[",
@@ -529,11 +530,14 @@ def run_guest(args, work, link):
     command = [work / "xnu_boot", "--disk-boot", args.kernel or work / "kernel", work / "test.apfs", args.system_disk]
     log = out / "guest.log"
     finished = False
+    widget_timeout = None
     with log.open("wb") as output, subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **extra) as vm:
         try:
             for line in vm.stdout:
                 output.write(line)
                 if args.springboard:
+                    if args.widgets and line.startswith(b"[timeout] ActivityRingsUI readbacks "):
+                        widget_timeout = line.decode(errors="replace").strip()
                     if b"OS_REASON_COREANIMATION" in line or b"Metal failed to build render pipeline" in line:
                         raise RuntimeError(f"CoreAnimation initialization failed, see {log}")
                     continue
@@ -546,6 +550,9 @@ def run_guest(args, work, link):
             if args.springboard:
                 if vm.wait() != 0:
                     pending = out / "widgets-pending.ppm"
+                    if widget_timeout:
+                        paths = f"{pending} and {log}" if pending.is_file() else log
+                        raise RuntimeError(f"{widget_timeout}, see {paths}")
                     if args.widgets and pending.is_file():
                         raise RuntimeError(f"Widget check failed, inspect the last pending frame {pending} and {log}")
                     raise RuntimeError(f"SpringBoard boot failed, see {log}")

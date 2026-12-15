@@ -411,6 +411,7 @@ static int relay(const char *socket, Link &device, FILE *widgets)
 {
     HkReimsHello hello{HK_REIMS_MAGIC, HK_REIMS_VERSION, device.regionSize};
     require(fwrite(&hello, sizeof(hello), 1, stdout) == 1, "hello");
+    RingCapture capture{widgets};
     std::unique_ptr<RelaySession> sessions[HK_REIMS_SESSIONS];
     HkReimsMessage m{};
     while (hk_transfer(STDIN_FILENO, &m, sizeof(m), 0)) {
@@ -433,7 +434,7 @@ static int relay(const char *socket, Link &device, FILE *widgets)
         }
         if (!session) {
             session = std::make_unique<RelaySession>(socket, device);
-            if (widgets) session->rings = std::make_unique<RingReadback>(widgets);
+            if (widgets) session->rings = std::make_unique<RingReadback>(capture);
             fprintf(stderr, "reims relay opened slot=%u client=%llu\n", m.slot,
                     static_cast<unsigned long long>(session->link.client));
         }
@@ -497,6 +498,8 @@ static int relay(const char *socket, Link &device, FILE *widgets)
         require(hk_transfer(STDOUT_FILENO, &m, sizeof(m), 1), "relay response");
         if (!m.result && sync)
             require(hk_send_changes(STDOUT_FILENO, &memory.mirror, producer), "host updates");
+        if (widgets && hk_widget_queue_reply(&m))
+            require(hk_transfer(STDOUT_FILENO, &capture.completed, sizeof(capture.completed), 1), "ring progress");
     }
     return ferror(stdin) ? 1 : 0;
 }
