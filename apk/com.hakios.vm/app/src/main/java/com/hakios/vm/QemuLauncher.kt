@@ -1,0 +1,777 @@
+package com.hakios.vm
+
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.os.storage.StorageManager
+import android.system.Os
+import android.system.OsConstants
+import android.text.format.Formatter
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.DataInputStream
+import java.io.EOFException
+import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
+import kotlin.math.roundToInt
+
+internal fun guestRefreshHz(refreshRate: Float?): Int? {
+    if (refreshRate == null || !refreshRate.isFinite()) return null
+    return refreshRate.roundToInt().takeIf { it in 1..240 }
+}
+
+internal fun guestDisplayConfig(refreshRate: Float?) =
+    guestRefreshHz(refreshRate)?.let { "name=opt/hakios/display-hz,string=$it" }
+
+internal data class LaunchReadiness(
+    val runtimeAvailable: Boolean, val kvmIssue: String?, val gles: Int,
+    val imageBytes: Long?, val pageSize: Long, val avfIssue: String?
+) {
+    val xnuIssue: String? get() = when {
+        !runtimeAvailable -> "此构建未附带可执行的 ARM64 运行时。"
+        kvmIssue != null -> "无法启动：$kvmIssue。"
+        else -> null
+    }
+
+    val iosIssue: String? get() = xnuIssue ?: when {
+        !BuildConfig.GUEST_GPU || gles < 0x30000 -> "启动 iOS 需要 GPU 命令翻译组件和 OpenGL ES 3。"
+        imageBytes == null -> "请导入本地 APFS 系统镜像。"
+        else -> null
+    }
+}
+
+class QemuLauncher(private val context: Context, private val onWifiPanel: () -> Unit = {}) {
+    private data class Pointer(val x: Int, val y: Int, val down: Boolean?)
+    private data class Input(val command: String, val args: JSONObject, val pointer: Pointer? = null) {
+        val move get() = pointer != null && pointer.down == null
+    }
+
+    private val process = AtomicReference<Process?>()
+    private val pendingInput = ArrayDeque<Input>()
+    private val internalImage = File(context.filesDir, "system.apfs")
+    private val pendingImage = File(context.filesDir, "system.apfs.part")
+    private val executable = File(context.applicationInfo.nativeLibraryDir, "libhakios_qemu.so")
+    private val gpuScanoutReady = AtomicReference<Boolean?>()
+    @Volatile private var currentDisplay: RfbDisplay? = null
+    @Volatile private var stopped = false
+    @Volatile private var pauseRequested = false
+    @Volatile private var finishRequested = false
+    @Volatile private var checkpointRequested = false
+    @Volatile private var closing = false
+    @Volatile private var monitorThread: Thread? = null
+
+    fun available() = executable.canExecute()
+
+    private fun findSystemImage(): File? =
+        listOfNotNull(internalImage, context.getExternalFilesDir(null)?.resolve("system.apfs"))
+            .firstOrNull { candidate ->
+                candidate.isFile && runCatching {
+                    RandomAccessFile(candidate, "r").use { file ->
+                        val header = ByteArray(48)
+                        file.readFully(header)
+                        file.length() == expectedImageLength(header)
+                    }
+                }.getOrDefault(false)
+            }
+
+    fun importSystemImage(uri: Uri, onProgress: (Long, Long) -> Unit = { _, _ -> }): Unit = synchronized(imageImportLock) {
+        Files.deleteIfExists(pendingImage.toPath())
+        try {
+            checkNotNull(context.contentResolver.openInputStream(uri)) { "无法打开系统镜像" }.use { input ->
+                val header = ByteArray(48)
+                try {
+                    DataInputStream(input).readFully(header)
+                } catch (e: EOFException) {
+                    throw IllegalArgumentException("镜像文件头不完整，需要至少 48 字节。", e)
+                }
+                val expectedLength = expectedImageLength(header)
+                val storage = context.getSystemService(StorageManager::class.java)
+                val available = try {
+                    storage.getAllocatableBytes(storage.getUuidForPath(context.filesDir))
+                } catch (_: IOException) {
+                    context.filesDir.usableSpace
+                }
+                check(expectedLength <= available) {
+                    "存储空间不足，导入需要 ${Formatter.formatFileSize(context, expectedLength)}，可用 ${Formatter.formatFileSize(context, available)}。"
+                }
+                onProgress(0, expectedLength)
+                pendingImage.outputStream().use { output ->
+                    output.write(header)
+                    var copied = header.size.toLong()
+                    var lastProgress = SystemClock.elapsedRealtime()
+                    val chunk = ByteArray(1024 * 1024)
+                    while (copied < expectedLength) {
+                        if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+                        val count = input.read(chunk, 0, minOf(chunk.size.toLong(), expectedLength - copied).toInt())
+                        check(count > 0) { "系统镜像长度不完整，仅读取了 $copied / $expectedLength 字节。" }
+                        output.write(chunk, 0, count)
+                        copied += count
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastProgress >= 200 && copied < expectedLength) {
+                            onProgress(copied, expectedLength)
+                            lastProgress = now
+                        }
+                    }
+                    check(input.read() == -1) { "文件含有超出 APFS 声明长度的数据，请选择完整的原始系统镜像。" }
+                }
+            }
+            if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+            Files.move(pendingImage.toPath(), internalImage.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            pendingImage.delete()
+        }
+    }
+
+    private fun expectedImageLength(header: ByteArray): Long {
+        check(header.copyOfRange(32, 36).contentEquals("NXSB".toByteArray())) {
+            "请选择 APFS 系统镜像"
+        }
+        val buffer = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        val blocks = buffer.getLong(40)
+        val blockSize = buffer.getInt(36)
+        check(blockSize in 4096..65536 && (blockSize and (blockSize - 1)) == 0 &&
+            blocks in 1..Long.MAX_VALUE / blockSize) { "APFS 镜像参数无效" }
+        return blocks * blockSize
+    }
+
+    fun stop() {
+        stopped = true
+        process.get()?.destroy()
+        monitorThread?.let(LockSupport::unpark)
+    }
+
+    fun stopAndSave() {
+        finishRequested = true
+        monitorThread?.let(LockSupport::unpark)
+    }
+
+    fun closeAfterSave() {
+        closing = true
+        stopAndSave()
+    }
+
+    fun checkpointAndPause() {
+        checkpointRequested = true
+        setPaused(true)
+    }
+
+    fun prepare() {
+        stopped = false
+        pauseRequested = false
+        finishRequested = false
+        checkpointRequested = false
+        closing = false
+        gpuScanoutReady.set(null)
+        synchronized(pendingInput) { pendingInput.clear() }
+    }
+
+    fun setPaused(paused: Boolean) {
+        if (!paused) checkpointRequested = false
+        pauseRequested = paused
+        monitorThread?.let(LockSupport::unpark)
+    }
+
+    fun touch(x: Int, y: Int, button: Boolean?) {
+        val events = JSONArray().put(absolute("x", x)).put(absolute("y", y))
+        if (button != null) {
+            events.put(JSONObject().put("type", "btn")
+                .put("data", JSONObject().put("button", "left").put("down", button)))
+        }
+        enqueue(Input("input-send-event", JSONObject().put("events", events),
+            Pointer(x.coerceIn(0, 32767), y.coerceIn(0, 32767), button)))
+    }
+
+    fun button(qcode: String) {
+        val key = JSONObject().put("type", "qcode").put("data", qcode)
+        enqueue(Input("send-key", JSONObject().put("keys", JSONArray().put(key)).put("hold-time", 60)))
+    }
+
+    private fun enqueue(input: Input) {
+        synchronized(pendingInput) {
+            if (input.move && pendingInput.lastOrNull()?.move == true) pendingInput.removeLast()
+            pendingInput.addLast(input)
+        }
+        monitorThread?.let(LockSupport::unpark)
+    }
+
+    private fun absolute(axis: String, value: Int) = JSONObject().put("type", "abs")
+        .put("data", JSONObject().put("axis", axis).put("value", value.coerceIn(0, 32767)))
+
+    fun setGpuScanout(enabled: Boolean) {
+        currentDisplay?.setSharedScanout(enabled)
+        gpuScanoutReady.set(enabled)
+        monitorThread?.let(LockSupport::unpark)
+    }
+
+    private external fun probeKvm(): Int
+
+    private fun kvmStatus(): String? = when (runCatching {
+            System.loadLibrary("hakios_scanout")
+            probeKvm()
+        }.getOrDefault(-1)) {
+        0 -> null
+        1 -> "系统没有提供 /dev/kvm"
+        2 -> "Android 拒绝本应用打开 /dev/kvm"
+        3 -> "无法打开 /dev/kvm"
+        4 -> "KVM 接口版本不可用"
+        5 -> "KVM 无法创建虚拟机"
+        else -> "ARM64 KVM 检测组件无法加载"
+    }
+
+    internal fun readiness(): LaunchReadiness {
+        val imageBytes = synchronized(imageImportLock) {
+            if (pendingImage.exists() && !pendingImage.delete()) Log.w("HakiOS", "Could not remove interrupted image import")
+            findSystemImage()?.length()
+        }
+        return LaunchReadiness(
+            available(), kvmStatus(), context.getSystemService(ActivityManager::class.java).deviceConfigurationInfo.reqGlEsVersion,
+            imageBytes, Os.sysconf(OsConstants._SC_PAGESIZE), VmTry.unavailable(context)
+        )
+    }
+
+    internal fun compatibility(state: LaunchReadiness): String {
+        val gles = state.gles
+        val disk = when {
+            state.imageBytes == null -> "未导入可用的 APFS 镜像"
+            systemDiskMappingBytes(state.imageBytes, state.pageSize) > 0 -> "支持只读映射，启动时确认"
+            else -> "使用 VirtIO 块设备"
+        }
+        val gpu = when {
+            !BuildConfig.GUEST_GPU -> "此构建缺少命令翻译组件"
+            gles < 0x30000 -> "Android 声明的版本低于 OpenGL ES 3.0"
+            else -> "Android 声明 OpenGL ES ${gles ushr 16}.${gles and 0xffff}，启动时验证硬件驱动"
+        }
+        return listOf(
+            "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} · ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
+            "ARM64 运行时  ${if (state.runtimeAvailable) "可执行" else "不可用"}",
+            "KVM  ${state.kvmIssue ?: "已成功创建测试虚拟机"}",
+            "图形  $gpu",
+            "宿主页大小  ${state.pageSize / 1024} KiB",
+            "系统盘  $disk"
+        ).joinToString("\n")
+    }
+
+    private fun systemDiskMappingBytes(size: Long, pageSize: Long): Long {
+        val alignment = maxOf(16384L, pageSize)
+        return if (size in alignment..MAX_MAPPED_DISK_BYTES) size - size % alignment else 0
+    }
+
+    internal fun run(ios: Boolean, refreshRate: Float?, onStatus: (String) -> Unit, onFrame: (Bitmap) -> Unit,
+                     onScanout: ((SharedScanout?) -> Unit)? = null): String = synchronized(runtimeLock) {
+        kvmStatus()?.let { return@synchronized "当前 Android 未向本应用提供可用的 KVM 硬件加速，无法启动。\n$it" }
+        if (!ios) return@synchronized runGuest(false, false, null, onStatus, onFrame, null)
+        if (!BuildConfig.GUEST_GPU || onScanout == null) {
+            return@synchronized "启动 iOS 需要 GPU 命令翻译组件和 OpenGL ES 3。"
+        }
+        val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
+        WifiRoute(context, directory).use { route ->
+            val attach: (SharedScanout?) -> Unit = { frame ->
+                route.attach(frame)
+                onScanout(frame)
+            }
+            HostDns(route::activeNetwork).use { dns ->
+                try {
+                    runWithSystemDisk(true, dns.port, refreshRate, onStatus, onFrame, attach)
+                } catch (failure: SystemDiskMappingUnavailable) {
+                    Log.w("HakiOS", "Mapped system disk unavailable, retrying with the block device", failure.cause)
+                    runWithSystemDisk(false, dns.port, refreshRate, onStatus, onFrame, attach)
+                }
+            }
+        }
+    }
+
+    private fun runWithSystemDisk(mapSystemDisk: Boolean, dnsPort: Int, refreshRate: Float?, onStatus: (String) -> Unit, onFrame: (Bitmap) -> Unit,
+                                  onScanout: (SharedScanout?) -> Unit): String {
+        val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
+        val ramBytes = SCANOUT_MIB.toLong() shl 20
+        check(directory.usableSpace >= ramBytes) { "没有足够的空间建立 GPU 共享内存" }
+        return SharedRam(directory, ramBytes).use {
+            runGuest(true, mapSystemDisk, it, onStatus, onFrame, onScanout, dnsPort, refreshRate)
+        }
+    }
+
+    private fun runGuest(ios: Boolean, mapSystemDisk: Boolean, sharedRam: SharedRam?, onStatus: (String) -> Unit,
+                         onFrame: (Bitmap) -> Unit, onScanout: ((SharedScanout?) -> Unit)?, dnsPort: Int = 0,
+                         refreshRate: Float? = null): String {
+        if (stopped) return "已停止"
+        val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
+        val serial = File(directory, "guest.log")
+        val errors = File(directory, "qemu.log")
+        val screenshot = File(directory, "display.ppm")
+        val socket = File(directory, "display.sock")
+        val gpuSocket = sharedRam?.gpuSocket
+        serial.writeText("")
+        errors.writeText("")
+        screenshot.delete()
+        socket.delete()
+        gpuSocket?.delete()
+        val systemImage = if (ios) checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像" } else null
+        val assets = prepareAssets(directory, ios)
+        if (stopped) return "已停止"
+        val systemImageBytes = systemImage?.length() ?: 0L
+        val mappedDiskBytes = systemDiskMappingBytes(systemImageBytes, Os.sysconf(OsConstants._SC_PAGESIZE))
+        val mappedDisk = mapSystemDisk && mappedDiskBytes > 0
+        val cpus = if (ios) Runtime.getRuntime().availableProcessors().coerceIn(2, BuildConfig.GUEST_CPU_CAP) else 1
+        val machine = if (mappedDisk) "virt,gic-version=3,nvdimm=on" else "virt,gic-version=3"
+        val memory = if (mappedDisk) "${RAM_MIB}M,slots=1,maxmem=8192M" else RAM_MIB.toString()
+        val args = mutableListOf(executable.absolutePath, "-L", assets.name, "-M", machine,
+            "-cpu", "host", "-smp", cpus.toString(),
+            "-m", memory, "-accel", "kvm",
+            "-drive", "if=pflash,format=raw,readonly=on,file=${assets.name}/edk2-aarch64-code.fd",
+            "-drive", "if=pflash,format=raw,snapshot=on,file=${assets.name}/edk2-arm-vars.fd",
+            "-drive", "file=fat:rw:esp,format=raw,if=virtio",
+            "-device", "loader,file=${assets.name}/${if (ios) "ios.bin" else "hello.bin"},addr=0xC8000000,force-raw=on",
+            "-device", "ramfb", "-display", "none", "-serial", "file:guest.log",
+            "-monitor", "none", "-qmp", "stdio", "-nodefaults", "-no-reboot", "-S")
+        if (gpuSocket != null) args.addAll(listOf(
+            "-chardev", "socket,id=gpuevent,path=${gpuSocket.name},server=on,wait=off",
+            "-serial", "chardev:gpuevent"))
+        val state = if (systemImage != null) {
+            val data = QemuState(context.noBackupFilesDir.resolve("ios"), systemImage)
+            guestDisplayConfig(refreshRate)?.let { args.addAll(listOf("-fw_cfg", it)) }
+            args.addAll(listOf("-audiodev", "none,id=snd", "-vnc", "unix:display.sock,audiodev=snd",
+                "-global", "virtio-mmio.force-legacy=false",
+                "-blockdev", JSONObject().put("driver", "file")
+                    .put("filename", systemImage.absolutePath).put("node-name", "sysfile")
+                    .put("read-only", true).toString(),
+                "-blockdev", "driver=raw,file=sysfile,node-name=ios,read-only=on",
+                "-object", "iothread,id=system-io",
+                "-device", "virtio-blk-device,drive=ios,iothread=system-io",
+                "-drive", "file=${data.disk.absolutePath},format=raw,if=none,id=userdata",
+                "-device", "virtio-blk-device,drive=userdata,iothread=system-io",
+                "-netdev", "user,id=net0,ipv4=on,ipv6=on,ipv6-prefix=fd48:616b:696f::,ipv6-prefixlen=64,ipv6-host=fd48:616b:696f::2",
+                "-device", "virtio-net-device,netdev=net0",
+                "-device", "virtio-tablet-device", "-device", "virtio-keyboard-device",
+                "-device", "virtio-sound-device,audiodev=snd,streams=1"))
+            if (mappedDisk) {
+                try {
+                    File(directory, "system-map.bin").writeBytes(ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                        .putLong(MAPPED_DISK_ADDRESS).putLong(mappedDiskBytes).array())
+                } catch (error: IOException) {
+                    throw SystemDiskMappingUnavailable(error)
+                }
+                val backend = JSONObject().put("qom-type", "memory-backend-file").put("id", "system-map")
+                    .put("mem-path", systemImage.absolutePath).put("size", mappedDiskBytes)
+                    .put("share", true).put("readonly", true).put("rom", "on")
+                args.addAll(listOf("-object", backend.toString(),
+                    "-device", "nvdimm,memdev=system-map,id=system-disk,unarmed=on,addr=$MAPPED_DISK_ADDRESS",
+                    "-fw_cfg", "name=opt/hakios/system-disk,file=system-map.bin"))
+            }
+            data
+        } else null
+
+        if (stopped) return "已停止"
+        if (sharedRam != null) args.addAll(listOf(
+            "-object",
+            "memory-backend-file,id=scanout-ram,size=${SCANOUT_MIB}M,mem-path=${sharedRam.filename},share=on,discard-data=on",
+            "-object", "memory-backend-ram,id=guest-ram,size=${RAM_MIB - SCANOUT_MIB}M",
+            "-numa", "node,nodeid=0,memdev=scanout-ram",
+            "-numa", "node,nodeid=1,memdev=guest-ram,cpus=0-${cpus - 1}"))
+        val vm = ProcessBuilder(args).directory(directory).redirectError(errors).apply {
+            environment()["LD_LIBRARY_PATH"] = executable.parentFile!!.absolutePath
+            environment()["TMPDIR"] = directory.absolutePath
+            if (ios) {
+                val binding = File(executable.parentFile, "libhakios_wifi.so")
+                check(binding.isFile) { "缺少 Wi-Fi 网络绑定组件" }
+                environment()["LD_PRELOAD"] = binding.absolutePath
+                environment()["HAKIOS_DNS_PORT"] = dnsPort.toString()
+            }
+        }.start()
+        process.set(vm)
+        if (stopped) vm.destroy()
+        val fallbackDisplay = AtomicBoolean(false)
+        val renderer = if (ios) RfbDisplay() else null
+        currentDisplay = renderer
+        var displayThread: Thread? = null
+        return try {
+            val qmp = try {
+                Qmp(vm)
+            } catch (error: Exception) {
+                val cause = IllegalStateException(errorTail(errors, serial).ifEmpty { "无法启动 KVM 虚拟机" }, error)
+                if (mappedDisk) throw SystemDiskMappingUnavailable(cause)
+                throw cause
+            }
+            check(qmp.command("query-kvm").getJSONObject("return").getBoolean("enabled")) { "虚拟机未启用 KVM" }
+            if (mappedDisk) {
+                try {
+                    val devices = qmp.command("query-memory-devices").getJSONArray("return")
+                    check((0 until devices.length()).any { index ->
+                        val data = devices.getJSONObject(index).getJSONObject("data")
+                        data.optString("id") == "system-disk" && data.optLong("addr") == MAPPED_DISK_ADDRESS &&
+                            data.optLong("size") == mappedDiskBytes
+                    }) { "QEMU did not map the read-only system disk region" }
+                } catch (error: Exception) {
+                    throw SystemDiskMappingUnavailable(error)
+                }
+            }
+            sharedRam?.unlink()
+            if (ios && BuildConfig.APK_LATENCY) ApkLatency.record("session ${System.nanoTime()}")
+            qmp.command("cont")
+            Log.i("HakiOS", "QEMU acceleration: KVM")
+            if (renderer != null) {
+                displayThread = launchDisplay(renderer, vm, socket, fallbackDisplay, onFrame)
+            }
+            monitor(ios, vm, qmp, serial, errors, screenshot, fallbackDisplay, state, renderer,
+                sharedRam, onStatus, onFrame, onScanout)
+        } catch (error: SystemDiskMappingUnavailable) {
+            throw error
+        } catch (error: Exception) {
+            if (stopped) "已停止" else "虚拟机错误：${error.message}\n${errorTail(errors, serial)}"
+        } finally {
+            process.compareAndSet(vm, null)
+            currentDisplay = null
+            vm.destroy()
+            runCatching { renderer?.close() }
+            try {
+                displayThread?.join(1000)
+                if (!vm.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) vm.destroyForcibly()
+            } finally {
+                if (vm.isAlive) vm.destroyForcibly()
+                synchronized(pendingInput) { pendingInput.clear() }
+                screenshot.delete()
+                socket.delete()
+                gpuSocket?.delete()
+            }
+        }
+    }
+
+    private fun prepareAssets(directory: File, ios: Boolean): File {
+        val apk = File(context.applicationInfo.sourceDir)
+        val install = "${apk.path}\n${apk.length()}\n${apk.lastModified()}"
+        val cache = File(directory, "assets")
+        val version = File(cache, ".install")
+        if (!version.isFile || version.readText() != install) {
+            check(cache.deleteRecursively() && cache.mkdirs()) { "无法创建启动文件缓存" }
+            version.writeText(install)
+        }
+        val names = mutableListOf("edk2-aarch64-code.fd", "edk2-arm-vars.fd", "vgabios-ramfb.bin", "loader.efi",
+            if (ios) "ios.bin" else "hello.bin")
+        if (ios) names.add("keymaps/en-us")
+        for (name in names) {
+            if (stopped) return cache
+            val asset = File(cache, name)
+            if (asset.isFile) continue
+            asset.parentFile!!.mkdirs()
+            val temporary = File.createTempFile("asset-", ".tmp", asset.parentFile)
+            try {
+                context.assets.open("qemu/$name").use { input ->
+                    temporary.outputStream().use { input.copyTo(it, bufferSize = 1024 * 1024) }
+                }
+                Files.move(temporary.toPath(), asset.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            } finally {
+                temporary.delete()
+            }
+        }
+        File(cache, "loader.efi").copyTo(File(directory, "esp/EFI/BOOT/BOOTAA64.EFI"), overwrite = true)
+        for (old in listOf("code.fd", "vars.fd", "vgabios-ramfb.bin", "payload.bin", "keymaps/en-us")) {
+            File(directory, old).delete()
+        }
+        return cache
+    }
+
+    private fun launchDisplay(renderer: RfbDisplay, vm: Process, socket: File,
+                              fallback: AtomicBoolean, onFrame: (Bitmap) -> Unit): Thread {
+        return Thread({
+            try {
+                renderer.connect(socket)
+                var firstFrame = true
+                renderer.receive({ Log.i("HakiOS", "RFB display connected") }) { frame ->
+                    if (firstFrame) {
+                        firstFrame = false
+                        Log.i("HakiOS", "First RFB frame ${frame.width}x${frame.height}")
+                    }
+                    onFrame(frame)
+                }
+            } catch (error: Exception) {
+                if (!stopped && vm.isAlive) {
+                    Log.w("HakiOS", "RFB display disconnected", error)
+                    fallback.set(true)
+                    monitorThread?.let(LockSupport::unpark)
+                }
+            } finally {
+                runCatching { renderer.close() }
+            }
+        }, "HakiOS-display").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun monitor(ios: Boolean, vm: Process, qmp: Qmp, serial: File, errors: File,
+                        screenshot: File, fallback: AtomicBoolean, state: QemuState?, renderer: RfbDisplay?,
+                        sharedRam: SharedRam?,
+                        onStatus: (String) -> Unit,
+                        onFrame: (Bitmap) -> Unit, onScanout: ((SharedScanout?) -> Unit)?): String {
+        val started = SystemClock.elapsedRealtime()
+        var deadline = started + if (ios) 720_000 else 90_000
+        val expected = if (ios) "systemShellDidFinishLaunching:" else "Hello from user space on Darwin!"
+        var kernelDeadline = started + 45_000
+        var kernelReady = false
+        var shellReady = false
+        var ready = false
+        var wifiFrame: SharedScanout? = null
+        var mappingPending = sharedRam != null && onScanout != null
+        var recent = ""
+        var nextFrame = 0L
+        var nextSerialRead = 0L
+        var pausedAt: Long? = null
+        var panicAt: Long? = null
+        var saveDeadline: Long? = null
+        var saveRequest = 0L
+        var saveForExit = false
+        var nextSavePoll = 0L
+        val console = RandomAccessFile(serial, "r")
+        val serialBuffer = ByteArray(32768)
+        monitorThread = Thread.currentThread()
+        try {
+            while (!stopped && vm.isAlive &&
+                (ready || pausedAt != null || panicAt != null || SystemClock.elapsedRealtime() < deadline)) {
+                val now = SystemClock.elapsedRealtime()
+                if (panicAt?.let { now - it >= 3000 } == true) break
+                val wantsCheckpoint = checkpointRequested && ready
+                if (pausedAt != null) {
+                    if (pauseRequested && !finishRequested && !wantsCheckpoint) {
+                        LockSupport.parkNanos(65_000_000)
+                        continue
+                    }
+                    qmp.command("cont")
+                    deadline += now - pausedAt
+                    kernelDeadline += now - pausedAt
+                    pausedAt = null
+                    Log.i("HakiOS", "iOS resumed")
+                }
+                if ((finishRequested || wantsCheckpoint) && panicAt == null && saveDeadline == null) {
+                    if (!ready || state == null) return "已停止"
+                    saveForExit = finishRequested
+                    checkpointRequested = false
+                    if (saveForExit) onStatus("正在保存 iOS 数据…")
+                    val request = runCatching { state.requestSave() }.getOrNull()
+                    if (request != null) {
+                        saveRequest = request
+                        saveDeadline = now + 300_000
+                        nextSavePoll = now
+                    } else if (saveForExit) {
+                        if (closing) return "保存 iOS 数据失败"
+                        finishRequested = false
+                        onStatus("数据保存失败，iOS 仍在运行")
+                    }
+                }
+                if (panicAt == null && (ios || !ready || mappingPending) && now >= nextSerialRead) {
+                    nextSerialRead = now + if (ready && !mappingPending) 500 else 65
+                    val available = minOf(console.length() - console.filePointer, serialBuffer.size.toLong()).toInt()
+                    if (available > 0) {
+                        console.readFully(serialBuffer, 0, available)
+                        recent += String(serialBuffer, 0, available, Charsets.UTF_8)
+                        if (ios && ("\nDebugger message: panic" in recent || "\rDebugger message: panic" in recent)) {
+                            panicAt = now
+                            onStatus("iOS 内核崩溃，正在收集诊断信息…")
+                            Log.e("HakiOS", "iOS kernel panic after ${now - started} ms")
+                        }
+                        if (panicAt != null) continue
+                        if (!kernelReady && "Darwin Kernel Version" in recent) kernelReady = true
+                        if (mappingPending) {
+                            check("ASSERT [MemoryInit]" !in recent) { "UEFI 无法使用 GPU 共享内存启动" }
+                            sharedRam?.map(recent)?.let { frame ->
+                                checkNotNull(frame.drawRing) { "客户机没有提供 GPU 命令队列" }
+                                mappingPending = false
+                                wifiFrame = frame
+                                onScanout?.invoke(frame)
+                            }
+                        }
+                        if (!shellReady && expected in recent) {
+                            shellReady = true
+                            Log.i("HakiOS", "$expected ${now - started} ms")
+                            if (!ios) return expected
+                            if (gpuScanoutReady.get() == null) onStatus("正在等待首帧 GPU 绘制…")
+                        }
+                        recent = recent.takeLast(if (ios || mappingPending || !kernelReady) 160 else expected.length - 1)
+                    }
+                }
+                if (panicAt != null) {
+                    LockSupport.parkNanos(65_000_000)
+                    continue
+                }
+                saveDeadline?.let { expires ->
+                    if (now >= nextSavePoll) {
+                        nextSavePoll = now + 150
+                        val saved = runCatching { state?.saveStatus(saveRequest) }.getOrNull()
+                        if (saveForExit && saved == QemuState.SaveStatus.Saved) return "已保存 iOS 数据"
+                        if (saved != QemuState.SaveStatus.Pending || now >= expires) {
+                            saveDeadline = null
+                            if (saveForExit) {
+                                if (closing) return "保存 iOS 数据失败"
+                                finishRequested = false
+                                onStatus("数据保存失败，iOS 仍在运行")
+                            } else if (saved != QemuState.SaveStatus.Saved) {
+                                Log.w("HakiOS", "Background iOS checkpoint was not saved")
+                            }
+                        }
+                    }
+                }
+                if (saveDeadline != null) {
+                    LockSupport.parkNanos(65_000_000)
+                    continue
+                }
+                if (!kernelReady && now >= kernelDeadline) {
+                    return "KVM 启动超时，未检测到 XNU 内核输出\n${errorTail(errors, serial)}"
+                }
+                if (ios) {
+                    if (wifiFrame?.takeWifiRequest() == true && ready && !pauseRequested) onWifiPanel()
+                    val gpuReady = gpuScanoutReady.get()
+                    check(gpuReady != false) { "宿主 GPU 命令翻译初始化失败" }
+                    if (!ready && shellReady && gpuReady == true) {
+                        ready = true
+                        onStatus("iOS 已启动 · KVM + GPU")
+                    }
+                    val input = synchronized(pendingInput) { pendingInput.removeFirstOrNull() }
+                    if (input != null) {
+                        val pointer = input.pointer
+                        if (pointer == null || renderer?.sendPointer(pointer.x, pointer.y, pointer.down) != true) {
+                            qmp.command(input.command, input.args)
+                        }
+                    }
+                    if (input == null && pauseRequested && !finishRequested) {
+                        qmp.command("stop")
+                        pausedAt = now
+                        Log.i("HakiOS", "iOS paused")
+                        continue
+                    }
+                    if (gpuReady != true && fallback.get() && now >= nextFrame) {
+                        nextFrame = now + 600
+                        fallbackFrame(qmp, screenshot)?.let(onFrame)
+                    }
+                }
+                if (synchronized(pendingInput) { pendingInput.isEmpty() } || !ios) {
+                    var wakeAt = nextSerialRead
+                    if (!ready) wakeAt = minOf(wakeAt, deadline)
+                    if (!kernelReady) wakeAt = minOf(wakeAt, kernelDeadline)
+                    if (ios && fallback.get() && gpuScanoutReady.get() != true) wakeAt = minOf(wakeAt, nextFrame)
+                    LockSupport.parkNanos((wakeAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L) * 1_000_000L)
+                }
+            }
+        } finally {
+            monitorThread = null
+            console.close()
+        }
+        return when {
+            stopped -> "已停止"
+            panicAt != null -> "iOS 内核崩溃\n${errorTail(errors, serial)}"
+            !vm.isAlive -> "虚拟机已退出\n${errorTail(errors, serial)}"
+            shellReady && !ready -> "客户机已启动，但宿主 GPU 未在时限内完成首帧绘制\n${errorTail(errors, serial)}"
+            else -> "启动超时\n${errorTail(errors, serial)}"
+        }
+    }
+
+    private fun fallbackFrame(qmp: Qmp, screenshot: File): Bitmap? = runCatching {
+        qmp.command("screendump", JSONObject().put("filename", screenshot.absolutePath))
+        readScreen(screenshot)
+    }.getOrNull()
+
+    private fun errorTail(errors: File, serial: File) = readTail(errors).ifEmpty { readTail(serial) }
+
+    private fun readTail(log: File): String {
+        return RandomAccessFile(log, "r").use { file ->
+            val length = minOf(file.length(), 1500).toInt()
+            file.seek(file.length() - length)
+            val bytes = ByteArray(length)
+            file.readFully(bytes)
+            String(bytes, Charsets.UTF_8).trim()
+        }
+    }
+
+    private fun readScreen(file: File): Bitmap? {
+        if (!file.isFile) return null
+        file.inputStream().buffered().use { input ->
+            var headerSize = 0
+            fun headerByte(): Int = input.read().also { if (it >= 0) headerSize++ }
+            fun token(): String {
+                var byte = headerByte()
+                while (byte >= 0 && byte <= 32) byte = headerByte()
+                val value = StringBuilder()
+                while (byte > 32 && value.length < 12) {
+                    value.append(byte.toChar())
+                    byte = headerByte()
+                }
+                return value.toString()
+            }
+            if (token() != "P6") return null
+            val width = token().toIntOrNull() ?: return null
+            val height = token().toIntOrNull() ?: return null
+            if (token() != "255" || width !in 1..2048 || height !in 1..4096) return null
+            val stride = (width + 1) / 2
+            val rows = (height + 1) / 2
+            val pixelBytes = file.length() - headerSize
+            val rowBytes = pixelBytes / height
+            if (pixelBytes % height != 0L || rowBytes !in (width * 3L)..(width * 3L + 3)) return null
+            val row = ByteArray(rowBytes.toInt())
+            val pixels = IntArray(stride * rows)
+            for (y in 0 until height) {
+                var offset = 0
+                while (offset < row.size) {
+                    val count = input.read(row, offset, row.size - offset)
+                    if (count < 0) return null
+                    offset += count
+                }
+                if (y % 2 == 0) {
+                    for (x in 0 until width step 2) {
+                        val i = x * 3
+                        pixels[(y / 2) * stride + x / 2] = -0x1000000 or
+                            ((row[i].toInt() and 255) shl 16) or ((row[i + 1].toInt() and 255) shl 8) or
+                            (row[i + 2].toInt() and 255)
+                    }
+                }
+            }
+            return Bitmap.createBitmap(pixels, stride, rows, Bitmap.Config.ARGB_8888)
+        }
+    }
+
+    private class Qmp(process: Process) {
+        private val input = process.inputStream.bufferedReader()
+        private val output = process.outputStream.bufferedWriter()
+
+        init {
+            val greeting = checkNotNull(input.readLine()) { "QEMU 没有提供控制台" }
+            check(JSONObject(greeting).has("QMP")) { "QEMU 控制台格式错误" }
+            command("qmp_capabilities")
+        }
+
+        fun command(name: String, args: JSONObject? = null): JSONObject {
+            val request = JSONObject().put("execute", name)
+            if (args != null) request.put("arguments", args)
+            output.write(request.toString())
+            output.newLine()
+            output.flush()
+            while (true) {
+                val line = checkNotNull(input.readLine()) { "QEMU 控制台已关闭" }
+                val reply = JSONObject(line)
+                if (reply.has("return")) return reply
+                if (reply.has("error")) error(reply.getJSONObject("error").getString("desc"))
+            }
+        }
+    }
+
+    private companion object {
+        val runtimeLock = Any()
+        val imageImportLock = Any()
+        const val MAPPED_DISK_ADDRESS = 0x100000000L
+        const val MAX_MAPPED_DISK_BYTES = 5L * 1024 * 1024 * 1024
+        const val RAM_MIB = 2304
+        const val SCANOUT_MIB = 128
+    }
+
+    private class SystemDiskMappingUnavailable(cause: Throwable) : Exception(cause)
+}

@@ -1,0 +1,226 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+val qemuRuntime = providers.gradleProperty("hakiosQemuRuntime").map { file(it) }
+val guestGpuRegistry = providers.gradleProperty("hakiosGuestGpuRegistry").map { file(it) }
+val guestTiming = providers.gradleProperty("hakiosGuestTiming").map { it.toBoolean() }.orElse(false)
+val apkLatency = providers.gradleProperty("hakiosApkLatency").map { it.toBoolean() }.orElse(false)
+val guestCpuCap = providers.gradleProperty("hakiosGuestCpuCap").map { it.toInt().also { cap -> require(cap in 2..8) } }.orElse(4)
+val qemuAssets = layout.buildDirectory.dir("generated/qemuAssets")
+val qemuLibraries = layout.buildDirectory.dir("generated/qemuLibraries")
+val qemuRuntimeLibraries = layout.buildDirectory.dir("generated/qemuRuntimeLibraries")
+
+android {
+    namespace = "com.hakios.vm"
+    compileSdk = 35
+    ndkVersion = "26.1.10909125"
+    buildFeatures.buildConfig = true
+    defaultConfig {
+        applicationId = "com.hakios.vm"
+        testInstrumentationRunner = "com.hakios.vm.LayerReplayTest"
+        minSdk = 31
+        targetSdk = 34
+        versionCode = 4
+        versionName = "0.4"
+        buildConfigField("boolean", "GUEST_GPU", (qemuRuntime.isPresent && guestGpuRegistry.isPresent).toString())
+        buildConfigField("boolean", "APK_LATENCY", apkLatency.get().toString())
+        buildConfigField("int", "GUEST_CPU_CAP", guestCpuCap.get().toString())
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+    sourceSets.getByName("main") {
+        assets.setSrcDirs(listOf(layout.buildDirectory.dir("generated/avfAssets")))
+        java.exclude("**/HakiosHost.java")
+        jniLibs.setSrcDirs(emptyList<String>())
+        qemuRuntime.orNull?.let { runtime ->
+            assets.srcDir(runtime.resolve("assets"))
+            assets.srcDir(qemuAssets)
+            jniLibs.srcDir(qemuRuntimeLibraries)
+            jniLibs.srcDir(qemuLibraries)
+        }
+    }
+    packaging.jniLibs.useLegacyPackaging = true
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+val bootstubSources = rootProject.file("../../xnuloader/bootstub")
+val bootstubWorkDir = layout.buildDirectory.dir("intermediates/avfBootstub")
+val bootstubAssets = layout.buildDirectory.dir("generated/avfAssets")
+val buildAvfBootstub by tasks.registering(Exec::class) {
+    inputs.files(fileTree(bootstubSources) {
+        include("avf.c", "build.sh", "head.S", "link.ld")
+    })
+    inputs.property("ndkVersion", android.ndkVersion)
+    outputs.file(bootstubAssets.map { it.file("avf-probe.bin") })
+    doFirst {
+        val llvm = androidComponents.sdkComponents.sdkDirectory.get().asFile
+            .resolve("ndk/${android.ndkVersion}/toolchains/llvm/prebuilt")
+            .listFiles()
+            .orEmpty()
+            .single { it.resolve("bin/clang").isFile }
+            .resolve("bin")
+        environment("OUT", bootstubWorkDir.get().asFile)
+        environment("BOOTSTUB_CC", llvm.resolve("clang"))
+        environment("BOOTSTUB_LD", llvm.resolve("ld.lld"))
+        environment("BOOTSTUB_SOURCE", "avf.c")
+        commandLine("bash", bootstubSources.resolve("build.sh"))
+    }
+    doLast {
+        val output = bootstubAssets.get().file("avf-probe.bin").asFile
+        output.parentFile.mkdirs()
+        bootstubWorkDir.get().file("bootstub.bin").asFile.copyTo(output, overwrite = true)
+    }
+}
+
+
+val prepareQemuAssets = qemuRuntime.orNull?.let {
+    val repo = rootProject.file("../..")
+    val output = qemuAssets.get().dir("qemu").asFile
+    val loader = repo.resolve("xnuloader")
+    val kernel = repo.resolve("prebuilt/mach.development.bcm2837")
+    val iosKernel = providers.gradleProperty("hakiosQemuKernel").map { file(it) }.getOrElse(
+        repo.resolve("xnu-src/xnu-8796.121.2/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837"))
+    val hello = repo.resolve("prebuilt/userland/hello")
+    val packer = repo.resolve("xnuloader/mkpayload.py")
+    val bootstrapRoot = providers.gradleProperty("hakiosQemuRoot")
+        .map { file(it) }.getOrElse(repo.resolve("userland/root"))
+    val diskBoot = repo.resolve("userland/build-disk-boot.sh")
+    val graphicsRegistry = guestGpuRegistry.orNull
+    tasks.register<Exec>("prepareQemuAssets") {
+        inputs.files(kernel, iosKernel, hello, packer, diskBoot,
+            repo.resolve("tools/apfs/mkapfs.py"), repo.resolve("userland/src/disk_stage0.c"),
+            repo.resolve("userland/src/init.c"), repo.resolve("userland/src/var_store.c"),
+            repo.resolve("userland/src/apk_wifi_settings.m"), repo.resolve("xnu/files/bsd/sys/hakios.apkgpu.h"),
+            repo.resolve("userland/src/net_test.m"), repo.resolve("userland/src/apk_network.c"),
+            repo.resolve("userland/src/hello_dyn.c"), repo.resolve("userland/src/inject_media.c"),
+            repo.resolve("userland/src/camera_device.c"), repo.resolve("userland/src/camera_isp.c"),
+            repo.resolve("userland/src/camera_isp.h"),
+            repo.resolve("userland/src/inject.c"), repo.resolve("userland/src/inject_mcm.c"), repo.resolve("userland/src/inject_sb.c"),
+            repo.resolve("userland/src/inject_ls.c"), repo.resolve("userland/src/hakios.gl.h"),
+            repo.resolve("userland/src/hakios.input.h"))
+        if (graphicsRegistry != null) {
+            inputs.files(graphicsRegistry, repo.resolve("userland/mkvulkan.py"), repo.resolve("userland/mkeagl.py"),
+                repo.resolve("userland/src/eagl.c"), repo.resolve("userland/src/eagl_slots.txt"),
+                repo.resolve("userland/src/vulkan_gl.c"), repo.resolve("userland/src/hakios.gl.h"))
+        }
+        inputs.property("guestGpuEnabled", graphicsRegistry != null)
+        inputs.property("guestTiming", guestTiming)
+        inputs.property("apkLatency", apkLatency)
+        inputs.property("guestCpuCap", guestCpuCap)
+        inputs.files(fileTree(loader) {
+            include("build.sh", "efi.h", "identity.h", "im4p.py", "loader.c", "mkidentity.py", "mkidentity.sh",
+                "bootstub/hkgpu.h")
+        })
+        inputs.property("ndkVersion", android.ndkVersion)
+        inputs.dir(repo.resolve("userland/libmini"))
+        inputs.dir(bootstrapRoot)
+        outputs.dir(output)
+        doFirst {
+            output.mkdirs()
+        }
+        commandLine("python3", packer, "-o", output.resolve("hello.bin"),
+            "kernel=$kernel", "ramdisk=$hello", "--cmdline",
+            "debug=0x8 serial=3 cpus=1")
+        doLast {
+            val llvm = androidComponents.sdkComponents.sdkDirectory.get().asFile
+                .resolve("ndk/${android.ndkVersion}/toolchains/llvm/prebuilt")
+                .listFiles()
+                .orEmpty()
+                .single { it.resolve("bin/clang").isFile }
+                .resolve("bin")
+            val intermediates = layout.buildDirectory.dir("intermediates/qemuLoader").get().asFile
+            intermediates.mkdirs()
+            project.exec {
+                environment("HAKIOS_LOADER_CC", llvm.resolve("clang"))
+                environment("HAKIOS_LOADER_LD", llvm.resolve("lld-link"))
+                environment("HAKIOS_LOADER_OUT", output.resolve("loader.efi"))
+                environment("HAKIOS_LOADER_OBJ", intermediates.resolve("loader.obj"))
+                environment("HAKIOS_APK_RAMFB", "1")
+                commandLine("bash", loader.resolve("build.sh"))
+            }
+            project.exec {
+                environment("HAKIOS_APK_LATENCY", if (apkLatency.get()) "1" else "0")
+                commandLine("bash", diskBoot, output.resolve("ios.bin"), bootstrapRoot, iosKernel,
+                    graphicsRegistry?.absolutePath.orEmpty(), if (guestTiming.get()) "trace" else "",
+                    guestCpuCap.get().toString())
+            }
+        }
+    }
+}
+
+val stageQemuLibraries = qemuRuntime.orNull?.let { runtime ->
+    tasks.register<Exec>("stageQemuLibraries") {
+        val packer = rootProject.file("prepare-qemu-runtime.py")
+        val source = runtime.resolve("jniLibs/arm64-v8a")
+        val output = qemuRuntimeLibraries.map { it.dir("arm64-v8a") }
+        inputs.file(packer)
+        inputs.dir(source)
+        outputs.dir(output)
+        commandLine("python3", packer, "--stage-libraries", source, output.get().asFile)
+    }
+}
+
+val buildScanout = qemuRuntime.orNull?.let {
+    tasks.register<Exec>("buildScanout") {
+        val source = file("src/main/cpp/scanout.c")
+        val guestGpu = file("src/main/cpp/guest_gpu.c")
+        val gpuProtocol = rootProject.file("../../xnuloader/bootstub/hkgpu.h")
+        val touchProtocol = rootProject.file("../../xnu/files/bsd/sys/hakios.apktouch.h")
+        val notifyProtocol = rootProject.file("../../xnu/files/bsd/sys/hakios.apkgpu.h")
+        val output = qemuLibraries.map { it.file("arm64-v8a/libhakios_scanout.so") }
+        inputs.files(source, guestGpu, gpuProtocol, touchProtocol, notifyProtocol)
+        inputs.property("ndkVersion", android.ndkVersion)
+        outputs.file(output)
+        doFirst {
+            val clang = androidComponents.sdkComponents.sdkDirectory.get().asFile
+                .resolve("ndk/${android.ndkVersion}/toolchains/llvm/prebuilt")
+                .listFiles().orEmpty().single { it.resolve("bin/clang").isFile }
+                .resolve("bin/aarch64-linux-android31-clang")
+            val destination = output.get().asFile
+            destination.parentFile.mkdirs()
+            commandLine(clang, "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
+                "-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384",
+                "-I${gpuProtocol.parent}", "-I${touchProtocol.parent}", source, guestGpu, "-landroid", "-lGLESv3", "-lEGL", "-llog", "-o", destination)
+        }
+    }
+}
+
+val buildWifiBinding = qemuRuntime.orNull?.let {
+    tasks.register<Exec>("buildWifiBinding") {
+        val source = file("src/main/cpp/wifi_binding.c")
+        val output = qemuLibraries.map { it.file("arm64-v8a/libhakios_wifi.so") }
+        inputs.file(source)
+        inputs.property("ndkVersion", android.ndkVersion)
+        outputs.file(output)
+        doFirst {
+            val clang = androidComponents.sdkComponents.sdkDirectory.get().asFile
+                .resolve("ndk/${android.ndkVersion}/toolchains/llvm/prebuilt")
+                .listFiles().orEmpty().single { it.resolve("bin/clang").isFile }
+                .resolve("bin/aarch64-linux-android31-clang")
+            val destination = output.get().asFile
+            destination.parentFile.mkdirs()
+            commandLine(clang, "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
+                "-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384",
+                source, "-landroid", "-ldl", "-o", destination)
+        }
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(buildAvfBootstub)
+    prepareQemuAssets?.let { dependsOn(it) }
+    stageQemuLibraries?.let { dependsOn(it) }
+    buildScanout?.let { dependsOn(it) }
+    buildWifiBinding?.let { dependsOn(it) }
+}
