@@ -231,10 +231,32 @@ done
     verify_android(args.out)
 
 
+def verify_panels(out, results):
+    swaps = [line for line in results if line.startswith("reims: panel ")]
+    if swaps != [f"reims: panel swap {i} layers={i} display=1125x2436 completed" for i in (1, 2)]:
+        raise RuntimeError(f"Unexpected display swaps {swaps}, see {out}")
+    green, red = b"\x00\xff\x00", b"\xff\x00\x00"
+    base = green * 563 + red * 562
+    overlay = green * 281 + red * 282 + green * 281 + red * 281
+    for index in (1, 2):
+        path = out / f"panel-{index}.ppm"
+        with path.open("rb") as image:
+            if [image.readline() for _ in range(3)] != [b"P6\n", b"1125 2436\n", b"255\n"]:
+                raise RuntimeError(f"Unexpected display format in {path}")
+            for y in range(2436):
+                expected = overlay if index == 2 and 609 <= y < 1827 else base
+                if image.read(len(expected)) != expected:
+                    raise RuntimeError(f"Display row {y} did not match in {path}")
+            if image.read(1):
+                raise RuntimeError(f"Extra display data in {path}")
+    print("Verified RGBA scanout and BGRA overlay across both 1125x2436 frames")
+
+
 def verify_android(out):
     log = out / "android.log"
     host = log.read_text(errors="replace")
     results = (out / "guest.log").read_text(errors="replace").splitlines()
+    verify_panels(out, results)
     layouts = re.findall(r"reims host (size=\d+ alignment=\d+)", host)
     if (len(layouts) != 3 or [f"reims: texture {layout}" for layout in layouts] !=
             [line for line in results if line.startswith("reims: texture size=")] or
@@ -306,7 +328,8 @@ def run_guest(work, bootstrap, disk, out, link, kernel):
     extra = {}
     if link:
         fd = link.fileno()
-        extra = {"pass_fds": (fd,), "env": {**os.environ, "HAKIOS_REIMS_FD": str(fd)}}
+        extra = {"pass_fds": (fd,), "env": {**os.environ, "HAKIOS_REIMS_FD": str(fd),
+                                           "HAKIOS_REIMS_PANEL": str(out.resolve())}}
     command = [work / "xnu_boot", "--disk-boot", kernel or work / "kernel", work / "test.apfs", disk]
     log = out / "guest.log"
     finished = False

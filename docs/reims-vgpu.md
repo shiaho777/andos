@@ -1,6 +1,6 @@
 # reims-vgpu 接入实验
 
-**iOS 16.5 客体已通过 Metal 命令队列完成计算和离屏绘制，并从 Android Vulkan 宿主回读结果。** 本文介绍在 Apple Silicon 的 Hypervisor.framework 中启动 XNU，通过 ADB 连接 Android 的测试方式。[APK 本机自检](android-metal.md)直接在 Android 上运行 QEMU 和 Vulkan 宿主，使用共享内存。两种自检都通过 `MTLCreateSystemDefaultDevice()` 获取设备。APK 虚拟机的默认渲染路径保持原样。
+**iOS 16.5 客体已通过 Metal 命令队列完成计算和绘制，并把两张纹理提交到 iOS 帧缓冲。** 本文介绍在 Apple Silicon 的 Hypervisor.framework 中启动 XNU，通过 ADB 连接 Android 的测试方式。[APK 本机自检](android-metal.md)直接在 Android 上运行 QEMU 和 Vulkan 宿主，使用共享内存。两种自检都通过 `MTLCreateSystemDefaultDevice()` 获取设备。APK 虚拟机的默认渲染路径保持原样。
 
 ## 连接 Android 验证命令队列和回读
 
@@ -9,7 +9,7 @@
 ```sh
 work=$(mktemp -d)
 python3 -B tools/reims/probe.py \
-  --apk apk/com.hakios.vm/app/build/outputs/apk/p2-01/hakios-metal-events-debug.apk \
+  --apk apk/com.hakios.vm/app/build/outputs/apk/p2-01/hakios-metal-panel-debug.apk \
   --kernel xnu-src/xnu-8796.121.2/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837 \
   --ndk "$HOME/Library/Android/sdk/ndk/28.2.13676358" \
   --android emulator-5574 \
@@ -49,10 +49,13 @@ reims: cross-process GPU event notification at 19 verified
 reims: parent buffer preserved
 reims: 1024 compute results verified
 reims: IOSurface GPU frame 2 verified
+reims: panel swap 1 layers=1 display=1125x2436 completed
+reims: panel swap 2 layers=2 display=1125x2436 completed
 reims: 1024 pixels and 2048 guard words verified
 reims: probe finished
 reims: session limit 8 verified
 reims: session reopen and zero fill verified
+Verified RGBA scanout and BGRA overlay across both 1125x2436 frames
 Verified IOSurface sharing, GPU events, three Metal clients, nine Vulkan completions and the 8-session limit
 ```
 
@@ -78,7 +81,15 @@ Verified IOSurface sharing, GPU events, three Metal clients, nine Vulkan complet
 | 第一帧 | 第一个子进程把左红右绿的绘制结果复制到共享图像，等命令完成后直接退出。父进程用 CPU 检查像素、填充和版本号，第二个子进程用 GPU 读取该帧 |
 | 第二帧 | 第二个子进程交换左右两半后写回。父进程再次检查 CPU 数据和版本号，复用最初的 Metal 纹理从 GPU 回读左绿右红的结果 |
 
-当前使用驱动的复制路径。各进程共享 IOSurface 的 CPU 内存，分别持有 GPU 副本。[客体补丁](../tools/reims/ios-surface.patch)在命令完成时，先取得 IOSurface 写锁，再锁定进程内的副本并写回。解锁后记录新版本号，其他进程在下一次提交时据此刷新副本。缺少这一步时，父进程在 CPU 上可见第二帧，原有 GPU 纹理仍读到初始帧。测试按命令完成和子进程退出顺序交接图像，尚未验证并发写入、零拷贝、多平面视频和显示合成。
+当前使用驱动的复制路径。各进程共享 IOSurface 的 CPU 内存，分别持有 GPU 副本。[客体补丁](../tools/reims/ios-surface.patch)在命令完成时，先取得 IOSurface 写锁，再锁定进程内的副本并写回。解锁后记录新版本号，其他进程在下一次提交时据此刷新副本。缺少这一步时，父进程在 CPU 上可见第二帧，原有 GPU 纹理仍读到初始帧。测试按命令完成和子进程退出顺序交接图像，尚未验证并发写入、零拷贝和多平面视频。
+
+## 双图层显示
+
+父进程在最后一个命令缓冲区中直接向 BGRA8 格式的 IOSurface 绘制左红右绿的图案。命令完成后，探针通过 IOKit 打开 IOMobileFramebuffer，按[共享的交换请求布局](../xnu/files/bsd/sys/hakios.panel.h)提交两帧。第一帧只显示第二个子进程写回的 RGBA8 底图。第二帧在相同底图上放置父进程的 BGRA8 图层，覆盖逻辑屏幕中心的 563 × 1218 区域。
+
+[显示驱动](../xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp)在写入面板时将 RGBA 转换成 BGRA。每次入队都在当前连接记录交换 ID 和排队顺序。传入单个交换 ID 的 `SwapWait` 等待对应提交完成，最多等待 5 秒。普通启动的其他等待参数沿用原行为。
+
+HVF 联合测试关闭插值，分别把实际帧缓冲保存为输出目录下的 `panel-1.ppm` 和 `panel-2.ppm`。[验证脚本](../tools/reims/probe.py)逐行比对两帧全部 1125 × 2436 个像素，检查背景、覆盖范围和颜色通道。Android 本机自检会检查缩放后的最终画面。两条路径都用 Vulkan 绘制纹理，随后由 XNU 在 CPU 上缩放并覆盖不透明图层。尚未验证半透明混合、持续刷新和 SpringBoard 的 Metal 显示。
 
 ## 跨进程 Metal 共享事件
 
@@ -161,6 +172,6 @@ reims: probe finished
 
 1. 在支持 KVM 的设备上复测 Android 本机自检，验证多队列并发、虚拟机暂停和恢复。
 2. 补齐跨进程资源共享相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属，测试断线、等待超时及宿主重启后的恢复。
-3. 测试 IOSurface 并发访问、跨队列事件等待和显示合成。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
+3. 测试 IOSurface 并发访问、跨队列事件等待和 SpringBoard 的连续显示。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
 
 默认构建不向 APK 添加第三方驱动。集成时要分别核对 [HakiOS 的目录许可](../LICENSE)、[reims-vgpu 的许可](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/LICENSE) 和 [iDroid 的 GPU 实现](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/README.md)，保留组件边界和相应的源码及构建说明。

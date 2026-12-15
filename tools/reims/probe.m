@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "RgfxUserClientABI.hpp"
+#include "../../xnu/files/bsd/sys/hakios.panel.h"
 
 static BOOL finish(id<MTLCommandBuffer> command)
 {
@@ -175,6 +176,68 @@ static void readFrame(id<MTLBlitCommandEncoder> blit, id<MTLTexture> image, id<M
    destinationBytesPerRow:256 destinationBytesPerImage:4096];
 }
 
+static IOSurfaceRef createSurface(uint32_t format) CF_RETURNS_RETAINED
+{
+    return IOSurfaceCreate((__bridge CFDictionaryRef)@{
+        (__bridge NSString *)kIOSurfaceWidth: @64, (__bridge NSString *)kIOSurfaceHeight: @16,
+        (__bridge NSString *)kIOSurfaceBytesPerElement: @4, (__bridge NSString *)kIOSurfaceBytesPerRow: @320,
+        (__bridge NSString *)kIOSurfacePixelFormat: @(format)
+    });
+}
+
+static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay)
+{
+    io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOMobileFramebuffer"));
+    if (!service) return NO;
+    io_connect_t fb = MACH_PORT_NULL;
+    kern_return_t result = IOServiceOpen(service, mach_task_self(), 0, &fb);
+    IOObjectRelease(service);
+    if (result) return NO;
+    uint64_t size[2] = {};
+    uint32_t count = 2;
+    result = IOConnectCallScalarMethod(fb, kFBMethodGetDisplaySize, NULL, 0, size, &count);
+    if (result || count != 2 || size[0] < 4 || size[1] < 4 || size[0] > 4096 || size[1] > 4096) {
+        IOServiceClose(fb);
+        return NO;
+    }
+    int32_t w = (int32_t)size[0], h = (int32_t)size[1];
+    struct HkPanelSwap swap = {};
+    swap.source[0] = swap.source[1] = (struct HkPanelRect){0, 0, 64, 16};
+    swap.destination[0] = (struct HkPanelRect){0, 0, w, h};
+    swap.destination[1] = (struct HkPanelRect){w / 4, h / 4, w - 2 * (w / 4), h - 2 * (h / 4)};
+    for (unsigned i = 0; i < 2; ++i) {
+        uint64_t ticket = 0;
+        count = 1;
+        result = IOConnectCallScalarMethod(fb, kFBMethodSwapBegin, NULL, 0, &ticket, &count);
+        if (result || count != 1 || !ticket || ticket > UINT32_MAX) {
+            IOServiceClose(fb);
+            return NO;
+        }
+        swap.id = (uint32_t)ticket;
+        swap.surface[i] = IOSurfaceGetID(i ? overlay : base);
+        swap.enabled[i] = 1;
+        swap.set |= 1u << i;
+        result = IOConnectCallStructMethod(fb, kFBMethodSwapEnd, &swap, sizeof(swap), NULL, NULL);
+        if (!result) result = IOConnectCallScalarMethod(fb, kFBMethodSwapWait, &ticket, 1, NULL, NULL);
+        if (result) break;
+        printf("reims: panel swap %u layers=%u display=%dx%d completed\n", swap.id, i + 1, w, h);
+    }
+    IOServiceClose(fb);
+    return result == KERN_SUCCESS;
+}
+
+static void drawFrame(id<MTLCommandBuffer> command, id<MTLTexture> texture, id<MTLRenderPipelineState> render)
+{
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> draw = [command renderCommandEncoderWithDescriptor:pass];
+    [draw setRenderPipelineState:render];
+    [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [draw endEncoding];
+}
+
 static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *mode)
 {
     IOSurfaceRef surface;
@@ -184,11 +247,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         surface = IOSurfaceLookupFromMachPort(port);
         mach_port_deallocate(mach_task_self(), port);
     } else {
-        surface = IOSurfaceCreate((__bridge CFDictionaryRef)@{
-            (__bridge NSString *)kIOSurfaceWidth: @64, (__bridge NSString *)kIOSurfaceHeight: @16,
-            (__bridge NSString *)kIOSurfaceBytesPerElement: @4, (__bridge NSString *)kIOSurfaceBytesPerRow: @320,
-            (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'RGBA')
-        });
+        surface = createSurface('RGBA');
     }
     if (!surface) return NO;
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:texture.pixelFormat
@@ -283,15 +342,21 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         printf("reims: render pipeline failed %s\n", error.description.UTF8String ?: "unknown");
         return NO;
     }
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture = texture;
-    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     command = [queue commandBuffer];
-    id<MTLRenderCommandEncoder> draw = [command renderCommandEncoderWithDescriptor:pass];
-    [draw setRenderPipelineState:render];
-    [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [draw endEncoding];
+    drawFrame(command, texture, render);
+    id<MTLTexture> overlay = nil;
+    if (!mode) {
+        IOSurfaceRef layer = createSurface('BGRA');
+        if (!layer) return NO;
+        desc.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        overlay = [metal newTextureWithDescriptor:desc iosurface:layer plane:0];
+        CFRelease(layer);
+        if (!overlay || overlay.iosurface != layer || IOSurfaceGetID(layer) == IOSurfaceGetID(surface)) return NO;
+        pipeline.colorAttachments[0].pixelFormat = overlay.pixelFormat;
+        id<MTLRenderPipelineState> bgra = [metal newRenderPipelineStateWithDescriptor:pipeline error:&error];
+        if (!bgra) return NO;
+        drawFrame(command, overlay, bgra);
+    }
     blit = [command blitCommandEncoder];
     [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
                sourceSize:MTLSizeMake(64, 16, 1) toBuffer:buffer destinationOffset:4096
@@ -309,6 +374,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     if (!mode) {
         if (!checkFrame(output.contents, 64, SecondDraw)) return NO;
         printf("reims: IOSurface GPU frame 2 verified\n");
+        if (!presentLayers(image.iosurface, overlay.iosurface)) return NO;
     }
     for (unsigned i = 1024; i < 4096; i++) {
         uint32_t expected = i >= 2048 ? 0x5a5a5a5au : (i % 64 < 32 ? 0xff0000ffu : 0xff00ff00u);

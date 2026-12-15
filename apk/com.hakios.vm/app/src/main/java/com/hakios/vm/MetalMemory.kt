@@ -59,11 +59,14 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                     "probe finished").all { "reims: $it" in lines } && verifiedFrames(lines)
 
         private fun verifiedFrames(lines: List<String>) =
-            lines.filter { it.startsWith("reims: IOSurface ") || it.startsWith("reims: child ") } == listOf(
+            lines.filter { it.startsWith("reims: IOSurface ") || it.startsWith("reims: child ") ||
+                it.startsWith("reims: panel ") } == listOf(
                 "reims: IOSurface GPU frame 0 verified", "reims: IOSurface GPU frame 0 verified",
                 "reims: child abrupt exited", "reims: IOSurface CPU frame 1 and padding verified",
                 "reims: IOSurface GPU frame 1 verified", "reims: child normal exited",
-                "reims: IOSurface CPU frame 2 and padding verified", "reims: IOSurface GPU frame 2 verified")
+                "reims: IOSurface CPU frame 2 and padding verified", "reims: IOSurface GPU frame 2 verified",
+                "reims: panel swap 1 layers=1 display=1125x2436 completed",
+                "reims: panel swap 2 layers=2 display=1125x2436 completed")
 
         fun verifiedSessions(lines: List<String>): Boolean {
             val event = Regex("""reims vm (opened|closed) slot=(\d+) client=(\d+)""")

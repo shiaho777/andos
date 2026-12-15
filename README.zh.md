@@ -39,7 +39,7 @@ HakiOS 在搭载高通 SoC 的 Android 手机上运行开源的 XNU 内核（xnu
 | 锁屏、主屏、控制中心、手势、系统自带应用 | 蜂窝网络：调制解调器已启动、能看到网络、SIM 已绑定；注册和状态栏信号格正在进行（`docs/cellular.md`） |
 | 触摸屏、多点触控、电源和音量键 | 蓝牙 |
 | 全部 8 个 CPU 核心，大核 2.4 GHz | 本内核下的充电 |
-| Adreno GPU 渲染（`gpu=1`，经 Mesa 的 OpenGL ES） | Metal（有着色器编译器，没有 Metal） |
+| Adreno GPU 渲染（`gpu=1`，经 Mesa 的 OpenGL ES） | 常规 iOS 会话中的 Metal 渲染 |
 | 扬声器和麦克风（`adsp=1 sound=4 mic=4`） | Apple 账户：没有 Secure Enclave |
 | 界面里的电池电量（经音频 DSP，`adsp=1`） | |
 | 振动（`haptic=5`） | |
@@ -56,7 +56,7 @@ HakiOS 在搭载高通 SoC 的 Android 手机上运行开源的 XNU 内核（xnu
 
 [基准测试指南](docs/android-benchmarks.md) 包含图层回放、上屏帧率、冷启动、触摸延迟、长时间运行与跨版本结果对比。
 
-[reims-vgpu 接入实验](docs/reims-vgpu.md) 已验证 iOS 16.5 可以加载 arm64 Metal 驱动。可选构建支持在 Android 上[自检 Metal → Vulkan 计算和离屏绘制](docs/android-metal.md)。当前内核尚未实现驱动需要的用户客户端，iOS 会话仍使用原有图形路径。
+[reims-vgpu 接入实验](docs/reims-vgpu.md)已在 iOS 16.5 客体中验证默认 Metal 设备、计算、绘制和跨进程纹理共享。可选的 [Android 自检构建](docs/android-metal.md)还能显示两张 Metal 纹理经 iOS 帧缓冲合成的画面。常规 iOS 启动仍使用原有图形路径。
 
 ## QEMU 快速开始
 

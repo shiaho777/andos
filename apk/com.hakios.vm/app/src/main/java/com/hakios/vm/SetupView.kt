@@ -3,6 +3,7 @@ package com.hakios.vm
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -16,6 +17,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -50,7 +52,11 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
     val test = action(context.getString(R.string.xnu_self_test))
     val compatibility = action("兼容性自检")
     val metal = action("Metal → Vulkan 宿主自检").apply { if (!BuildConfig.METAL_HOST) visibility = GONE }
-    val guestMetal = action("iOS Metal 计算与绘制自检").apply { if (!BuildConfig.METAL_GUEST) visibility = GONE }
+    val guestMetal = action("iOS Metal 计算与显示自检").apply { if (!BuildConfig.METAL_GUEST) visibility = GONE }
+    private val metalPreview = ImageView(context).apply {
+        contentDescription = "iOS Metal 双图层合成结果"
+        visibility = GONE
+    }
     val avf = action(context.getString(R.string.avf_probe))
     val forceSoftware = CheckBox(context).apply {
         text = "使用软件渲染（较慢）"
@@ -125,6 +131,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         for (button in listOf(choose, install, start, secondary, cancel)) column.addView(button, row(12))
         column.addView(notice, row(12))
         column.addView(message, row(12))
+        column.addView(metalPreview, row(12).apply { height = dp(180) })
         column.addView(label(14f, muted, true).apply { text = "设备检查" }, row(26))
         device.background = shape(panel, 18)
         device.setPadding(dp(16), dp(6), dp(16), dp(6))
@@ -179,11 +186,16 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         background = RippleDrawable(ColorStateList.valueOf(0x33ffffff), shape(if (prominent) primary else panel, 15), null)
     }
 
-    fun status(text: String, error: Boolean = false) {
+    fun status(text: String, error: Boolean = false, preview: Bitmap? = null) {
+        metalPreview.setImageBitmap(preview)
+        metalPreview.visibility = if (preview == null) GONE else VISIBLE
         message.text = text
         message.setTextColor(if (error) amber else muted)
         message.visibility = if (text.isBlank()) GONE else VISIBLE
-        scrollTo(0, 0)
+        if (preview == null) scrollTo(0, 0) else post {
+            val top = if (notice.visibility == VISIBLE) notice.top else message.top
+            smoothScrollTo(0, top - dp(8))
+        }
     }
 
     fun update(state: LaunchReadiness?, idle: Boolean, checking: Boolean, selection: ImageInfo?,

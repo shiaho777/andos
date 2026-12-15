@@ -40,17 +40,14 @@ extern struct vc_info vinfo;            /* the boot framebuffer, as the text con
 #include <IOKit/IOBufferMemoryDescriptor.h>
 
 #include "MiniIOSurface.h"
+#include "../../bsd/sys/hakios.panel.h"
 
 extern "C" void hakios_tl(const char * format, ...) __printflike(1, 2);
 
 /* IOConnectCallMethod selectors of the framebuffer user client (iOS 16.5) */
 enum {
 	kFBMethodGetLayerDefaultSurface = 3,
-	kFBMethodSwapBegin              = 4,
-	kFBMethodSwapEnd                = 5,
-	kFBMethodSwapWait               = 6,
 	kFBMethodGetID                  = 7,
-	kFBMethodGetDisplaySize         = 8,
 	kFBMethodRequestPowerChange     = 12,
 	kFBMethodSwapSignal             = 20,
 	kFBMethodGetDigitalOutState     = 25,
@@ -68,15 +65,17 @@ enum {
 };
 
 /* The swap request (IOMobileFramebufferSwapEnd): 0x46c bytes, of which we read these. */
-#define SWAP_SIZE               0x46c
-#define SWAP_ID                 0x50
-#define SWAP_SURFACE(layer)     (0x54 + 4 * (layer))    /* surface number, 0 = none */
-#define SWAP_SOURCE(layer)      (0x64 + 16 * (layer))   /* x, y, width, height in the surface */
-#define SWAP_ENABLED(layer)     (0xa4 + 4 * (layer))
-#define SWAP_DEST(layer)        (0xc4 + 16 * (layer))   /* x, y, width, height on the display */
-#define SWAP_LAYERS_SET         0x104                   /* bit per layer given in this swap */
-#define SWAP_LAYERS_CLEARED     0x108
+#define SWAP_SIZE               (unsigned)sizeof(HkPanelSwap)
+#define SWAP_ID                 offsetof(HkPanelSwap, id)
+#define SWAP_SURFACE(layer)     (offsetof(HkPanelSwap, surface) + sizeof(uint32_t) * (layer))
+#define SWAP_SOURCE(layer)      (offsetof(HkPanelSwap, source) + sizeof(HkPanelRect) * (layer))
+#define SWAP_DEST(layer)        (offsetof(HkPanelSwap, destination) + sizeof(HkPanelRect) * (layer))
+#define SWAP_LAYERS_SET         offsetof(HkPanelSwap, set)
+#define SWAP_LAYERS_CLEARED     offsetof(HkPanelSwap, cleared)
 #define SWAP_LAYERS             4
+
+static_assert(SWAP_SIZE == 0x46c && SWAP_ID == 0x50 && SWAP_SURFACE(0) == 0x54 &&
+    SWAP_SOURCE(0) == 0x64 && SWAP_DEST(0) == 0xc4 && SWAP_LAYERS_SET == 0x104 && SWAP_LAYERS_CLEARED == 0x108, "swap layout");
 
 #define kFBNotifyVSync          5
 #define kFBNotifyTypes          8
@@ -259,6 +258,11 @@ apk_draw_address(uint64_t span)
 	return address;
 }
 
+struct SwapReceipt {
+	uint64_t ticket;
+	uint32_t id;
+};
+
 class IOMobileFramebuffer : public IOService
 {
 	OSDeclareDefaultStructors(IOMobileFramebuffer);
@@ -303,6 +307,7 @@ public:
 	uint8_t         fSwap[SWAP_QUEUE][SWAP_SIZE];   /* the swaps on their way to the panel (fb_queue), from fSwapFirst on */
 	MiniIOSurface * fSwapSurfaces[SWAP_QUEUE][SWAP_LAYERS]; /* ... their surfaces, held from SwapEnd on: their maker may let go of them */
 	unsigned        fSwapFirst, fSwapsWaiting;
+	uint64_t        fSubmitted, fCompleted;
 	/*
 	 * ... and not whenever the GPU happens to be done, but on a beat of the refresh rate
 	 * (boot-arg fb_beat=0: at once): frames then follow each other at an even pace whatever
@@ -350,7 +355,8 @@ public:
 	bool publishModes(uint32_t hz);
 	uint64_t refreshPeriod() const { return __atomic_load_n(&fRefreshPeriod, __ATOMIC_ACQUIRE); }
 	MiniIOSurface * defaultSurface(void);
-	void present(const uint8_t * swap);
+	IOReturn present(const uint8_t *swap, SwapReceipt *receipts);
+	IOReturn waitForSwap(uint32_t id, const SwapReceipt *receipts);
 	void show(const uint8_t * swap, MiniIOSurface ** surfaces, const MiniApkSurfaceContent *content);
 	void kickGpu(void);
 	void updateApkLayers(const uint8_t *swap, MiniIOSurface **surfaces, const MiniApkSurfaceContent *content);
@@ -697,7 +703,12 @@ struct RowJob {
 	const uint8_t * pixels;
 	uint32_t        stride;
 	int32_t         sx, sy, sw, sh, px0, py0, px1, py1, cx0, cx1;
-	bool            filter, unscaled, half, trackBands;
+	bool            filter, unscaled, half, trackBands, rgba;
+
+	uint32_t panelColor(uint32_t pixel) const
+	{
+		return rgba ? (pixel & 0xff00ff00u) | ((pixel & 0xffu) << 16) | ((pixel >> 16) & 0xffu) : pixel;
+	}
 };
 
 void
@@ -712,13 +723,18 @@ IOMobileFramebuffer::drawRow(const RowJob *job, int32_t y, uint32_t *to, uint32_
 	const uint32_t *from;
 	if (job->unscaled) {
 		/* not scaled at all */
-		memcpy(to + px0, pixels + (size_t) (sy + y - py0) * stride + (size_t) sx * 4, (size_t) sw * 4);
+		from = (const uint32_t *)(pixels + (size_t)(sy + y - py0) * stride) + sx;
+		if (job->rgba) {
+			for (int32_t x = 0; x < sw; x++) to[px0 + x] = job->panelColor(from[x]);
+		} else {
+			memcpy(to + px0, from, (size_t)sw * 4);
+		}
 		return;
 	}
 	if (job->half) {
 		from = (const uint32_t *) (pixels + (size_t) (sy + 2 * (y - py0)) * stride) + sx;
 		for (int32_t x = px0; x < px1; x++) {
-			to[x] = from[2 * (x - px0)];
+			to[x] = job->panelColor(from[2 * (x - px0)]);
 		}
 		return;
 	}
@@ -750,7 +766,7 @@ IOMobileFramebuffer::drawRow(const RowJob *job, int32_t y, uint32_t *to, uint32_
 			uint32_t value = filter ? blend(from[fColumn[x]], from[fColumn[x] + (fColumnWeight[x] != 0)], fColumnWeight[x]) :
 			    from[fColumn[x]];
 
-			if (to[x] != value) {
+			if (to[x] != job->panelColor(value)) {
 				fDiffPixels++;
 				fDiffLeft = (uint32_t) x < fDiffLeft ? (uint32_t) x : fDiffLeft;
 				fDiffRight = (uint32_t) x > fDiffRight ? (uint32_t) x : fDiffRight;
@@ -767,11 +783,11 @@ IOMobileFramebuffer::drawRow(const RowJob *job, int32_t y, uint32_t *to, uint32_
 		for (uint32_t i = 0, n = (uint32_t) (cx1 - cx0); i < n; i++) {
 			uint32_t c = column[i], w = weights[i], a = from[c];
 
-			out[i] = w == 0 || a == from[c + 1] ? a : blend(a, from[c + 1], w);
+			out[i] = job->panelColor(w == 0 || a == from[c + 1] ? a : blend(a, from[c + 1], w));
 		}
 	} else {
 		for (int32_t x = cx0; x < cx1; x++) {
-			to[x] = from[fColumn[x]];
+			to[x] = job->panelColor(from[fColumn[x]]);
 		}
 	}
 }
@@ -929,6 +945,7 @@ IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int
 		}
 	}
 	job.pixels = s->pixels();
+	job.rgba = s->info.pixelFormat == FOURCC('R', 'G', 'B', 'A');
 	job.stride = s->info.bytesPerRow;
 	job.sx = sx;
 	job.sy = sy;
@@ -1003,8 +1020,8 @@ IOMobileFramebuffer::reportFrameTimes(void)
 }
 
 /* SwapEnd: the swap is handed to the thread that puts frames on the panel, as soon as that has no other waiting. */
-void
-IOMobileFramebuffer::present(const uint8_t * swap)
+IOReturn
+IOMobileFramebuffer::present(const uint8_t *swap, SwapReceipt *receipts)
 {
 	AbsoluteTime deadline;
 
@@ -1026,7 +1043,7 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 		    fSwapsWaiting >= swapQueue()) {
 			fStatLost++;                    /* (the GPU has stopped answering: the frame before is waiting for it) */
 			IOLockUnlock(fSwapLock);
-			return;
+			return kIOReturnTimeout;
 		}
 	}
 	unsigned slot = (fSwapFirst + fSwapsWaiting) % SWAP_QUEUE;
@@ -1043,8 +1060,32 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 		}
 	}
 	fSwapsWaiting++;
+	++fSubmitted;
+	receipts[fSubmitted % (SWAP_QUEUE + 1)] = {fSubmitted, swapWord(swap, SWAP_ID)};
 	IOLockWakeup(fSwapLock, fSwap, true);
 	IOLockUnlock(fSwapLock);
+	return kIOReturnSuccess;
+}
+
+IOReturn
+IOMobileFramebuffer::waitForSwap(uint32_t id, const SwapReceipt *receipts)
+{
+	AbsoluteTime deadline;
+	clock_interval_to_deadline(5000, kMillisecondScale, &deadline);
+	IOLockLock(fSwapLock);
+	uint64_t target = 0;
+	for (unsigned i = 0; i <= SWAP_QUEUE; ++i) {
+		if (receipts[i].id == id && receipts[i].ticket > target) target = receipts[i].ticket;
+	}
+	while (target > fCompleted) {
+		if (IOLockSleepDeadline(fSwapLock, &fCompleted, deadline, THREAD_UNINT) == THREAD_TIMED_OUT &&
+		    target > fCompleted) {
+			IOLockUnlock(fSwapLock);
+			return kIOReturnTimeout;
+		}
+	}
+	IOLockUnlock(fSwapLock);
+	return kIOReturnSuccess;
 }
 
 void
@@ -1070,6 +1111,10 @@ IOMobileFramebuffer::presenter(void)
 		if (fDrawCtrl) memcpy(content, fSwapContent[fSwapFirst], sizeof(content));
 		IOLockUnlock(fSwapLock);
 		show(swap, surfaces, content);
+		IOLockLock(fSwapLock);
+		++fCompleted;
+		IOLockWakeup(fSwapLock, &fCompleted, false);
+		IOLockUnlock(fSwapLock);
 		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 			if (surfaces[layer] != NULL) {
 				MiniIOSurfaceDrop(surfaces[layer]);
@@ -1641,6 +1686,7 @@ class IOMobileFramebufferUserClient : public IOUserClient
 
 	task_t                  fTask;
 	IOMobileFramebuffer *   fOwner;
+	SwapReceipt             fReceipts[SWAP_QUEUE + 1];
 	IOLock *                fLock;
 	mach_port_t             fPorts[kFBNotifyTypes];
 	mach_vm_address_t       fCallbacks[kFBNotifyTypes];
@@ -2017,14 +2063,15 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 			IOLog("MiniIOMobileFramebuffer: swap request of %u bytes, expected %u\n", args->structureInputSize, SWAP_SIZE);
 			return kIOReturnBadArgument;
 		}
-		fOwner->present((const uint8_t *) args->structureInput);
-		return kIOReturnSuccess;
+		return fOwner->present((const uint8_t *)args->structureInput, fReceipts);
 
-	case kFBMethodSwapWait:                         /* a swap is on the screen as soon as it is made */
+	case kFBMethodSwapWait:
 		if (gTouchLat) {
 			hakios_tl("tl: w %llu %#llx %#llx at %llu\n", args->scalarInputCount > 0 ? in[0] : 0,
 			    args->scalarInputCount > 1 ? in[1] : 0, args->scalarInputCount > 2 ? in[2] : 0, micros(mach_absolute_time()));
 		}
+		if (args->scalarInputCount == 1 && in[0] <= UINT32_MAX)
+			return fOwner->waitForSwap((uint32_t)in[0], fReceipts);
 		return kIOReturnSuccess;
 	case kFBMethodSwapSignal:
 	case kFBMethodSwapCancel:

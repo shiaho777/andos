@@ -326,20 +326,23 @@ class MainActivity : Activity() {
         updateControls()
         val label = if (inGuest) "iOS Metal 自检" else "Metal → Vulkan 宿主自检"
         if (inGuest) launcher.prepare()
-        setup.status(if (inGuest) "正在启动只读 iOS 自检环境，检查计算和绘制…" else "正在检查 Metal → Vulkan 计算和绘制…")
+        setup.status(if (inGuest) "正在启动只读 iOS 环境，检查计算、绘制和双图层显示…" else "正在检查 Metal → Vulkan 计算和绘制…")
         executor.execute {
+            var preview: Bitmap? = null
             val result = runCatching {
-                if (inGuest) "iOS Metal 自检通过（${launcher.verifyMetalGuest()}）。"
-                else {
+                if (inGuest) {
+                    val mode = launcher.verifyMetalGuest { preview = it }
+                    "iOS Metal 自检通过（$mode）。计算、绘制和双图层合成均匹配。下图来自 iOS 帧缓冲。"
+                } else {
                     MetalHost.verify(applicationContext)
-                    "Metal → Vulkan 宿主自检通过。"
+                    "Metal → Vulkan 宿主自检通过。1,024 个计算结果和 1,024 个像素均匹配。"
                 }
             }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 checking = false
                 result.onSuccess {
-                    setup.status("$it\n1,024 个计算结果和 1,024 个像素均匹配。当前 iOS 会话仍使用原有渲染路径。")
+                    setup.status("$it\n常规 iOS 启动仍使用原有渲染模式。", preview = preview)
                 }.onFailure {
                     Log.w("HakiOS", "${label}失败", it)
                     setup.status("${label}失败，原有渲染模式仍可使用。\n${it.message.orEmpty()}", true)

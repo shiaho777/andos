@@ -35,7 +35,9 @@ class MetalMemoryTest {
             "reims: event survived exporter exit at 7" + startClient(1) +
             "reims: peer imported event at 7" + computed + rendered + "reims: child normal exited" +
             "reims: IOSurface CPU frame 2 and padding verified" + "reims: cross-process GPU event notification at 19 verified" +
-            "reims: parent buffer preserved" + computed + frame(2) + rendered + "reims: probe finished"
+            "reims: parent buffer preserved" + computed + frame(2) +
+            "reims: panel swap 1 layers=1 display=1125x2436 completed" +
+            "reims: panel swap 2 layers=2 display=1125x2436 completed" + rendered + "reims: probe finished"
         assertTrue(MetalMemory.verified(records))
         for (record in records) assertFalse(MetalMemory.verified(records - record))
         assertFalse(MetalMemory.verified(records.drop(1) + "cmdline: hk_reims=1"))
@@ -43,6 +45,24 @@ class MetalMemoryTest {
         assertFalse(MetalMemory.verified(records + frame(2)))
         assertFalse(MetalMemory.verified(records - frame(1) + frame(1)))
         assertFalse(MetalMemory.verified(records.map { if (it == frame(2)) frame(0) else it }))
+    }
+
+    @Test fun panelChecksLayerBoundsAndColorOrder() {
+        val red = 0xffff0000.toInt()
+        val green = 0xff00ff00.toInt()
+        val base = IntArray(563) { if (it < 282) green else red }
+        val composed = base.copyOf().apply {
+            fill(red, 140, 281)
+            fill(green, 281, 422)
+        }
+        for (y in listOf(0, 303, 913, 1217)) MetalPanel.verifyRow(y, base)
+        for (y in listOf(304, 912)) MetalPanel.verifyRow(y, composed)
+        assertThrows(IllegalStateException::class.java) { MetalPanel.verifyRow(304, base) }
+        assertThrows(IllegalStateException::class.java) { MetalPanel.verifyRow(913, composed) }
+        for (x in listOf(0, 139, 140, 280, 281, 421, 422, 562)) {
+            val corrupted = composed.copyOf().apply { this[x] = 0xff0000ff.toInt() }
+            assertThrows(IllegalStateException::class.java) { MetalPanel.verifyRow(609, corrupted) }
+        }
     }
 
     @Test fun requiresSeparateSessionsAndReclamationBeforeSlotReuse() {

@@ -2,7 +2,7 @@
 
 在带有 Metal 宿主的调试构建中打开「高级选项」，选择「Metal → Vulkan 宿主自检」。无需 KVM 或系统镜像。它会在应用私有目录启动独立的图形进程，执行计算和离屏绘制，读回结果并退出。自检不会改动 iOS 镜像、用户数据盘或启动时的渲染选择。
 
-带有客体测试镜像的构建还提供「iOS Metal 计算与绘制自检」。该入口使用导入的 iOS 16.5 系统盘，在 Android 本机启动 QEMU 和 XNU，运行真实的 Metal 测试程序。它只读挂载系统盘，不接入用户数据盘。优先使用 KVM，不可用时只为这项自检使用 TCG。正常启动 iOS 的要求保持原样。
+带有客体测试镜像的构建还提供「iOS Metal 计算与显示自检」。该入口使用导入的 iOS 16.5 系统盘，在 Android 本机启动 QEMU 和 XNU，运行真实的 Metal 测试程序。它只读挂载系统盘，不接入用户数据盘。优先使用 KVM，不可用时只为这项自检使用 TCG。正常启动 iOS 的要求保持原样。
 
 ## 在 Apple Silicon 上构建
 
@@ -57,7 +57,13 @@ cd apk/com.hakios.vm
 
 三个进程还会读写[同一张 IOSurface 纹理](reims-vgpu.md#跨进程-iosurface-纹理)。客体在两个子进程退出后分别检查图像、版本号和行尾填充，父进程复用旧纹理回读最新画面。Android 按顺序核对初始图案、两次写回和 GPU 回读记录。IOSurface 在客体内使用像素复制，GPU 数据区的共享映射仍保持原样。
 
-常规启动、SpringBoard 合成和应用显示仍需接入。API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连续启动、异步通知、缓冲区填充、计算和离屏绘制。尚未在提供 KVM 的 Android 真机上验证。
+### 验证显示输出
+
+自检将两张 IOSurface 提交给 [iOS 显示驱动](reims-vgpu.md#双图层显示)，先显示底图，再叠加第二个图层。QEMU 和常规启动一样，把客体内存开头的 128 MiB 映射到应用私有的临时文件，启动前删除文件名。Android 从加载器报告的地址映射帧缓冲，用现有的 [SharedScanout](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/SharedScanout.kt) 读取画面。
+
+[显示校验](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/MetalPanel.kt)要求两次提交均已完成，复制前后帧序号都为 4，并检查最终画面全部 563 × 1218 个像素。通过后，应用显示刚刚校验过的位图。背景左绿右红，中央矩形左红右绿。日志包含 `Verified Metal panel 563x1218 with two layers`。
+
+常规启动、SpringBoard 的 Metal 合成和应用显示仍需接入。API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连续启动、异步通知、缓冲区填充、计算、绘制和双图层显示。尚未在提供 KVM 的 Android 真机上验证。
 
 ## 验证
 

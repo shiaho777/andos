@@ -21,6 +21,7 @@
 #include "../reims/mirror.h"
 #include <stdint.h>
 #include <stdio.h>
+#include <limits.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <stdlib.h>
@@ -1672,9 +1673,11 @@ main(int argc, char **argv)
 	    : disk_path ? "debug=0x8 serial=3 -v cpus=1 rd=md0 virtio_blk=1 apfs_check=6 apfs_mnt=/"
 	    : "debug=0x8 serial=3 -v cpus=1 rd=md0 virtio_blk=1");
 	const char *reims = disk_boot ? getenv("HAKIOS_REIMS_FD") : NULL;
+	const char *panel_dir = reims ? getenv("HAKIOS_REIMS_PANEL") : NULL;
 	if (reims) {
 		reims_start(reims);
 		strlcat(ba->commandLine, " hk_reims=1", sizeof(ba->commandLine));
+		if (panel_dir) strlcat(ba->commandLine, " fb_filter=0", sizeof(ba->commandLine));
 	}
 	fprintf(stderr, "dt %#llx len %#x boot_args %#llx top %#llx\n%s\n",
 	    (unsigned long long)dt_pa, dt_len, (unsigned long long)ba_pa,
@@ -1716,6 +1719,12 @@ main(int argc, char **argv)
 				draw_at = time(NULL);
 				fprintf(stderr, "\n[SpringBoard is up, waiting for the software renderer]\n");
 			}
+		}
+		if (panel_dir && post_draws > snapped && snapped < 8 && uart_len && uart_log[uart_len - 1] == '\n') {
+			char path[PATH_MAX];
+			int n = snprintf(path, sizeof(path), "%s/panel-%u.ppm", panel_dir, ++snapped);
+			if (n < 0 || (size_t)n >= sizeof(path)) die("panel path", -1);
+			write_panel_to(fb, path);
 		}
 		while (root_pair && post_draws > snapped && snapped < 8) {
 			char path[80];

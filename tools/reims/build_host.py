@@ -75,7 +75,7 @@ def build(work, args):
         run("python3", "-B", APFS / "mkapfs.py", "-z", "-o", disk, f"Bootstrap={bootstrap}")
         payload = assets / "guest.bin"
         run("python3", ROOT / "xnuloader/mkpayload.py", "-o", payload, f"kernel={args.guest_kernel}",
-            f"ramdisk={disk}", "--cmdline", "serial=3 -v cpus=1 apk_boot=1 virtio_blk=1")
+            f"ramdisk={disk}", "--cmdline", "serial=3 -v cpus=1 apk_boot=1 virtio_blk=1 apk_scanout=1 fb_filter=0")
         artifacts.append(payload)
     metadata = {
         "sources": {repo: rev for repo, (rev, _) in SOURCES.items()},

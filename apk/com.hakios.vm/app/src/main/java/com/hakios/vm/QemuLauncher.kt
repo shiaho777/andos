@@ -340,12 +340,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         }
 
         if (stopped) return "已停止"
-        if (sharedRam != null) args.addAll(listOf(
-            "-object",
-            "memory-backend-file,id=scanout-ram,size=${SCANOUT_MIB}M,mem-path=${sharedRam.filename},share=on,discard-data=on",
-            "-object", "memory-backend-ram,id=guest-ram,size=${RAM_MIB - SCANOUT_MIB}M",
-            "-numa", "node,nodeid=0,memdev=scanout-ram",
-            "-numa", "node,nodeid=1,memdev=guest-ram,cpus=0-${cpus - 1}"))
+        if (sharedRam != null) args.addAll(scanoutArguments(sharedRam, cpus))
         state?.image?.checkUnchanged()
         val vm = ProcessBuilder(args).directory(directory).redirectError(errors).apply {
             environment()["LD_LIBRARY_PATH"] = executable.parentFile!!.absolutePath
@@ -415,7 +410,13 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         }
     }
 
-    internal fun verifyMetalGuest(): String = synchronized(runtimeLock) {
+    private fun scanoutArguments(ram: SharedRam, cpus: Int) = listOf(
+        "-object", "memory-backend-file,id=scanout-ram,size=${SCANOUT_MIB}M,mem-path=${ram.filename},share=on,discard-data=on",
+        "-object", "memory-backend-ram,id=guest-ram,size=${RAM_MIB - SCANOUT_MIB}M",
+        "-numa", "node,nodeid=0,memdev=scanout-ram",
+        "-numa", "node,nodeid=1,memdev=guest-ram,cpus=0-${cpus - 1}")
+
+    internal fun verifyMetalGuest(onPanel: (Bitmap) -> Unit = {}): String = synchronized(runtimeLock) {
         check(BuildConfig.METAL_GUEST && available()) { "此构建未包含 Metal 客体自检。" }
         val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
         val kvm = kvmStatus() == null
@@ -437,54 +438,67 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 "-device", "virtio-blk-device,drive=ios", "-nodefaults", "-no-reboot",
                 "-monitor", "none", "-qmp", "stdio", "-S")
             args.addAll(memory.arguments())
-            val errors = directory.resolve("qemu.log")
-            val serial = directory.resolve("guest.log")
-            val vm = ProcessBuilder(args).directory(directory).redirectError(errors).apply {
-                environment()["LD_LIBRARY_PATH"] = executable.parentFile!!.absolutePath
-                environment()["TMPDIR"] = directory.absolutePath
-            }.start()
-            process.set(vm)
-            val timeout = Thread {
-                try {
-                    if (!vm.waitFor(150, java.util.concurrent.TimeUnit.SECONDS)) vm.destroyForcibly()
-                } catch (_: InterruptedException) {
-                    return@Thread
-                }
-            }.apply { start() }
-            try {
-                if (stopped) vm.destroy()
-                val qmp = Qmp(vm)
-                check(qmp.command("query-kvm").getJSONObject("return").getBoolean("enabled") == kvm)
-                val devices = qmp.command("query-memory-devices").getJSONArray("return")
-                memory.verify((0 until devices.length()).associate { index ->
-                    val item = devices.getJSONObject(index).getJSONObject("data")
-                    item.getString("id") to Pair(item.getLong("addr"), item.getLong("size"))
-                })
-                memory.unlink(directory)
-                qmp.command("cont")
-                while (!stopped && vm.isAlive && alive()) {
-                    if (serial.isFile) {
-                        val text = serial.readText()
-                        if ("=== init: done ===" in text || "panic(" in text) break
-                    }
-                    Thread.sleep(100)
-                }
-                val lines = if (serial.isFile) serial.readLines() else emptyList()
-                lines.filter { it.startsWith("reims: ") }.forEach { Log.i("HakiOSMetal", it) }
-                check(!stopped) { "自检已停止。" }
-                check(alive()) { "Vulkan 宿主或通信进程提前退出。" }
-                check(MetalMemory.verified(lines)) { "iOS 客体未通过默认 Metal 设备、计算和像素回读验证。" }
-            } catch (error: Exception) {
-                Log.e("HakiOSMetal", errorTail(errors, serial), error)
-                throw error
-            } finally {
-                process.compareAndSet(vm, null)
-                timeout.interrupt()
-                vm.destroy()
-                if (!vm.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) vm.destroyForcibly()
+            SharedRam(directory, SCANOUT_MIB.toLong() shl 20, RenderMode.SOFTWARE).use { ram ->
+                args.addAll(scanoutArguments(ram, 1))
+                runMetalGuest(directory, args, memory, ram, kvm, alive, onPanel)
             }
         }
         if (kvm) "KVM" else "TCG"
+    }
+
+    private fun runMetalGuest(directory: File, args: List<String>, memory: MetalMemory, ram: SharedRam,
+                              kvm: Boolean, alive: () -> Boolean, onPanel: (Bitmap) -> Unit) {
+        val errors = directory.resolve("qemu.log")
+        val serial = directory.resolve("guest.log")
+        val vm = ProcessBuilder(args).directory(directory).redirectError(errors).apply {
+            environment()["LD_LIBRARY_PATH"] = executable.parentFile!!.absolutePath
+            environment()["TMPDIR"] = directory.absolutePath
+        }.start()
+        process.set(vm)
+        val timeout = Thread {
+            try {
+                if (!vm.waitFor(150, java.util.concurrent.TimeUnit.SECONDS)) vm.destroyForcibly()
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+        }.apply { start() }
+        try {
+            if (stopped) vm.destroy()
+            val qmp = Qmp(vm)
+            check(qmp.command("query-kvm").getJSONObject("return").getBoolean("enabled") == kvm)
+            val devices = qmp.command("query-memory-devices").getJSONArray("return")
+            memory.verify((0 until devices.length()).associate { index ->
+                val item = devices.getJSONObject(index).getJSONObject("data")
+                item.getString("id") to Pair(item.getLong("addr"), item.getLong("size"))
+            })
+            memory.unlink(directory)
+            ram.unlink()
+            qmp.command("cont")
+            while (!stopped && vm.isAlive && alive()) {
+                if (serial.isFile) {
+                    val text = serial.readText()
+                    if ("=== init: done ===" in text || "panic(" in text) break
+                }
+                Thread.sleep(100)
+            }
+            val lines = if (serial.isFile) serial.readLines() else emptyList()
+            lines.filter { it.startsWith("reims: ") }.forEach { Log.i("HakiOSMetal", it) }
+            check(!stopped) { "自检已停止。" }
+            check(alive()) { "Vulkan 宿主或通信进程提前退出。" }
+            check(MetalMemory.verified(lines)) { "iOS 客体未通过 Metal 设备、计算、像素或显示提交验证。" }
+            val frame = checkNotNull(ram.map(lines.joinToString("\n"))) { "找不到 iOS 共享帧缓冲。" }
+            val panel = MetalPanel.capture(frame)
+            Log.i("HakiOSMetal", "Verified Metal panel ${panel.width}x${panel.height} with two layers")
+            onPanel(panel)
+        } catch (error: Exception) {
+            Log.e("HakiOSMetal", errorTail(errors, serial), error)
+            throw error
+        } finally {
+            process.compareAndSet(vm, null)
+            timeout.interrupt()
+            vm.destroy()
+            if (!vm.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) vm.destroyForcibly()
+        }
     }
 
     private fun prepareAssets(directory: File, ios: Boolean, metal: Boolean = false): File {
