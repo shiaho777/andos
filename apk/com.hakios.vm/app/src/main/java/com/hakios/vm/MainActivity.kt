@@ -370,8 +370,8 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 checking = false
-                result.onSuccess {
-                    setup.status("无 KVM 自检通过。iOS 程序已完成动态链接、文件读写和跨线程 Mach 消息收发。")
+                result.onSuccess { route ->
+                    setup.status("无 KVM 自检通过。动态链接、文件读写、Mach 通信和 Foundation 均已验证。\nAtlas 路线 · $route")
                 }.onFailure {
                     Log.w("HakiOSUserspace", "Probe failed", it)
                     setup.status("用户空间自检失败 · ${it.message ?: it.javaClass.simpleName}", true)

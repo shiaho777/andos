@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -32,6 +33,28 @@ def digest(path):
         for block in iter(lambda: source.read(1024 * 1024), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def build_atlas(sdk, work, output):
+    app = work / "Atlas.app"
+    app.mkdir()
+    info = dict(CFBundleIdentifier="org.hakios.atlas", CFBundlePackageType="APPL",
+                CFBundleName="Atlas", CFBundleExecutable="Atlas", CFBundleVersion="1",
+                CFBundleShortVersionString="1.0", MinimumOSVersion="16.5",
+                CFBundleSupportedPlatforms=["iPhoneOS"], LSRequiresIPhoneOS=True)
+    (app / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+    shutil.copyfile(HERE / "route.json", app / "route.json")
+    run("xcrun", "clang", "-target", "arm64-apple-ios16.5", "-isysroot", sdk,
+        "-Wall", "-Wextra", "-Werror", "-O2", "-fobjc-arc", "-framework", "Foundation",
+        HERE / "Atlas.m", "-o", app / "Atlas")
+    run("codesign", "--force", "--sign", "-", "--timestamp=none", app)
+    run("codesign", "--verify", "--strict", app)
+    with ZipFile(output, "x") as ipa:
+        for path in sorted(app.rglob("*")):
+            if path.is_file():
+                entry = ZipInfo("Payload/Atlas.app/" + path.relative_to(app).as_posix())
+                entry.external_attr = (0o100755 if path == app / "Atlas" else 0o100644) << 16
+                ipa.writestr(entry, path.read_bytes(), compress_type=ZIP_DEFLATED)
 
 
 def build_kernel(args, work, output):
@@ -173,8 +196,10 @@ def main():
         run("xcrun", "clang", "-target", "arm64-apple-ios16.5", "-isysroot", args.sdk,
             "-Wall", "-Wextra", "-Werror", "-O2", HERE / "probe.c", "-o", assets / "probe")
         run("codesign", "-s", "-", "-f", assets / "probe")
+        build_atlas(args.sdk, work, assets / "Atlas.ipa")
         index = index_image(args.image)
         index["kernel"] = digest(kernel)
+        index["atlas"] = digest(assets / "Atlas.ipa")
         (assets / "index.json").write_text(json.dumps(index, separators=(",", ":")) + "\n")
         (work / "runtime").rename(args.output)
 

@@ -33,10 +33,45 @@ internal data class IpaInfo(val id: String, val name: String, val version: Strin
 
 internal class IpaLibrary(private val folder: File) {
     internal data class Item(val file: File, val info: IpaInfo?, val bytes: Long, val key: Any?, val modified: Long)
+    internal data class Bundle(val info: IpaInfo, val directory: String, val executable: String)
 
-    inner class Pending internal constructor(private val temp: File, val info: IpaInfo,
+    inner class Pending internal constructor(private val temp: File, private val bundle: Bundle,
                                             val sha256: String, val previous: Item?) : AutoCloseable {
+        val info = bundle.info
         val bytes = temp.length()
+
+        fun unpackForUserspace(root: File, expectedId: String, expectedDigest: String): String {
+            require(info.id == expectedId && sha256 == expectedDigest) { "用户空间应用包与构建记录不匹配。" }
+            check(temp.length() == bytes && temp.inputStream().use { IpaTransfer.hash(it) { false }.hex() } == sha256) {
+                "用户空间应用包已变化。"
+            }
+            val prefix = "Payload/${bundle.directory}/"
+            val path = "Applications/${bundle.directory}"
+            val output = root.resolve(path)
+            check(output.mkdirs()) { "无法创建临时应用目录。" }
+            try {
+                ZipFile(temp).use { zip ->
+                    for (entry in zip.entries()) {
+                        if (!entry.name.startsWith(prefix)) continue
+                        val name = entry.name.removePrefix(prefix)
+                        if (name.isEmpty()) continue
+                        val target = output.resolve(name).normalize()
+                        require(target.startsWith(output) && target != output) { "用户空间应用包路径无效。" }
+                        if (entry.isDirectory) {
+                            check(target.isDirectory || target.mkdirs())
+                        } else {
+                            val parent = checkNotNull(target.parentFile)
+                            check(parent.isDirectory || parent.mkdirs())
+                            zip.getInputStream(entry).use { check(Files.copy(it, target.toPath()) == entry.size) }
+                        }
+                    }
+                }
+                return "/$path/${bundle.executable}"
+            } catch (error: Throwable) {
+                output.deleteRecursively()
+                throw error
+            }
+        }
 
         fun save(): Unit = synchronized(lock) {
             val target = target(info.id)
@@ -55,7 +90,7 @@ internal class IpaLibrary(private val folder: File) {
 
     private fun item(file: File): Item {
         val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
-        val info = runCatching { inspect(file, null) }.getOrNull()?.takeIf { target(it.id) == file }
+        val info = runCatching { inspect(file, null).info }.getOrNull()?.takeIf { target(it.id) == file }
         return Item(file, info, attrs.size(), attrs.fileKey(), attrs.lastModifiedTime().toMillis())
     }
 
@@ -125,10 +160,10 @@ internal class IpaLibrary(private val folder: File) {
                 output.fd.sync()
             }
             request.checkActive()
-            val info = inspect(temp, request)
+            val bundle = inspect(temp, request)
             request.checkActive()
-            val old = synchronized(lock) { target(info.id).takeIf { it.exists() }?.let(::item) }
-            return Pending(temp, info, hash.digest().hex(), old)
+            val old = synchronized(lock) { target(bundle.info.id).takeIf { it.exists() }?.let(::item) }
+            return Pending(temp, bundle, hash.digest().hex(), old)
         } catch (error: Throwable) {
             synchronized(lock) { active.remove(temp) }
             temp.delete()
@@ -136,7 +171,7 @@ internal class IpaLibrary(private val folder: File) {
         }
     }
 
-    private fun inspect(file: File, request: InstallRequest?): IpaInfo {
+    private fun inspect(file: File, request: InstallRequest?): Bundle {
         val error = "请选择包含一个 Payload/*.app 的有效 IPA 文件。"
         checkDirectorySize(file)
         ZipFile(file).use { zip ->
@@ -174,7 +209,7 @@ internal class IpaLibrary(private val folder: File) {
                 val buffer = ByteArray(64 * 1024)
                 for (entry in zip.entries()) verify(zip, entry, buffer, request)
             }
-            return info
+            return Bundle(info, bundle, exe)
         }
     }
 

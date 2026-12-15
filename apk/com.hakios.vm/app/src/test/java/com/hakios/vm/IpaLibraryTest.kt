@@ -58,6 +58,62 @@ class IpaLibraryTest {
 
     private fun stage(bytes: ByteArray) = store.prepare(bytes.inputStream(), InstallRequest())
 
+    @Test fun userspaceUnpacksOnlyTheCheckedBundleAndPreservesExistingFiles() {
+        val bytes = ipa(extra = "iTunesArtwork")
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
+        val root = folder.newFolder("guest")
+        stage(bytes).use { pending ->
+            val path = pending.unpackForUserspace(root, "org.hakios.orbit", digest)
+            assertEquals("/Applications/Orbit.app/Orbit", path)
+            val app = root.resolve("Applications/Orbit.app")
+            assertArrayEquals(arm, app.resolve("Orbit").readBytes())
+            assertArrayEquals(binary, app.resolve("PlugIns/Widget.appex/Info.plist").readBytes())
+            assertFalse(root.resolve("iTunesArtwork").exists())
+            assertFalse(app.resolve("iTunesArtwork").exists())
+            app.resolve("Orbit").writeText("preserved")
+            assertThrows(IllegalStateException::class.java) {
+                pending.unpackForUserspace(root, "org.hakios.orbit", digest)
+            }
+            assertEquals("preserved", app.resolve("Orbit").readText())
+        }
+        assertTrue(store.items().isEmpty())
+    }
+
+    @Test fun userspaceRequiresBothExpectedIdentityAndContents() {
+        val root = folder.newFolder("guest")
+        stage(ipa()).use { pending ->
+            assertThrows(IllegalArgumentException::class.java) {
+                pending.unpackForUserspace(root, "org.hakios.atlas", pending.sha256)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                pending.unpackForUserspace(root, pending.info.id, "0".repeat(64))
+            }
+            assertTrue(root.listFiles()!!.isEmpty())
+        }
+    }
+
+    @Test fun userspaceRemovesAPartialBundleOnConflictingPaths() {
+        val root = folder.newFolder("guest")
+        stage(ipa(extra = app + "Orbit/conflict")).use { pending ->
+            assertThrows(IllegalStateException::class.java) {
+                pending.unpackForUserspace(root, pending.info.id, pending.sha256)
+            }
+            assertFalse(root.resolve("Applications/Orbit.app").exists())
+        }
+    }
+
+    @Test fun userspaceRejectsChangedStagingFileBeforeExtraction() {
+        val root = folder.newFolder("guest")
+        stage(ipa()).use { pending ->
+            val file = folder.root.listFiles()!!.single { it.extension == "part" }
+            file.writeBytes(file.readBytes().also { it[12] = (it[12].toInt() xor 1).toByte() })
+            assertThrows(IllegalStateException::class.java) {
+                pending.unpackForUserspace(root, pending.info.id, pending.sha256)
+            }
+            assertTrue(root.listFiles()!!.isEmpty())
+        }
+    }
+
     @Test fun installRequiresExplicitSelectionAndIncludesUncompressedSize() {
         stage(ipa()).use { it.save() }
         val item = store.items().single()

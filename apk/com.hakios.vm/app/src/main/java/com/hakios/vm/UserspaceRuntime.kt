@@ -13,7 +13,7 @@ internal object UserspaceRuntime {
     private const val CACHE = "System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/"
     private val cacheFile = Regex("""dyld_shared_cache_arm64(?:\.\d+(?:\.dyld(?:data|linkedit))?)?""")
 
-    fun verify(context: Context, disk: File, progress: (String) -> Unit) {
+    fun verify(context: Context, disk: File, progress: (String) -> Unit): String {
         check(BuildConfig.USERSPACE) { "此构建未包含用户空间运行时。" }
         val kernel = File(context.applicationInfo.nativeLibraryDir, "libhakios_userspace.so")
         check(kernel.canExecute()) { "需要 ARM64 用户空间运行时。" }
@@ -31,6 +31,12 @@ internal object UserspaceRuntime {
             check(root.resolve("private/var/tmp").mkdirs() && root.resolve("usr/bin").mkdirs())
             context.assets.open("userspace/probe").use { input ->
                 root.resolve("usr/bin/probe").outputStream().use { input.copyTo(it) }
+            }
+            val library = IpaLibrary(work.resolve("packages"))
+            val atlas = context.assets.open("userspace/Atlas.ipa").use { input ->
+                library.prepare(input, InstallRequest()).use { pending ->
+                    pending.unpackForUserspace(root, "org.hakios.atlas", index.getString("atlas"))
+                }
             }
             RandomAccessFile(disk, "r").use { source ->
                 UserspaceCache(source).use { cache ->
@@ -56,24 +62,37 @@ internal object UserspaceRuntime {
             }
             image.checkUnchanged()
             progress("正在运行 ARM64 程序，验证动态链接、文件和线程通信…")
-            execute(kernel, work, root)
+            val token = UUID.randomUUID().toString()
+            execute(kernel, work, root, "/usr/bin/probe", token,
+                listOf("dyld + libSystem OK", "BSD file roundtrip OK", "pthread + Mach IPC OK $token"))
+            progress("正在运行 Atlas，验证 Objective-C 和 Foundation…")
+            val request = UUID.randomUUID().toString()
+            execute(kernel, work, root, atlas, request,
+                listOf("NSBundle + JSON OK", "Objective-C + NSOperationQueue OK", "Foundation report OK $request"))
+            val file = root.resolve("private/var/tmp/Atlas/report.json")
+            check(file.isFile && file.length() in 1..4096) { "未收到 Atlas 运行结果。" }
+            val report = JSONObject(file.readText())
+            val route = report.getString("route")
+            val meters = report.getInt("meters")
+            check(report.getString("request") == request && report.getString("bundle") == "org.hakios.atlas" &&
+                route == "江湾 → 竹林 → 山顶" && meters == 4150) { "Atlas 运行结果与本次请求不符。" }
+            return "$route · $meters 米"
         } finally {
             if (!work.deleteRecursively()) Log.w(TAG, "Temporary files remain")
         }
     }
 
-    private fun execute(kernel: File, work: File, root: File) {
-        val token = UUID.randomUUID().toString()
+    private fun execute(kernel: File, work: File, root: File, executable: String, token: String, expected: List<String>) {
+        val name = executable.substringAfterLast('/')
         val log = work.resolve("probe.log")
-        val process = ProcessBuilder(kernel.absolutePath, "--root", root.absolutePath, "/usr/bin/probe", token)
+        val process = ProcessBuilder(kernel.absolutePath, "--root", root.absolutePath, executable, token)
             .directory(work).redirectErrorStream(true).redirectOutput(log).start()
         try {
-            check(process.waitFor(30, TimeUnit.SECONDS)) { "用户空间自检超时。" }
+            check(process.waitFor(30, TimeUnit.SECONDS)) { "$name 运行超时。" }
             val lines = log.useLines { it.take(128).map { line -> line.take(256) }.toList() }
             lines.forEach { Log.i(TAG, it) }
-            val expected = listOf("dyld + libSystem OK", "BSD file roundtrip OK", "pthread + Mach IPC OK $token")
             check(process.exitValue() == 0 && lines.filter { it in expected } == expected) {
-                "用户空间自检未通过（退出码 ${process.exitValue()}），请查看 $TAG 日志。"
+                "$name 自检未通过（退出码 ${process.exitValue()}），请查看 $TAG 日志。"
             }
         } finally {
             if (process.isAlive) process.destroyForcibly().waitFor(2, TimeUnit.SECONDS)

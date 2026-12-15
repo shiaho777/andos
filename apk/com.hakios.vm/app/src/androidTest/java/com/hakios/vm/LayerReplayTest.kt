@@ -126,7 +126,9 @@ class LayerReplayTest : Instrumentation() {
             when {
                 wifiBridge != null -> verifyAndroidWifiBridge(wifiBridge == "relay")
                 userspaceChecks -> {
-                    QemuLauncher(targetContext).verifyUserspace { android.util.Log.i("HakiOSUserspace", it) }
+                    val route = QemuLauncher(targetContext).verifyUserspace { android.util.Log.i("HakiOSUserspace", it) }
+                    assertEquals("Atlas report", "江湾 → 竹林 → 山顶 · 4150 米", route)
+                    android.util.Log.i("HakiOSUserspace", "Atlas · $route")
                     check(!targetContext.noBackupFilesDir.resolve("userspace-probe").exists())
                 }
                 launcherChecks -> verifyLauncherChecks(targetContext)
@@ -151,7 +153,7 @@ class LayerReplayTest : Instrumentation() {
             }
             result.putString("stream", when {
                 wifiBridge != null -> "Wi-Fi state and Android settings request passed"
-                userspaceChecks -> "ARM64 iOS dyld, BSD and pthread Mach IPC passed without KVM"
+                userspaceChecks -> "ARM64 iOS dyld, BSD, Mach IPC and Objective-C Foundation IPA passed without KVM"
                 launcherChecks -> "Launch readiness and atomic APFS import checks passed"
                 immersiveChecks -> "Immersive session and touch checks passed"
                 softwareChecks -> "Software scanout pixel checks passed"

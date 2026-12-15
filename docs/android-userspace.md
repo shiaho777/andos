@@ -2,14 +2,20 @@
 
 这个实验在 ARM64 Android 上直接运行一个动态链接的 iOS 16.5 Mach-O 程序。它使用 HakiOS 的系统镜像和独立的 [iDroid ikernel](https://github.com/tiann/iDroid/tree/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/kernel) 进程，不启动 QEMU、TCG、KVM 或 XNU。默认构建不含这个后端。
 
-当前入口只运行随 APK 构建的[自检程序](../tools/userspace/probe.c)。它验证以下行为。
+当前入口运行两个随 APK 构建的程序。第一个是 [C 自检程序](../tools/userspace/probe.c)，第二个是使用 Objective-C 和 Foundation 的 [Atlas 应用](../tools/userspace/Atlas.m)。它们在同一个临时系统目录中分别启动。
 
 1. iOS 的 dyld 加载程序，进程枚举到共享缓存里的 `/usr/lib/libSystem.B.dylib`。
 2. 程序分配内存，用 BSD 文件接口写入、读回、比对并删除一次性的随机字符串。
 3. 主线程分配 Mach 接收权，pthread 工作线程发送带有指定消息号和内容的消息。主线程核对消息、回收线程、释放接收权。
-4. Android 同时检查程序退出码、三项输出和本次随机字符串，再清理临时文件。
+4. Android 核对第一个进程的退出码、三项输出和本次随机字符串，随后启动 Atlas。
 
-这个入口尚不运行 SpringBoard、UIKit 或用户 IPA。现有的安装和打开应用功能仍使用 XNU 虚拟机。通过自检只能确认这组系统接口在当前设备上可用。
+这个入口尚不运行 SpringBoard、UIKit 或自行导入的 IPA。现有的安装和打开应用功能仍使用 XNU 虚拟机。通过自检只能确认这组系统接口在当前设备上可用。
+
+## Atlas 的验证范围
+
+构建工具为 Atlas 生成二进制 `Info.plist`，将主程序与[中文路线数据](../tools/userspace/route.json)一起签名，打包为 `assets/userspace/Atlas.ipa`。运行时复用应用包导入校验，另行核对包标识和构建记录中的 SHA-256，只将 `Payload` 下的应用目录解压到本次自检的临时根目录。自检不读写手机上的 IPA 库。
+
+Atlas 从 `NSBundle.mainBundle` 读取标识和资源，使用 `NSJSONSerialization` 解析路线，通过 Objective-C 运行时查找路线类，并在 `NSOperationQueue` 上合计距离。它用 Foundation 原子写入 JSON 报告，再读回比对。Android 核对程序退出码、各阶段输出和报告中的应用标识、随机请求值、中文站点顺序与总距离。界面应显示「江湾 → 竹林 → 山顶 · 4150 米」。路线计算在 iOS 进程内完成，结果由 Android 界面显示。
 
 ## 本机构建
 
@@ -21,7 +27,7 @@ cd apk/com.hakios.vm
 ./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
+[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。旧版运行时目录缺少 `Atlas.ipa`，升级时请在新目录生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
 
 ## 在手机上验证
 
@@ -33,7 +39,7 @@ adb shell am instrument -w -r -e userspace true com.hakios.vm.test/com.hakios.vm
 adb logcat -d -s HakiOSUserspace
 ```
 
-自动测试要求 `INSTRUMENTATION_CODE: -1` 且临时工作目录已删除。测试读取已安装的 APFS 文件，在应用私有临时目录创建独立根目录，全程不挂载或修改 XNU 虚拟机的数据盘。运行阶段最多等待 30 秒，镜像校验和解压时间另计。如果系统在运行中强行结束应用，下次自检会先删除残留目录。
+自动测试要求 `INSTRUMENTATION_CODE: -1` 且临时工作目录已删除。测试读取已安装的 APFS 文件，在应用私有临时目录创建独立根目录，全程不挂载或修改 XNU 虚拟机的数据盘。每个进程最多等待 30 秒，镜像校验和解压时间另计。如果系统在运行中强行结束应用，下次自检会先删除残留目录。
 
 ## 镜像和兼容性边界
 
