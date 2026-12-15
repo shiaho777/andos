@@ -351,9 +351,9 @@ def verify_springboard(out, widgets=False):
     guest = (out / "guest.log").read_text(errors="replace")
     host = (out / "android.log").read_text(errors="replace")
     generic = set(re.findall(r"reims: QuartzCore generic pipeline created: (\S+)", guest))
-    expected = {f"P{tag}Xm_A2Xghfc" for tag in ("0081", "L008", "L555", "LA88", "RGBA", "RGhA", "b3a8", "w30r")}
+    expected = {f"P{tag}Xm_A2Xghfc" for tag in ("0081", "0551", "L008", "L555", "LA88", "RGBA", "RGhA", "b3a8", "w30r")}
     failures = set(re.findall(r"Metal failed to load render pipeline: pipeline=(\S+)", guest))
-    allowed = {f"P{tag}{suffix}" for tag in ("BGRA", "0551", "0553") for suffix in ("Xm_A2Xghfc", "Xmw_A3Xghfc")}
+    allowed = {"PBGRAXm_A2Xghfc", "PBGRAXmw_A3Xghfc"}
     unexpected = failures - allowed
     if expected - generic or unexpected:
         raise RuntimeError(f"Missing QuartzCore states {sorted(expected - generic)}, "
@@ -429,15 +429,20 @@ def verify_android(out, pipelines=False):
     if pipelines:
         expected = ["reims: verified 1079 QuartzCore descriptors", "reims: verified 15 RenderBox descriptors",
                     "reims: QuartzCore generic pipeline created: Pb3a8Xmw_A3Xghfc",
-                    "reims: verified 18 QuartzCore generic states and 6 specialized fallbacks",
+                    "reims: verified 22 QuartzCore generic states and 2 specialized fallbacks",
                     "reims: RenderBox RGB8_444_2P pipeline verified",
                     "reims: RGB444 fetch and reload verified across 2048 pixels",
                     "reims: five input attachments verified across 1024 pixels",
                     "reims: verified 7 ActivityRingsUI descriptors", "reims: pipeline libraries verified"]
+        for code in (551, 553, 555):
+            expected.append(f"reims: XR sRGB {code} fetch verified across 1024 pixels")
+        for code in (551, 553):
+            for suffix in ("Xm_A2Xghfc", "Xmw_A3Xghfc"):
+                expected.append(f"reims: QuartzCore generic pipeline created: P0{code}{suffix}")
         if (any(results.count(line) != 1 for line in expected) or "pipeline refused:" in host or
                 "rt-refused-gap" in host or "rt-refused-metal" in host):
             raise RuntimeError(f"Metal pipeline library verification failed, see {out}")
-        print("Verified 1101 descriptors, RGB444 and five-input XR fetch, 18 QuartzCore generic states and 6 fallbacks")
+        print("Verified 1101 descriptors, RGB444, five-input XR and XR sRGB fetch, 22 QuartzCore generic states and 2 fallbacks")
     verify_panels(out, results)
     layouts = re.findall(r"reims host (size=\d+ alignment=\d+)", host)
     if (len(layouts) != 3 or [f"reims: texture {layout}" for layout in layouts] !=
@@ -495,7 +500,7 @@ def verify_android(out, pipelines=False):
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+)", host)
     sequences = [1, 1, 2, 3, 1, 2, 3, 2, 3]
     if pipelines:
-        sequences.extend([4, 5, 6])
+        sequences.extend([4, 5, 6, 7, 8, 9])
     if len({c[0] for c in completions}) != len(sequences) or [c[1:] for c in completions] != [
             (str(i), "0", "0") for i in sequences]:
         raise RuntimeError(f"Unexpected command completions {completions}, see {log}")

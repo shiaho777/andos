@@ -1,0 +1,219 @@
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index a62accc..c45affb 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -1981,2 +1981,18 @@ pub(crate) fn clear_color(
+     let rgba = [color.red, color.green, color.blue, color.alpha];
++    if emulation == FormatEmulation::ExtendedRange {
++        use formats::ExtendedRange;
++        let form = ExtendedRange::of(pf).filter(|form| form.srgb())?;
++        let r = form.write_code(color.red as f32, false)?;
++        let g = form.write_code(color.green as f32, false)?;
++        let b = form.write_code(color.blue as f32, false)?;
++        let a = form.write_code(color.alpha as f32, true)?;
++        let rgb = (r << 20) | (g << 10) | b;
++        let uint32 = match form {
++            ExtendedRange::Bgr10 { .. } => [rgb | 0xc000_0000, 0, 0, 0],
++            ExtendedRange::Bgra10 { .. } => [b << 6, g << 6, r << 6, a << 6],
++            ExtendedRange::Planes { .. } => [rgb, a, 0, 0],
++            _ => return None,
++        };
++        return Some(vk::ClearColorValue { uint32 });
++    }
+     if emulation == FormatEmulation::ExtendedRangeUnorm {
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index cdde59e..3595888 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -2300,6 +2300,10 @@ impl RenderCompiled {
+             .map_err(Error::translation)?;
+-        let needs_rgb444_input = pipeline.stages.iter().any(|stage| {
++        let needs_in_place_input = pipeline.stages.iter().any(|stage| {
+             stage.in_place_colors.iter().any(|&slot| {
+                 lowered.color_attachments.get(slot as usize).is_some_and(|color| {
+-                    color.is_some_and(|c| c.pixel_format == crate::PixelFormat::RGB84442P)
++                    color.is_some_and(|c| {
++                        c.pixel_format == crate::PixelFormat::RGB84442P
++                            || metal2vulkan::metal::format::ExtendedRange::of(c.pixel_format)
++                                .is_some_and(|form| form.srgb())
++                    })
+                 })
+@@ -2308,3 +2312,3 @@ impl RenderCompiled {
+         let bare = match !core.feedback_loop
+-            && !needs_rgb444_input
++            && !needs_in_place_input
+             && reads_input_attachments(&pipeline.layout.sets)
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index f7c9f85..74b2e79 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -5552,2 +5552,5 @@ impl RenderCommandEncoder {
+                         && target.ycbcr.as_ref().is_some_and(|y| y.floats.is_some()))
++                    || (held == FormatEmulation::ExtendedRange
++                        && metal2vulkan::metal::format::ExtendedRange::of(pf)
++                            .is_some_and(|form| form.srgb()))
+                     || (held == FormatEmulation::ExtendedRangeUnorm
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 9edb9ba..c18b3f7 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -4406,3 +4406,9 @@ fn form(
+         .map_err(|_| gap(TextureFormatCause::FormatQuery))?;
+-    if !viewed(mapping.emulation) {
++    let raw_target = mapping.emulation == FormatEmulation::ExtendedRange
++        && ExtendedRange::of(pf).is_some_and(|form| form.srgb())
++        && d.texture_type == TextureType::Type2D
++        && d.sample_count == 1
++        && d.storage_mode == StorageMode::Private
++        && usage == TextureUsage::RENDER_TARGET;
++    if !raw_target && !viewed(mapping.emulation) {
+         return Err(gap(TextureFormatCause::Conversion));
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 649b144..d713657 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -62,3 +62,3 @@ mod tests;
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2467;
++pub const SEMANTICS_VERSION: u32 = 2468;
+
+diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
+index 7ff3284..fde9319 100644
+--- a/crates/metal2vulkan/src/lower/fragment/color.rs
++++ b/crates/metal2vulkan/src/lower/fragment/color.rs
+@@ -115,2 +115,3 @@ pub struct ColorInput {
+     pub codes: Option<Fields>,
++    pub xr_srgb: Option<crate::metal::format::ExtendedRange>,
+     /// The read takes its alpha lane from the attachment's alpha plane (`RGB10A8_2P_XR10`,
+@@ -174,12 +175,4 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
+     };
+-    // A fetch of a bfloat attachment is unmeasured (its draws are built; what a fetch reads of the
+-    // `half`s Metal's tile holds is not).
+-    if extended.is_some_and(|e| e.form.bfloat()) {
+-        return Err(Unsupported::format_use(FormatCause::ExtendedRangeRead).into());
+-    }
+-    // A fetch of one of Apple's extended-range forms reads the codes an earlier draw of the pass
+-    // stored, where Metal's tile holds that draw's `half` (`fetch::codes_round_the_tile`): not
+-    // implemented. An integer read of it is Metal's pipeline error.
+-    if extended.is_some_and(|e| super::fetch::codes_round_the_tile(e.form)) {
+-        if !form.is_float() {
++    let xr_srgb = if let Some(e) = extended {
++        if !form.is_float() && super::fetch::codes_round_the_tile(e.form) {
+             return Err(Error::InvalidDescriptor(DescriptorError::ColorAttachment {
+@@ -189,5 +182,16 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
+         }
+-        let refused = Unsupported::format_use(FormatCause::ExtendedRangeRead);
+-        return Err(refused.at_attachment(Attachment::Color(color)).into());
+-    }
++        if !e.form.srgb()
++            || cx.inputs.multisampled
++            || cx.inputs.arrayed_fetches.contains(&color)
++            || cx.inputs.input_attachments.get(&color) != Some(&SampledType::Uint)
++        {
++            let refused = Unsupported::format_use(FormatCause::ExtendedRangeRead);
++            return Err(refused.at_attachment(Attachment::Color(color)).into());
++        }
++        cx.precision.insert(PrecisionNote::ExtendedRangeFetch);
++        cx.precision.insert(PrecisionNote::DevicePackConversion);
++        Some(e.form)
++    } else {
++        None
++    };
+     let input = ColorInput {
+@@ -197,2 +201,3 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
+         codes,
++        xr_srgb,
+         plane,
+@@ -200,11 +205,2 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
+     };
+-    // No descriptor holds the attachment: the function reads it through the sampled-texture
+-    // array's element the consumer pushes for it (`PushField::FetchedColor`), a view of the
+-    // attachment's own texels, so an extended-range attachment's view holds no raw codes to
+-    // decode there, and an alpha held in red reads as Metal's alpha through the view's
+-    // components.
+-    if extended.is_some() {
+-        let refused = Unsupported::format_use(FormatCause::ExtendedRangeRead);
+-        return Err(refused.at_attachment(Attachment::Color(color)).into());
+-    }
+     // The element of an image holding Metal's channels rotated (`ARGB8Unorm` in
+@@ -226,3 +222,6 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
+     if !known.iter().any(|c| c.color == color) {
+-        let class = texture_class(cx, color, form);
++        let mut class = texture_class(cx, color, form);
++        if xr_srgb.is_some() {
++            class.sampled_type = SampledType::Uint;
++        }
+         cx.families.fragment.texture_fetches.insert(color, class);
+@@ -463,2 +462,6 @@ pub(super) fn value(
+     let texel = input_texel(cx, fb, c.color)?;
++    let texel = match c.xr_srgb {
++        Some(form) => crate::lower::arith::extended_range::decode(fb, form, texel, false)?,
++        None => texel,
++    };
+     let texel = match c.codes {
+diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
+index a1d5c5d..765bcfe 100644
+--- a/crates/metal2vulkan/src/pipeline/color_writes.rs
++++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
+@@ -532,2 +532,5 @@ pub(crate) fn bounded_inputs(
+                 let pf = c.as_ref()?.pixel_format;
++                if metal::format::ExtendedRange::of(pf).is_some_and(|form| form.srgb()) {
++                    return Some((i as u32, crate::pipeline::sym::SampledType::Uint));
++                }
+                 let held_otherwise = words.contains_key(&(i as u32))
+diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+index 6ecc98c..57cd94f 100644
+--- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
++++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+@@ -223,3 +223,10 @@ fn textured_fetches(r: &RenderLinkInputs, fs: Option<&StageInterface>) -> Result
+         let pf = attachment.pixel_format;
+-        if ExtendedRange::of(pf).is_some() {
++        if let Some(form) = ExtendedRange::of(pf) {
++            if form.srgb()
++                && r.raster_sample_count == 1
++                && texels == SampledType::Uint
++                && fs.is_some_and(|f| f.in_place_colors.contains(&color))
++            {
++                continue;
++            }
+             let refused = Unsupported::format_use(FormatCause::ExtendedRangeRead);
+diff --git a/crates/metal2vulkan/src/tests/engine_fragment.rs b/crates/metal2vulkan/src/tests/engine_fragment.rs
+index 2ee0721..8f9645c 100644
+--- a/crates/metal2vulkan/src/tests/engine_fragment.rs
++++ b/crates/metal2vulkan/src/tests/engine_fragment.rs
+@@ -1839 +1839,35 @@ fn a_multisampled_tile_image_fetch_reads_its_own_sample() {
+ }
++
++#[test]
++fn xr_srgb_fetch_needs_a_single_sample_uint_input() {
++    use crate::pipeline::sym::SampledType;
++    let Some(blend) = fixture("exf_fetch_blend") else {
++        return;
++    };
++    let p = profile("moltenvk-m3").expect("profile");
++    for pf in [
++        PixelFormat::RGB10A82PXR10SRGB,
++        PixelFormat::BGRA10XRSRGB,
++        PixelFormat::BGR10XRSRGB,
++    ] {
++        let colors = read_colors(pf, true);
++        let mut inputs = fetch_inputs(&colors, &p);
++        let compile = |inputs: &LoweringInputs| compile_with(&blend, "exf_fetch_blend", &p, inputs);
++        inputs.input_attachments =
++            crate::pipeline::color_writes::input_attachments(&colors, false, &p);
++        assert_eq!(inputs.input_attachments.get(&0), Some(&SampledType::Uint));
++        let a = compile(&inputs).expect("XR input");
++        assert!(a.precision.contains(&PrecisionNote::ExtendedRangeFetch));
++        assert!(a.precision.contains(&PrecisionNote::DevicePackConversion));
++        assert_eq!(a.interface.in_place_colors, [0]);
++        link_and_validate(&a, &p).expect("XR SPIR-V");
++        inputs.multisampled = true;
++        assert!(compile(&inputs).is_err());
++        inputs.multisampled = false;
++        inputs.arrayed_fetches.insert(0);
++        assert!(compile(&inputs).is_err());
++        inputs.arrayed_fetches.clear();
++        inputs.input_attachments.insert(0, SampledType::Float);
++        assert!(compile(&inputs).is_err());
++    }
++}

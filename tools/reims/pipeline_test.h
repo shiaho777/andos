@@ -46,8 +46,7 @@ static BOOL checkLibrary(id<HKTestPipelineDevice> device, NSString *framework, N
         if (generic || (rings && ![name isEqualToString:pipeline])) {
             id<MTLRenderPipelineState> state = [library newRenderPipelineStateWithName:name options:0
                                                                           reflection:NULL error:&failure];
-            if (generic && ([name hasPrefix:@"PBGRA"] || [name hasPrefix:@"P0551"] ||
-                            [name hasPrefix:@"P0553"])) {
+            if (generic && [name hasPrefix:@"PBGRA"]) {
                 if (state || !failure) return NO;
                 ++specializedFallbacks;
                 continue;
@@ -60,8 +59,8 @@ static BOOL checkLibrary(id<HKTestPipelineDevice> device, NSString *framework, N
         }
     }
     if ([framework.lastPathComponent isEqualToString:@"QuartzCore"]) {
-        if (genericStates != 18 || specializedFallbacks != 6) return NO;
-        printf("reims: verified 18 QuartzCore generic states and 6 specialized fallbacks\n");
+        if (genericStates != 22 || specializedFallbacks != 2) return NO;
+        printf("reims: verified 22 QuartzCore generic states and 2 specialized fallbacks\n");
     }
     MTLRenderPipelineDescriptor *a = [library newRenderPipelineDescriptorWithName:pipeline error:NULL];
     a.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
