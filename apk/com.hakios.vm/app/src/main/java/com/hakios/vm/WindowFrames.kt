@@ -16,11 +16,8 @@ internal class WindowFrames(private val app: WindowApp, private val process: Pro
         }
     }
 
-    private fun request(tap: WindowTap?): Boolean {
-        val command = if (tap == null) "refresh" else {
-            require(tap.x in 0 until app.width && tap.y in 0 until app.height)
-            "${tap.x} ${tap.y}"
-        }
+    private fun request(input: WindowInput?): Boolean {
+        val command = input?.command(app) ?: "refresh"
         process.outputStream.apply {
             write("$command\n".toByteArray())
             flush()
@@ -70,19 +67,21 @@ internal class WindowFrames(private val app: WindowApp, private val process: Pro
         val hashes = mutableSetOf<Long>()
         if (verifyMotion) hashes.add(checksum())
         var taps = 0
+        var moves = 0
         while (true) {
             val now = SystemClock.elapsedRealtime()
             val delay = pacer.delay(now) ?: break
             if (verifyMotion && now - start >= 10_000) break
-            val tap = if (panel == null) {
+            val input = if (panel == null) {
                 Thread.sleep(delay)
                 null
-            } else panel.nextTap(delay)
+            } else panel.nextInput(delay)
             val at = SystemClock.elapsedRealtime()
             if (panel?.closed == true || pacer.delay(at) == null) break
-            if (tap != null) taps++
-            val changed = request(tap)
-            pacer.requested(at, tap != null, changed)
+            if (input is WindowTap) taps++
+            if (input is WindowDrag) moves++
+            val changed = request(input)
+            pacer.requested(at, input != null, changed)
             if (changed) {
                 if (verifyMotion) hashes.add(checksum())
                 panel?.show(stream.frame())
@@ -91,9 +90,9 @@ internal class WindowFrames(private val app: WindowApp, private val process: Pro
         val elapsed = SystemClock.elapsedRealtime() - start
         val distinct = if (verifyMotion) " distinct=${hashes.size}" else ""
         Log.i("HakiOSUserspace", "${app.bundle} stream frames=${stream.sequence} changes=${stream.revision} " +
-            "taps=$taps elapsedMs=$elapsed$distinct")
+            "taps=$taps moves=$moves elapsedMs=$elapsed$distinct")
         if (verifyMotion) {
-            check(taps == 0 && hashes.size >= 3) { "未检测到至少三个不同的无触摸画面。" }
+            check(taps == 0 && moves == 0 && hashes.size >= 3) { "未检测到至少三个不同的无触摸画面。" }
         }
     }
 

@@ -71,9 +71,9 @@ internal class WindowPacer(start: Long) {
         return (nextFrame - now).coerceIn(0, remaining)
     }
 
-    fun requested(at: Long, tap: Boolean, changed: Boolean) {
-        if (tap) lastInput = at
-        unchanged = if (tap || changed) 0 else unchanged + 1
+    fun requested(at: Long, input: Boolean, changed: Boolean) {
+        if (input) lastInput = at
+        unchanged = if (input || changed) 0 else unchanged + 1
         nextFrame = at + when {
             unchanged < 6 -> 33L
             unchanged < 20 -> 100L

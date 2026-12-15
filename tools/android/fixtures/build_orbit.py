@@ -65,7 +65,7 @@ def main():
     parser = argparse.ArgumentParser(description="Build a HakiOS test IPA on macOS.")
     parser.add_argument("output", type=Path)
     parser.add_argument("--sdk", type=Path, default=theos / "sdks/iPhoneOS16.5.sdk")
-    parser.add_argument("--app", choices=("Orbit", "Pulse"), default="Orbit")
+    parser.add_argument("--app", choices=("Orbit", "Pulse", "Swatch"), default="Orbit")
     args = parser.parse_args()
     build_fixture(args.output, args.sdk, args.app)
 

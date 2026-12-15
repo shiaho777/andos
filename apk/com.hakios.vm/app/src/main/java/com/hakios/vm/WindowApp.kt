@@ -1,7 +1,5 @@
 package com.hakios.vm
 
-internal data class WindowTap(val x: Int, val y: Int)
-
 internal data class WindowApp private constructor(
     val bundle: String, val title: String, val label: String, val width: Int, val height: Int,
     val button: WindowTap?, val digest: String?
@@ -31,11 +29,13 @@ internal data class WindowApp private constructor(
         }
     }
 
-    fun mapTap(panelWidth: Int, panelHeight: Int, x: Float, y: Float): WindowTap? {
+    fun mapTap(panelWidth: Int, panelHeight: Int, x: Float, y: Float, clamp: Boolean = false): WindowTap? {
         if (panelWidth <= 0 || panelHeight <= 0) return null
         val scale = minOf(panelWidth.toFloat() / width, panelHeight.toFloat() / height)
         val u = (x - (panelWidth - width * scale) / 2) / scale
         val v = (y - (panelHeight - height * scale) / 2) / scale
+        if (!u.isFinite() || !v.isFinite()) return null
+        if (clamp) return WindowTap(u.toInt().coerceIn(0, width - 1), v.toInt().coerceIn(0, height - 1))
         return if (u >= 0 && u < width && v >= 0 && v < height) WindowTap(u.toInt(), v.toInt()) else null
     }
 }

@@ -26,11 +26,15 @@ Orbit 与虚拟机安装测试使用同一个[构建脚本](../tools/android/fix
 
 窗口运行库在主线程驱动 CFRunLoop，让 NSTimer 等事件在没有点按时也能更新界面。每次收到刷新请求，它用 CALayer 把窗口绘制到可复用的位图，比较像素，只在变化时更新共享文件 `window.rgba`。该文件包含 32 字节的头部和一张 2 倍分辨率的预乘 RGBA 图像。360 × 580 点的窗口共占 3,340,832 字节。
 
-[Android 端](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/WindowStream.kt)每次只发送一个请求，核对帧序号、格式、宽高、行跨度、文件长度和画面版本。版本变化时才读取像素，在主线程更新同一张 Bitmap。默认刷新请求间隔为 33 毫秒，连续 6 次和 20 次没有变化后分别延长至 100 和 250 毫秒。收到点按或检测到画面变化后恢复原间隔。静止时仍有离屏绘制开销，实际帧率取决于应用和设备。
+[Android 端](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/WindowStream.kt)每次只发送一个请求，核对帧序号、格式、宽高、行跨度、文件长度和画面版本。版本变化时才读取像素，在主线程更新同一张 Bitmap。默认刷新请求间隔为 33 毫秒，连续 6 次和 20 次没有变化后分别延长至 100 和 250 毫秒。收到点按、拖动或检测到画面变化后恢复原间隔。静止时仍有离屏绘制开销，实际帧率取决于应用和设备。
 
 Android 把点按位置映射回图像像素，通过标准输入传给同一进程。UIKit 使用窗口的 `hitTest:withEvent:` 找到控件，触发 `UIControlEventTouchUpInside`，分别覆盖 Atlas 的 UIAction 和 Orbit 的 target-action 回调。普通刷新不会触发控件，也不会重置 120 秒的空闲计时。
 
-两个示例各检查首帧、点按空白、点按按钮和再次点按这四个状态，最后额外请求一次无输入刷新，确认画面未变。手动入口随后显示该窗口。开发应用直接显示首帧，程序不会模拟点按。当前只支持单窗口和单击，尚未实现系统窗口服务、场景管理、Core Animation 系统合成或完整的触摸事件分发。
+[单指输入](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/WindowInput.kt)使用 Android 系统的触摸移动阈值。越过阈值就开始拖动，松手时即使回到起点也不会点按。未越过阈值的长按不触发点击。第二根手指加入或系统取消时，停止处理本次手势。移动事件可以合并，同一次拖动始终携带相同的编号和起点。
+
+iOS 窗口运行库从起点命中的视图向上查找，选取沿初始移动主方向有滚动空间、已启用的最近一层 UIScrollView。一次拖动始终作用于该视图。每次移动以手指起点和初始内容偏移为基准，按当前手指位置计算目标偏移。窗口运行库根据内容尺寸和 `adjustedContentInset` 限制边界，再调用 `setContentOffset:animated:` 更新画面。可用横向和纵向拖动，暂不支持惯性减速、回弹、分页吸附或自定义手势识别器。
+
+两个示例各检查首帧、点按空白、点按按钮和再次点按这四个状态，最后额外请求一次无输入刷新，确认画面未变。手动入口随后显示该窗口。开发应用直接显示首帧，程序不会模拟点按。当前支持单窗口、点按和单指滚动，尚未实现系统窗口服务、场景管理、Core Animation 系统合成或完整的触摸事件分发。
 
 ## 本机构建
 
@@ -42,7 +46,7 @@ cd apk/com.hakios.vm
 ./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。如果 `assets/userspace/index.json` 中的 `windowFormat` 缺失或不等于 `rgba-v1`，请在新目录重新生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
+[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。`assets/userspace/index.json` 应包含 `windowFormat` 为 `rgba-v1`、`windowInput` 为 `drag-v1` 的两项记录。若缺少任意一项或版本不符，请在新目录重新生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
 
 ## 登记开发应用
 
@@ -63,7 +67,7 @@ cd apk/com.hakios.vm
 
 ## 在手机上验证
 
-安装 `app/build/outputs/apk/debug/app-debug.apk`。从文件选择器导入**构建时使用的同一份** `system.apfs`，再点「无 KVM · 运行示例应用（实验）」并选择 Atlas 或 Orbit。手机需在已安装系统镜像之外留出约 2.7 GiB 临时空间。无需 root。在窗口内点按按钮切换状态，点「返回 HakiOS」查看自检结果。切到后台或连续 120 秒没有点按时，窗口也会关闭。
+安装 `app/build/outputs/apk/debug/app-debug.apk`。从文件选择器导入**构建时使用的同一份** `system.apfs`，再点「无 KVM · 运行示例应用（实验）」并选择 Atlas 或 Orbit。手机需在已安装系统镜像之外留出约 2.7 GiB 临时空间。无需 root。在窗口内点按按钮切换状态，点「返回 HakiOS」查看自检结果。切到后台或连续 120 秒没有点按或拖动时，窗口也会关闭。
 
 ### 从 IPA 应用包列表启动
 
@@ -111,7 +115,28 @@ adb shell am instrument -w -r -e userspace true -e userspaceIpa org.hakios.pulse
 adb logcat -d -s HakiOSUserspace
 ```
 
-`userspaceMotion` 仅适用于已登记的开发应用。测试在首帧后继续采样约 10 秒，要求零点按且至少有三个不同的整帧 CRC32。日志中的 `frames` 统计刷新总数，`changes` 统计包括首帧在内的像素更新次数，`distinct` 统计不同校验值的数量。静态应用应在该模式下失败，验证它们时省略此参数。
+`userspaceMotion` 仅适用于已登记的开发应用。测试在首帧后继续采样约 10 秒，要求没有点按或拖动且至少有三个不同的整帧 CRC32。日志中的 `frames` 统计刷新总数，`changes` 统计包括首帧在内的像素更新次数，`distinct` 统计不同校验值的数量。静态应用应在该模式下失败，验证它们时省略此参数。
+
+### 检查单指滚动
+
+[Swatch 色彩手册](../tools/android/fixtures/Swatch.m)有一排横向色卡，嵌在纵向滚动列表里。每张色卡和每一行都可点按。先生成运行时，再在仓库根目录构建和登记该开发应用。如需保留其他应用，登记时一并传入相应的 IPA。
+
+```sh
+python3 tools/android/fixtures/build_orbit.py --app Swatch out/userspace/Swatch.ipa
+python3 tools/userspace/catalog.py out/userspace/runtime out/userspace/Swatch.ipa --viewport 360x580
+cd apk/com.hakios.vm
+./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug
+```
+
+安装 APK 后，导入同一份 `Swatch.ipa` 并从应用包列表启动。横拖顶部色卡应只移动色卡，向上拖动同一区域应滚动外层列表。到达底部后点按「青黛」，固定标题栏应显示 `#34455A`。回到顶部时，色卡应保留横向位置。
+
+也可以使用[端到端测试](../tools/userspace/check_scroll.py)。选择一个已连接的 Android 测试设备，保持 Swatch 窗口在前台且处于刚打开的状态。在安装了 Pillow 的主机上，从仓库根目录执行以下命令。
+
+```sh
+python3 tools/userspace/check_scroll.py
+```
+
+脚本通过 ADB 读取窗口位置、发送滑动和点按、比对 Android 截图，包含一次松手前的画面采样。测试期间请勿切换窗口。退出后可在 `HakiOSUserspace` 日志中查看 `taps` 和 `moves`，分别表示点按次数和合并后发送的移动事件数。
 
 ## 镜像和兼容性边界
 

@@ -4,20 +4,19 @@ import android.app.Activity
 import android.app.Dialog
 import android.graphics.Bitmap
 import android.graphics.drawable.GradientDrawable
-import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.Window
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import java.nio.ByteBuffer
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
-    private val taps = ArrayBlockingQueue<WindowTap>(8)
+    private val inputs = WindowInputs()
     private val dialog = Dialog(activity)
     private val image = ImageView(activity)
     private val bitmap by lazy { Bitmap.createBitmap(app.width, app.height, Bitmap.Config.ARGB_8888) }
@@ -37,17 +36,20 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
             }
             clipToOutline = true
         }
-        val gesture = GestureDetector(activity, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: MotionEvent) = true
-            override fun onSingleTapUp(e: MotionEvent): Boolean {
-                app.mapTap(image.width, image.height, e.x, e.y)?.let { taps.offer(it) }
-                return true
-            }
-        })
+        val gesture = WindowGesture(app, ViewConfiguration.get(activity).scaledTouchSlop)
         image.scaleType = ImageView.ScaleType.FIT_CENTER
-        app.button?.let { button -> image.setOnClickListener { taps.offer(button) } }
+        app.button?.let { button -> image.setOnClickListener { inputs.offer(button) } }
         image.setOnTouchListener { _, event ->
-            gesture.onTouchEvent(event)
+            val action = event.actionMasked
+            when {
+                event.pointerCount != 1 -> gesture.cancel()
+                action == MotionEvent.ACTION_DOWN -> gesture.down(image.width, image.height, event.x, event.y)
+                action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP -> {
+                    gesture.move(image.width, image.height, event.x, event.y, action == MotionEvent.ACTION_UP,
+                        event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout())?.let(inputs::offer)
+                }
+                else -> gesture.cancel()
+            }
             true
         }
         content.addView(image, width, height)
@@ -65,7 +67,7 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
         dialog.setOnDismissListener { close() }
     }
 
-    fun nextTap(delay: Long): WindowTap? = if (closed) null else taps.poll(delay, TimeUnit.MILLISECONDS)
+    fun nextInput(delay: Long): WindowInput? = if (closed) null else inputs.poll(delay)
 
     fun show(frame: ByteBuffer) {
         if (closed) return
@@ -96,7 +98,7 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
     fun close() {
         if (closed) return
         closed = true
-        taps.offer(WindowTap(-1, -1))
+        inputs.offer(WindowTap(-1, -1))
         dialog.dismiss()
         image.setImageDrawable(null)
     }

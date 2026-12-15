@@ -77,9 +77,39 @@ static BOOL publish(UIWindow *window, CGContextRef context, WindowBuffer *buffer
     return YES;
 }
 
+static UIScrollView *scrollTarget(UIWindow *window, CGPoint start, CGPoint point)
+{
+    BOOL vertical = fabs(point.y - start.y) >= fabs(point.x - start.x);
+    for (UIView *hit = [window hitTest:start withEvent:nil]; hit; hit = hit.superview) {
+        if (![hit isKindOfClass:UIScrollView.class]) continue;
+        UIScrollView *view = (UIScrollView *)hit;
+        if (!view.scrollEnabled) continue;
+        UIEdgeInsets inset = view.adjustedContentInset;
+        if (vertical ? view.contentSize.height + inset.top + inset.bottom > view.bounds.size.height
+                     : view.contentSize.width + inset.left + inset.right > view.bounds.size.width) return view;
+    }
+    return nil;
+}
+
+static void scrollWindow(UIWindow *window, UIScrollView *view, CGPoint start, CGPoint point, CGPoint offset)
+{
+    if (!view.scrollEnabled || view.window != window) return;
+    CGPoint before = [view convertPoint:start fromView:window];
+    CGPoint after = [view convertPoint:point fromView:window];
+    UIEdgeInsets inset = view.adjustedContentInset;
+    CGFloat right = view.contentSize.width + inset.right - view.bounds.size.width;
+    CGFloat bottom = view.contentSize.height + inset.bottom - view.bounds.size.height;
+    offset.x = MAX(-inset.left, MIN(right, offset.x + before.x - after.x));
+    offset.y = MAX(-inset.top, MIN(bottom, offset.y + before.y - after.y));
+    [view setContentOffset:offset animated:NO];
+}
+
 static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buffer)
 {
     struct pollfd input = {STDIN_FILENO, POLLIN, 0};
+    __weak UIScrollView *target = nil;
+    unsigned drag = 0;
+    CGPoint initialOffset = CGPointZero;
     setvbuf(stdin, NULL, _IONBF, 0);
     for (unsigned frame = 0; ; frame++) {
         @autoreleasepool {
@@ -97,8 +127,23 @@ static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buf
             char line[64];
             if (!fgets(line, sizeof(line), stdin)) return feof(stdin) ? 0 : 23;
             if (strcmp(line, "refresh\n") == 0) continue;
-            int x, y;
-            if (sscanf(line, "%d %d", &x, &y) != 2) return 23;
+            int x, y, sx, sy;
+            unsigned identifier;
+            char extra;
+            if (sscanf(line, "drag %u %d %d %d %d %c", &identifier, &sx, &sy, &x, &y, &extra) == 5) {
+                CGPoint start = CGPointMake(sx * 0.5, sy * 0.5);
+                CGPoint point = CGPointMake(x * 0.5, y * 0.5);
+                if (!identifier || !CGRectContainsPoint(window.bounds, start) ||
+                    !CGRectContainsPoint(window.bounds, point)) return 24;
+                if (identifier != drag) {
+                    drag = identifier;
+                    target = scrollTarget(window, start, point);
+                    initialOffset = target.contentOffset;
+                }
+                scrollWindow(window, target, start, point, initialOffset);
+                continue;
+            }
+            if (sscanf(line, "%d %d %c", &x, &y, &extra) != 2) return 23;
             CGPoint point = CGPointMake(x * 0.5, y * 0.5);
             if (!CGRectContainsPoint(window.bounds, point)) return 24;
             UIView *hit = [window hitTest:point withEvent:nil];
