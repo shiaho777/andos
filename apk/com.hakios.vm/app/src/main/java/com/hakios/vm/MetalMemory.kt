@@ -57,7 +57,10 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                     lines.count { it == "reims: $expected" } == 3
                 } && listOf("event port sent", "event survived exporter exit at 7", "peer imported event at 7",
                     "cross-process GPU event notification at 19 verified", "parent buffer preserved",
-                    "probe finished").all { "reims: $it" in lines } && verifiedFrames(lines)
+                    "probe finished").all { "reims: $it" in lines } && verifiedFrames(lines) &&
+                lines.filter { it.startsWith("reims: ") && "cross-queue" in it } == listOf(
+                    "reims: two commands waiting before cross-queue signal",
+                    "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes")
 
         private fun verifiedFrames(lines: List<String>) =
             lines.filter { it.startsWith("reims: IOSurface ") || it.startsWith("reims: child ") ||

@@ -142,6 +142,8 @@ class MetalMemoryTest {
             frame(index), "reims: blit verified")
         val computed = "reims: 1024 compute results verified"
         val rendered = "reims: 1024 pixels and 2048 guard words verified"
+        val waiting = "reims: two commands waiting before cross-queue signal"
+        val resumed = "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes"
         val records = listOf("cmdline: rd=md0 hk_reims=2") + startClient(0) +
             startClient(0) + "reims: event port sent" + computed + rendered +
             "reims: child abrupt exited" + "reims: IOSurface CPU frame 1 and padding verified" +
@@ -150,8 +152,11 @@ class MetalMemoryTest {
             "reims: IOSurface CPU frame 2 and padding verified" + "reims: cross-process GPU event notification at 19 verified" +
             "reims: parent buffer preserved" + computed + frame(2) +
             "reims: panel swap 1 layers=1 display=1125x2436 completed" +
-            "reims: panel swap 2 layers=2 display=1125x2436 completed" + rendered + "reims: probe finished"
+            "reims: panel swap 2 layers=2 display=1125x2436 completed" + rendered + waiting + resumed +
+            "reims: probe finished"
         assertTrue(MetalMemory.verified(records))
+        assertFalse(MetalMemory.verified(records + resumed))
+        assertFalse(MetalMemory.verified(records - waiting + waiting))
         for (record in records) assertFalse(MetalMemory.verified(records - record))
         assertFalse(MetalMemory.verified(records.drop(1) + "cmdline: hk_reims=1"))
         assertFalse(MetalMemory.verified(records.filterNot { "default=" in it } + "reims: default=nil"))

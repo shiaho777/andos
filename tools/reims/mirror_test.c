@@ -66,6 +66,34 @@ main(void)
 	assert(y[512] == 88);
 	roundtrip(pair, &b, &a, 0);
 	assert(x[512] == 88);
+	struct HkMirrorPublication headers[] = {{base + 1024, {32, 1}}, {base + 2048, {64, 2}}};
+	x[1024] = 96;
+	x[2048] = 128;
+	x[2112] = 55;
+	x[span - 1] = 76;
+	assert(hk_send_batch(pair[0], &a, headers, 2));
+	assert(hk_receive_batch(pair[1], &b, 1));
+	assert(y[1024] == 32 && y[1032] == 1 && y[2048] == 64 && y[2056] == 2);
+	assert(y[2112] == 55 && y[span - 1] == 76);
+	headers[0].header[0] = 96;
+	headers[1].header[0] = 128;
+	assert(hk_send_batch(pair[0], &a, headers, 2));
+	assert(hk_receive_batch(pair[1], &b, 1));
+	assert(y[1024] == 96 && y[2048] == 128);
+	for (int mode = 0; mode < 4; ++mode) {
+		FILE *file = tmpfile();
+		assert(file);
+		int fd = fileno(file);
+		struct HkMirrorRange first = {base + 512, 64, 1};
+		struct HkMirrorRange second = {mode == 1 ? base + 512 : mode == 2 ? base : base + 1024, 64, mode != 3};
+		struct HkMirrorRange end = {0};
+		assert(hk_transfer(fd, &first, sizeof(first), 1) && hk_transfer(fd, x, 64, 1));
+		assert(hk_transfer(fd, &second, sizeof(second), 1) && hk_transfer(fd, x, 64, 1));
+		assert(hk_transfer(fd, &end, sizeof(end), 1));
+		assert(lseek(fd, 0, SEEK_SET) == 0);
+		assert(!hk_receive_batch(fd, &b, mode != 0));
+		fclose(file);
+	}
 	rejected(&a, base + span, 64, 0);
 	rejected(&a, base, 128, 1);
 	rejected(&a, base, 64, 2);

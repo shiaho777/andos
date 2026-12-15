@@ -535,15 +535,31 @@ def verify_android(out, pipelines=False):
             sequences.extend([(0, start + 4), (3, transfer + 3)])
     queues = {}
     actual = [(queues.setdefault(queue, len(queues)), int(seq)) for _, seq, _, _, queue in completions]
-    if (actual != sequences or host.count("reims host completed ") != len(sequences) or
-            len({c[0] for c in completions}) != len(sequences) or any(c[2:4] != ("0", "0") for c in completions)):
+    main = 21 if pipelines else 4
+    producer = 4 if pipelines else 3
+    last = actual[len(sequences):]
+    if (len(last) != 3 or last.count((producer, 1)) != 1 or
+            [pair for pair in last if pair[0] == 0] != [(0, main), (0, main + 1)]):
+        raise RuntimeError(f"Unexpected cross-queue completions {last}, see {log}")
+    if (actual[:-3] != sequences or host.count("reims host completed ") != len(completions) or
+            len({c[0] for c in completions}) != len(completions) or any(c[2:4] != ("0", "0") for c in completions)):
         raise RuntimeError(f"Unexpected command completions {completions}, see {log}")
+    queue = completions[0][4]
+    wait = f"reims host deferred queue={queue} pending=2"
+    start = host.index(f"reims host completed id={completions[-4][0]} ")
+    end = host.index(f"reims host completed id={completions[-3][0]} ")
+    if wait not in host[start:end].splitlines():
+        raise RuntimeError(f"Missing outstanding cross-queue commands, see {log}")
+    if [line for line in results if "cross-queue" in line] != [
+            "reims: two commands waiting before cross-queue signal",
+            "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes"]:
+        raise RuntimeError(f"Missing cross-queue readback, see {out}")
     expected = ["reims: default=RgfxMetalDevice registry verified", "reims: private texture 64x16 RGBA8",
                 "reims: queue created", "reims: blit verified",
                 "reims: 1024 compute results verified", "reims: 1024 pixels and 2048 guard words verified"]
     if not all(results.count(line) == 3 for line in expected) or "reims: parent buffer preserved" not in results:
         raise RuntimeError(f"Missing iOS default device or GPU readback, see {out}")
-    print(f"Verified IOSurface sharing, GPU events, three Metal clients, {len(sequences)} Vulkan completions "
+    print(f"Verified IOSurface sharing, cross-queue GPU events, three Metal clients, {len(completions)} Vulkan completions "
           f"and the {capacity}-session limit")
 
 

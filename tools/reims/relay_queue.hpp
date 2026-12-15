@@ -6,7 +6,8 @@
 struct RelayQueue {
     uint64_t id, submit, complete;
     uint32_t txSize, rxSize;
-    uint64_t posted = 0, received = 0;
+    uint64_t posted = 0, received = 0, completed = 0;
+    std::map<uint64_t, uint64_t> pending{};
 
     static RgfxRingHeader *ring(HkMirror &mirror, uint64_t offset, uint32_t size)
     {
@@ -37,8 +38,7 @@ struct RelayQueue {
     void finish(HkMirror &mirror, RingReadback *rings = nullptr)
     {
         auto *tx = ring(mirror, submit, txSize);
-        auto *rx = ring(mirror, complete, rxSize);
-        std::map<uint64_t, uint64_t> pending;
+
         scan(tx, posted, txSize, [&](const uint8_t *data, uint32_t type, uint32_t length) {
             if (type == RGFX_CMD_COMMAND_BUFFER_PART) {
                 require(length == sizeof(RgfxCommandBufferPart), "command part size");
@@ -69,25 +69,48 @@ struct RelayQueue {
             if (rings) rings->commands(cb.cb_obj_id, data + sizeof(cb), length - sizeof(cb));
         });
         for (unsigned i = 0; i < 6500; ++i) {
-            scan(rx, received, rxSize, [&](const uint8_t *data, uint32_t type, uint32_t length) {
-                if (type != RGFX_EVT_CB_COMPLETE) return;
-                require(length >= sizeof(RgfxCbComplete), "completion length");
-                auto event = readValue<RgfxCbComplete>(data);
-                auto entry = pending.find(event.cb_obj_id);
-                require(entry != pending.end() && entry->second == event.header.seqno, "completion identity");
-                if (rings) rings->complete(mirror, event);
-                pending.erase(entry);
-                fprintf(stderr, "reims host completed id=%llu seq=%llu status=%u error=%u queue=%llu\n",
-                        static_cast<unsigned long long>(event.cb_obj_id),
-                        static_cast<unsigned long long>(event.header.seqno), event.status, event.error_code,
-                        static_cast<unsigned long long>(id));
-            });
-            if (pending.empty() && __atomic_load_n(&tx->consumer, __ATOMIC_ACQUIRE) == posted &&
-                __atomic_load_n(&tx->consumer_idle, __ATOMIC_ACQUIRE) == RGFX_CONSUMER_ASLEEP)
-                return;
+            drain(mirror, rings);
+            if (__atomic_load_n(&tx->consumer, __ATOMIC_ACQUIRE) == posted &&
+                __atomic_load_n(&tx->consumer_idle, __ATOMIC_ACQUIRE) == RGFX_CONSUMER_ASLEEP) {
+                if (pending.empty()) return;
+                if (i >= 4) {
+                    fprintf(stderr, "reims host deferred queue=%llu pending=%zu\n",
+                            static_cast<unsigned long long>(id), pending.size());
+                    return;
+                }
+            }
             usleep(1000);
         }
         require(false, "queue progress timeout");
+    }
+
+    bool drain(HkMirror &mirror, RingReadback *rings)
+    {
+        auto *rx = ring(mirror, complete, rxSize);
+        uint64_t before = received;
+        scan(rx, received, rxSize, [&](const uint8_t *data, uint32_t type, uint32_t length) {
+            if (type != RGFX_EVT_CB_COMPLETE) return;
+            require(length >= sizeof(RgfxCbComplete), "completion length");
+            auto event = readValue<RgfxCbComplete>(data);
+            auto entry = pending.find(event.cb_obj_id);
+            require(entry != pending.end() && entry->second == event.header.seqno, "completion identity");
+            if (rings) rings->complete(mirror, event);
+            if (event.status == RGFX_CB_OK) completed = event.header.seqno;
+            pending.erase(entry);
+            fprintf(stderr, "reims host completed id=%llu seq=%llu status=%u error=%u queue=%llu\n",
+                    static_cast<unsigned long long>(event.cb_obj_id),
+                    static_cast<unsigned long long>(event.header.seqno), event.status, event.error_code,
+                    static_cast<unsigned long long>(id));
+        });
+        return received != before;
+    }
+
+    HkMirrorPublication snapshot(HkMirror &mirror) const
+    {
+        auto *rx = ring(mirror, complete, rxSize);
+        HkMirrorPublication item{complete, {received, completed}};
+        memcpy(item.header + 2, reinterpret_cast<const uint8_t *>(rx) + 16, 48);
+        return item;
     }
 };
 
@@ -117,6 +140,26 @@ struct RelayMemory {
         hk_drop(&mirror, b);
     }
 
+    bool collect(RingReadback *rings)
+    {
+        bool changed = false;
+        for (auto &queue : queues) changed |= queue.drain(mirror, rings);
+        return changed;
+    }
+
+    bool waiting() const
+    {
+        return std::any_of(queues.begin(), queues.end(), [](const RelayQueue &q) { return !q.pending.empty(); });
+    }
+
+    void sendChanges()
+    {
+        std::vector<HkMirrorPublication> headers;
+        for (auto &queue : queues) headers.push_back(queue.snapshot(mirror));
+        std::sort(headers.begin(), headers.end(), [](const auto &a, const auto &b) { return a.offset < b.offset; });
+        require(hk_send_batch(STDOUT_FILENO, &mirror, headers.data(), headers.size()), "host updates");
+    }
+
     void pollEvent(HkReimsMessage &message)
     {
         auto it = std::find_if(queues.begin(), queues.end(),
@@ -143,9 +186,9 @@ struct RelayMemory {
         it->received = posted;
     }
 
-    uint64_t update(Link &link, const linkabi::Request &rq, const linkabi::Reply &rp, RingReadback *rings)
+    void update(Link &link, const linkabi::Request &rq, const linkabi::Reply &rp, RingReadback *rings)
     {
-        if (rp.result) return 0;
+        if (rp.result) return;
         const auto &in = rq.in;
         switch (rq.selector) {
         case kRgfxAccelMethodAlloc: {
@@ -176,12 +219,11 @@ struct RelayMemory {
             for (auto &queue : queues) {
                 if (queue.submit == (in[0] & ~uint64_t{RGFX_DOORBELL_ASKS})) {
                     queue.finish(mirror, rings);
-                    return queue.complete;
+                    return;
                 }
             }
             require(false, "unknown queue doorbell");
             break;
         }
-        return 0;
     }
 };

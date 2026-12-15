@@ -168,6 +168,7 @@ static int reims_fd;
 static int widgets;
 static uint8_t ring_progress;
 static uint8_t *reims_data;
+static int reims_waiting[HK_REIMS_SESSIONS + 1];
 static struct HkMirror reims_mirrors[HK_REIMS_SESSIONS + 1];
 
 static void
@@ -198,11 +199,23 @@ reims_exchange(struct HkReimsMailbox *box, unsigned i)
 			if (block->live) hk_drop(mirror, block);
 		}
 	} else if (!message.result && (sync || (selector == kReimsEventPoll && message.words[0]))) {
-		if (!hk_receive_changes(reims_fd, mirror)) die("reims readback", -1);
+		if (!hk_receive_batch(reims_fd, mirror, 1)) die("reims readback", -1);
 	}
 	if (widgets && hk_widget_queue_reply(&message) && !hk_receive_rings(reims_fd, &ring_progress))
 		die("reims ring progress", -1);
+	if (!message.result && sync) reims_waiting[i] = message.event != 0;
+	if (selector == kReimsDisconnect) reims_waiting[i] = 0;
 	box->message = message;
+}
+
+static void
+reims_poll(unsigned i)
+{
+	struct HkReimsMessage m = {.slot = i, .selector = kReimsEventPoll};
+	if (!hk_transfer(reims_fd, &m, sizeof(m), 1) || !hk_transfer(reims_fd, &m, sizeof(m), 0) ||
+	    m.selector != kReimsEventPoll || m.slot != i || m.result || m.words[0] > 1 || m.words[1] > 1 ||
+	    (m.words[0] && !hk_receive_batch(reims_fd, &reims_mirrors[i], 1))) die("reims completion poll", -1);
+	reims_waiting[i] = m.words[1] != 0;
 }
 
 static void *
@@ -214,7 +227,10 @@ reims_worker(void *memory)
 		for (unsigned i = 0; i <= HK_REIMS_SESSIONS; i++) {
 			struct HkReimsMailbox *box = &control->boxes[i];
 			uint32_t next = __atomic_load_n(&box->request, __ATOMIC_ACQUIRE);
-			if (next == box->reply) continue;
+			if (next == box->reply) {
+				if (reims_waiting[i]) reims_poll(i);
+				continue;
+			}
 			if (next != box->reply + 1) die("reims request sequence", -1);
 			idle = 0;
 			reims_exchange(box, i);

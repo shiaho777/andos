@@ -447,7 +447,14 @@ static int relay(const char *socket, Link &device, FILE *widgets)
             continue;
         }
         if (m.selector == kReimsEventPoll) {
-            memory.pollEvent(m);
+            if (m.words[0]) {
+                memory.pollEvent(m);
+            } else {
+                m.words[0] = memory.collect(session->rings.get());
+                m.words[1] = memory.waiting();
+                require(hk_transfer(STDOUT_FILENO, &m, sizeof(m), 1), "completion poll reply");
+                if (m.words[0]) memory.sendChanges();
+            }
             continue;
         }
         bool sync = false;
@@ -471,7 +478,7 @@ static int relay(const char *socket, Link &device, FILE *widgets)
         }
         linkabi::Request request{};
         auto reply = forwardMethod(link, m, request);
-        uint64_t producer = memory.update(link, request, reply, session->rings.get());
+        memory.update(link, request, reply, session->rings.get());
         fprintf(stderr, "reims relay selector=%#x result=%#x input=%u output=%zu\n",
                 m.selector, reply.result, m.bytes, link.answer.size());
         if (!reply.result && m.selector == kRgfxAccelMethodSubmit && m.bytes >= sizeof(RgfxMsgHeader)) {
@@ -495,9 +502,12 @@ static int relay(const char *socket, Link &device, FILE *widgets)
             }
         }
         copyReply(m, reply, link.answer);
+        if (!m.result && sync) {
+            memory.collect(session->rings.get());
+            m.event = memory.waiting();
+        }
         require(hk_transfer(STDOUT_FILENO, &m, sizeof(m), 1), "relay response");
-        if (!m.result && sync)
-            require(hk_send_changes(STDOUT_FILENO, &memory.mirror, producer), "host updates");
+        if (!m.result && sync) memory.sendChanges();
         if (widgets && hk_widget_queue_reply(&m))
             require(hk_transfer(STDOUT_FILENO, &capture.completed, sizeof(capture.completed), 1), "ring progress");
     }

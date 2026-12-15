@@ -189,16 +189,23 @@ int main()
     put(tx, part);
     tx->consumer = tx->producer;
     tx->consumer_idle = RGFX_CONSUMER_ASLEEP;
+    q.finish(mirror);
+    assert(q.pending.size() == 2 && !q.drain(mirror, nullptr));
     RgfxCbComplete evt{};
     evt.header = {RGFX_EVT_CB_COMPLETE, sizeof(evt), 11};
     evt.cb_obj_id = 9;
     put(rx, evt);
+    assert(q.drain(mirror, nullptr) && q.pending.size() == 1);
+    auto first = q.snapshot(mirror);
+    assert(first.header[0] == sizeof(evt) && first.header[1] == 11);
     evt.cb_obj_id = 10;
     evt.header.seqno = 13;
     put(rx, evt);
     q.finish(mirror);
+    assert(q.pending.empty() && q.completed == 13);
+    assert(first.header[0] == sizeof(evt) && first.header[1] == 11);
     auto reject = [&](const char *reason) {
-        q.posted = q.received = 0;
+        q = RelayQueue{1, base, base + 1024, 512, 512};
         try {
             q.finish(mirror);
         } catch (const char *failure) {

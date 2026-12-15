@@ -24,6 +24,51 @@ static BOOL finish(id<MTLCommandBuffer> command)
     return NO;
 }
 
+static BOOL checkQueueWait(id<MTLCommandQueue> consumer)
+{
+    id<MTLDevice> device = consumer.device;
+    id<MTLCommandQueue> producer = [device newCommandQueue];
+    id<MTLSharedEvent> gate = [device newSharedEvent];
+    id<MTLBuffer> input = [device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> output = [device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    if (!producer || !gate || gate.signaledValue || !input.contents || !output.contents) return NO;
+    memset(input.contents, 0x37, 4096);
+    memset(output.contents, 0x92, 4096);
+    id<MTLCommandBuffer> read = [consumer commandBuffer];
+    [read encodeWaitForEvent:gate value:31];
+    id<MTLBlitCommandEncoder> blit = [read blitCommandEncoder];
+    [blit copyFromBuffer:input sourceOffset:0 toBuffer:output destinationOffset:0 size:4096];
+    [blit endEncoding];
+    id<MTLCommandBuffer> tail = [consumer commandBuffer];
+    blit = [tail blitCommandEncoder];
+    [blit fillBuffer:output range:NSMakeRange(1024, 2048) value:0xb4];
+    [blit endEncoding];
+    id<MTLCommandBuffer> write = [producer commandBuffer];
+    blit = [write blitCommandEncoder];
+    [blit fillBuffer:input range:NSMakeRange(0, 4096) value:0x68];
+    [blit endEncoding];
+    [write encodeSignalEvent:gate value:31];
+    [read commit];
+    [tail commit];
+    usleep(150000);
+    if (read.status >= MTLCommandBufferStatusCompleted || tail.status >= MTLCommandBufferStatusCompleted ||
+        gate.signaledValue) return NO;
+    printf("reims: two commands waiting before cross-queue signal\n");
+    if (!finish(write)) return NO;
+    [tail waitUntilCompleted];
+    if (read.status != MTLCommandBufferStatusCompleted || tail.status != MTLCommandBufferStatusCompleted ||
+        gate.signaledValue != 31) return NO;
+    const uint8_t *bytes = output.contents;
+    for (unsigned i = 0; i < 4096; ++i) {
+        if (bytes[i] != (i >= 1024 && i < 3072 ? 0xb4 : 0x68)) {
+            printf("reims: cross-queue mismatch at %u got %02x\n", i, bytes[i]);
+            return NO;
+        }
+    }
+    printf("reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes\n");
+    return YES;
+}
+
 #ifdef HK_TEST_PIPELINES
 #include "rgb444_test.h"
 #endif
@@ -398,6 +443,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
 #ifdef HK_TEST_PIPELINES
     if (!mode && (!checkRGB444(queue, library) || !checkXRFetch(queue, library))) return NO;
 #endif
+    if (!mode && !checkQueueWait(queue)) return NO;
     if (mode && !strcmp(mode, "abrupt")) _exit(0);
     return YES;
 }
