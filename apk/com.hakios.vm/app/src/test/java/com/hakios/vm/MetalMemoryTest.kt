@@ -7,6 +7,24 @@ class MetalMemoryTest {
     private val release = "gpu-host: device released"
     private val clean = "gpu-host: quiesced (clean)"
 
+    @Test fun shutdownReleasesPendingEventsBeforeTheDevice() {
+        val clients = setOf("8", "9")
+        fun pending(context: Int, client: Int) =
+            "gpu-host: context $context: deferring close client=$client queues=1 blocks=3"
+        fun completed(context: Int, client: Int) =
+            "gpu-host: context $context: deferred close completed client=$client"
+        val ports = "gpu-host: shutdown: releasing 2 shared event ports"
+        val lines = listOf(pending(4, 8), pending(5, 9), ports, completed(5, 9), completed(4, 8), release, clean)
+        checkAbandonedEvents(lines, clients)
+        val invalid = listOf(lines + ports, lines + completed(4, 8), lines - completed(5, 9) + completed(5, 9),
+            lines - ports + ports, lines - pending(4, 8) + pending(4, 8),
+            lines.map { it.replace("context 5", "context 4") }, lines.map { it.replace("client=8", "client=7") },
+            lines.map { it.replace("2 shared", "1 shared") })
+        for (trace in invalid + lines.dropLast(1).map { lines - it }) {
+            assertThrows(IllegalStateException::class.java) { checkAbandonedEvents(trace, clients) }
+        }
+    }
+
     @Test fun hostReleasesTheDeviceBeforeQuiescing() {
         val lines = List(80) { "trace $it" } + listOf(release, "reims-vgpu: build", clean)
         checkMetalShutdown(0, lines.asSequence())

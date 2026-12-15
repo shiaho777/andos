@@ -67,6 +67,7 @@ def prepare(work, archives, vulkan=False):
     run("git", "apply", HERE / "host-shutdown.patch", cwd=idroid)
     run("git", "apply", HERE / "host-cache.patch", cwd=idroid)
     run("git", "apply", HERE / "host-context-close.patch", cwd=idroid)
+    run("git", "apply", HERE / "host-event-shutdown.patch", cwd=idroid)
     return idroid, reims
 
 

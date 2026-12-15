@@ -1,0 +1,60 @@
+diff --git a/gpu/host/gpu-host.cpp b/gpu/host/gpu-host.cpp
+index 25b202a..da9fd02 100644
+--- a/gpu/host/gpu-host.cpp
++++ b/gpu/host/gpu-host.cpp
+@@ -662,2 +662,6 @@ class Host {
+           std::lock_guard<std::mutex> hold(lock_);
++          if (ports_closed_) {
++            rp.result = kIOReturnNotOpen;
++            break;
++          }
+           if (!(taken_ & RGFX_FEATURE_SHARED_EVENT_NAMES)) {
+@@ -739,4 +743,20 @@ class Host {
+       for (int fd : connections_) shutdown(fd, SHUT_RDWR);
+-      if (!drained_.wait_for(hold, std::chrono::seconds(1), [&] { return connections_.empty(); })) {
+-        say("shutdown timeout: %zu connections still active", connections_.size());
++      std::thread([this] {
++        std::vector<uint64_t> names;
++        {
++          std::lock_guard<std::mutex> guard(lock_);
++          ports_closed_ = true;
++          for (const auto& entry : events_) names.push_back(entry.first);
++        }
++        if (!names.empty()) say("shutdown: releasing %zu shared event ports", names.size());
++        for (uint64_t name : names) event_unname(name);
++        std::lock_guard<std::mutex> guard(shutdown_lock_);
++        ports_drained_ = true;
++        drained_.notify_all();
++      }).detach();
++      if (!drained_.wait_for(hold, std::chrono::seconds(1), [&] {
++            return ports_drained_ && connections_.empty();
++          })) {
++        say("shutdown timeout: %zu connections still active, event cleanup %s", connections_.size(),
++            ports_drained_ ? "done" : "pending");
+         return false;
+@@ -2157,2 +2177,3 @@ class Host {
+       const bool named = r == kIOReturnSuccess && status == RGFX_STATUS_OK;
++      bool retained = false;
+       {
+@@ -2163,2 +2184,3 @@ class Host {
+           it->second.exported = named;
++          retained = named;
+         }
+@@ -2166,3 +2188,3 @@ class Host {
+       // A name posted and refused, or not answered, may still be taken: let go of behind it.
+-      if (!named) post(bytes_of(rgfxSharedEventUnnameMessage(name)));
++      if (!retained) post(bytes_of(rgfxSharedEventUnnameMessage(name)));
+       VERBOSE("context %u: event %#llx is port %llu's (status %u)", c.context,
+@@ -2207,3 +2229,3 @@ class Host {
+     }
+-    if (e.exported || e.exporting) post(bytes_of(rgfxSharedEventUnnameMessage(name)));
++    if (e.exported) post(bytes_of(rgfxSharedEventUnnameMessage(name)));
+   }
+@@ -3396,2 +3418,3 @@ class Host {
+   bool stopping_ = false;
++  bool ports_drained_ = false;
+   uint64_t consumed_ = 0;  // the control completion ring's count (the service thread's)
+@@ -3446,2 +3469,3 @@ class Host {
+   std::map<uint64_t, EventPort> events_;  // the shared events' ports, by name
++  bool ports_closed_ = false;
+   uint64_t event_names_ = 0;              // the last name given

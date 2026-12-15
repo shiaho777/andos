@@ -167,7 +167,7 @@ class LayerReplayTest : Instrumentation() {
                     val mode = QemuLauncher(targetContext).verifyMetalGuest()
                     android.util.Log.i("HakiOSMetal", "iOS GPU readback passed with $mode")
                 }
-                metalChecks == "true" -> repeat(2) { MetalHost.verify(targetContext) }
+                metalChecks == "true" -> repeat(2) { MetalHost.verify(targetContext, testPendingEvents = true) }
                 else -> replayFourLayerSwaps()
             }
             if (collectSamples) {

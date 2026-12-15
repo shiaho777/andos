@@ -289,7 +289,7 @@ static void loadPipelines(Link &link, uint64_t library, uint64_t pipeline, uint6
     puts("compiled hakios_vertex and hakios_fragment");
 }
 
-static void execute(Link &link, Block &submit, Block &complete, uint64_t queue, uint64_t cb, const Bytes &ops)
+static uint64_t postCommands(Link &link, Block &submit, Block &complete, uint64_t queue, uint64_t cb, const Bytes &ops)
 {
     RgfxCommandBuffer command{};
     command.header = {RGFX_CMD_COMMAND_BUFFER, static_cast<uint32_t>(sizeof(command) + ops.size()), 1};
@@ -304,6 +304,13 @@ static void execute(Link &link, Block &submit, Block &complete, uint64_t queue, 
     __atomic_store_n(&rx->armed, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&tx->producer, command.header.size, __ATOMIC_RELEASE);
     link.method(kRgfxAccelMethodDoorbell, {submit.offset});
+    return command.header.seqno;
+}
+
+static void execute(Link &link, Block &submit, Block &complete, uint64_t queue, uint64_t cb, const Bytes &ops)
+{
+    uint64_t seqno = postCommands(link, submit, complete, queue, cb, ops);
+    auto *rx = reinterpret_cast<RgfxRingHeader *>(complete.data);
     uint64_t consumed = 0;
     for (unsigned attempt = 0; attempt < 15000; ++attempt) {
         uint64_t produced = __atomic_load_n(&rx->producer, __ATOMIC_ACQUIRE);
@@ -318,7 +325,7 @@ static void execute(Link &link, Block &submit, Block &complete, uint64_t queue, 
             if (header.type == RGFX_EVT_CB_COMPLETE) {
                 require(header.size >= sizeof(RgfxCbComplete), "short completion");
                 auto event = readValue<RgfxCbComplete>(data);
-                require(event.cb_obj_id == cb && header.seqno == command.header.seqno &&
+                require(event.cb_obj_id == cb && header.seqno == seqno &&
                         event.status == RGFX_CB_OK && event.error_code == 0, "command buffer failed");
                 __atomic_store_n(&rx->consumer, consumed, __ATOMIC_RELEASE);
                 return;
@@ -514,6 +521,36 @@ static int relay(const char *socket, Link &device, FILE *widgets)
     return ferror(stdin) ? 1 : 0;
 }
 
+static void abandonEvent(Link &link, Block &submit, Block &complete, uint64_t base)
+{
+    const uint64_t queue = base + 1, buffer = base + 2, event = base + 3;
+    link.submit(RGFX_CMD_SHARED_EVENT_CREATE, RgfxSharedEventCreate{{}, event, 7});
+    uint64_t name = link.exchange(linkabi::kEventPort, 0, {}, 1).out[0];
+    auto exported = link.exchange(linkabi::kEventExport, 0, {name, base >> RGFX_CONTEXT_OBJ_ID_SHIFT, event, queue}, 1);
+    require(name && exported.out[0] == RGFX_STATUS_OK, "export shared event");
+    Bytes ops;
+    encode(ops, RGFX_OP_WAIT_EVENT, RgfxOpEvent{event, 19});
+    encode(ops, RGFX_OP_ENCODER_BEGIN_BLIT);
+    RgfxBlitOpFillBuffer fill{};
+    fill.buffer_obj_id = buffer;
+    fill.range_length = 4096;
+    fill.value = 0x45;
+    encode(ops, RGFX_OP_BLIT_FILL_BUFFER, fill);
+    encode(ops, RGFX_OP_ENCODER_END);
+    postCommands(link, submit, complete, queue, base + 4, ops);
+    auto *tx = reinterpret_cast<RgfxRingHeader *>(submit.data);
+    auto *rx = reinterpret_cast<RgfxRingHeader *>(complete.data);
+    for (unsigned i = 0; i < 2000 && __atomic_load_n(&tx->consumer, __ATOMIC_ACQUIRE) != tx->producer; ++i)
+        usleep(1000);
+    require(__atomic_load_n(&tx->consumer, __ATOMIC_ACQUIRE) == tx->producer, "event wait not consumed");
+    usleep(100000);
+    require(!__atomic_load_n(&rx->producer, __ATOMIC_ACQUIRE), "event wait completed early");
+    link.disconnect();
+    printf("reims: abandoned event name=%llu client=%llu waiting for 19 at 7\n",
+           static_cast<unsigned long long>(name), static_cast<unsigned long long>(link.client));
+    _exit(0);
+}
+
 int main(int argc, char **argv)
 {
     require(argc == 3, "usage: host-check socket check.metallib");
@@ -545,6 +582,7 @@ int main(int argc, char **argv)
     memory.region_offset = shared.offset;
     memory.length = shared.size;
     link.submit(RGFX_CMD_BUFFER_OVER_HOST_MEMORY, memory);
+    if (!strcmp(argv[2], "--abandon-event")) abandonEvent(link, submit, complete, base);
     const uint64_t render = base + 6, texture = base + 7;
     loadPipelines(link, library, pipeline, render, argv[2]);
     RgfxTextureCreate target{};

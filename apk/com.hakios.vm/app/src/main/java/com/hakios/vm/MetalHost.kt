@@ -21,6 +21,27 @@ internal fun checkMetalShutdown(status: Int?, lines: Sequence<String>) {
     }
 }
 
+internal fun checkAbandonedEvents(lines: List<String>, clients: Set<String>) {
+    val release = "gpu-host: shutdown: releasing ${clients.size} shared event ports"
+    val start = lines.indexOf(release)
+    val end = lines.indexOf(RELEASED)
+    check(clients.isNotEmpty() && start >= 0 && start < end && lines.count { it == release } == 1) {
+        "宿主未在设备退出前释放遗留的共享事件。"
+    }
+    val contexts = mutableSetOf<String>()
+    for (client in clients) {
+        val pending = Regex("""gpu-host: context ([1-9]\d*): deferring close client=$client queues=1 blocks=3""")
+        val context = lines.mapNotNull { pending.matchEntire(it)?.groupValues?.get(1) }.singleOrNull()
+        check(context != null && contexts.add(context) && lines.indexOfFirst(pending::matches) < start) {
+            "客户端 $client 未保留等待中的 GPU 上下文。"
+        }
+        val done = "gpu-host: context $context: deferred close completed client=$client"
+        check(lines.count { it == done } == 1 && lines.indexOf(done) in (start + 1) until end) {
+            "客户端 $client 的 GPU 上下文未在共享事件释放后回收。"
+        }
+    }
+}
+
 internal fun metalBridgeError(lines: Sequence<String>): String {
     val line = lines.firstOrNull { it.startsWith("reims rpc failure=") }
     return when (line?.substringAfter("failure=")?.substringBefore(' ')) {
@@ -44,6 +65,7 @@ internal class MetalHost private constructor(private val directory: File, privat
     private val log = directory.resolve("host.log")
     private val host = start("libhakios_metal_host.so", log, socket.absolutePath)
     private var ready = false
+    private val abandoned = mutableSetOf<String>()
 
     private fun start(name: String, output: File, vararg arguments: String): Process =
         ProcessBuilder(libraries.resolve(name).absolutePath, *arguments)
@@ -85,8 +107,12 @@ internal class MetalHost private constructor(private val directory: File, privat
         context.assets.open("reims/check.metallib").use { input ->
             shader.outputStream().use { input.copyTo(it) }
         }
+        runCheck(shader.absolutePath)
+    }
+
+    private fun runCheck(argument: String): String {
         val output = directory.resolve("check.log")
-        val checker = start("libhakios_metal_check.so", output, socket.absolutePath, shader.absolutePath)
+        val checker = start("libhakios_metal_check.so", output, socket.absolutePath, argument)
         try {
             check(checker.waitFor(60, TimeUnit.SECONDS)) { "Metal 计算或绘制超时。" }
             val result = output.readText()
@@ -94,8 +120,20 @@ internal class MetalHost private constructor(private val directory: File, privat
             check(host.isAlive && checker.exitValue() == 0) {
                 "Metal 命令提交或回读失败。"
             }
+            return result
         } finally {
             stop(checker)
+        }
+    }
+
+    private fun abandonEvents() {
+        val message = Regex("""reims: abandoned event name=([1-9]\d*) client=([1-9]\d*) waiting for 19 at 7""")
+        val names = mutableSetOf<String>()
+        repeat(2) {
+            val match = message.find(runCheck("--abandon-event"))
+            check(match != null && names.add(match.groupValues[1]) && abandoned.add(match.groupValues[2])) {
+                "未创建独立等待的共享事件。"
+            }
         }
     }
 
@@ -127,6 +165,7 @@ internal class MetalHost private constructor(private val directory: File, privat
                     it.startsWith("gpu-host: shutdown timeout:")) Log.i("HakiOSMetal", it.take(1024))
             })
         }
+        if (abandoned.isNotEmpty()) checkAbandonedEvents(log.readLines(), abandoned)
     }
 
     private fun <T> runBridge(verifySessions: Boolean, action: (MetalVm) -> T): T {
@@ -170,7 +209,10 @@ internal class MetalHost private constructor(private val directory: File, privat
     }
 
     companion object {
-        fun verify(context: Context) = withHost(context, false) { it.checkOffscreen(context) }
+        fun verify(context: Context, testPendingEvents: Boolean = false) = withHost(context, false) {
+            it.checkOffscreen(context)
+            if (testPendingEvents) it.abandonEvents()
+        }
 
         fun <T> withVm(context: Context, verifySessions: Boolean, action: (MetalVm) -> T): T =
             withHost(context, true) { it.runBridge(verifySessions, action) }
