@@ -67,7 +67,8 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean = false) {
         check(result == "已保存 iOS 数据") { result }
         if (widgets) {
             var createdSurface = false
-            val aborts = listOf("userabort: chronod[", "userabort: WeatherWidget[", "userabort: CalendarWidget")
+            val aborts = listOf("userabort: chronod[", "userabort: WeatherWidget[", "userabort: CalendarWidget",
+                "userabort: sleepd[", "userabort: geod[", "userabort: navd[")
             targetContext.cacheDir.resolve("qemu/guest.log").forEachLine { line ->
                 if ("MiniIOSurface: chronod[" in line) createdSurface = true
                 check(aborts.none { it in line }) { "小组件进程异常退出。\n${line.take(512)}" }

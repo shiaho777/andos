@@ -136,6 +136,17 @@ if sys.argv[2]:
                ["com.apple.email.maild"], POSIXSpawnType="Adaptive", EnableTransactions=True)
     widget_job("com.apple.weatherd", "WeatherDaemon.framework/weatherd",
                ["com.apple.weatherd.weatherkit"], ProcessType="Adaptive", EnableTransactions=True)
+    widget_job("com.apple.sleepd", "SleepDaemon.framework/sleepd",
+               ["com.apple.sleepd.sleepserver", "com.apple.private.alloy.sleep.classd-idswake"],
+               POSIXSpawnType="Interactive", EnableTransactions=True,
+               EnvironmentVariables={"OS_ACTIVITY_ENABLE_DYNAMIC": "1"})
+    widget_job("com.apple.geod", "GeoServices.framework/geod",
+               ["com.apple.geod", "com.apple.geod.cachedelete"], POSIXSpawnType="Adaptive",
+               EnvironmentVariables={"DEFAULT_NETWORK_PRIVACY_LEVEL": "public"})
+    widget_job("com.apple.navd", "MapsSupport.framework/navd",
+               ["com.apple.navd", "com.apple.navd.recentLocationsService", "com.apple.navigationListener",
+                "com.apple.navigationServer", "com.apple.navigationService", "com.apple.maps.virtualgarage.server",
+                "com.apple.navd.routegenius"], POSIXSpawnType="Adaptive")
 
 path = jobs / "com.hakios.wifi.plist"
 job = plistlib.loads(path.read_bytes())

@@ -284,6 +284,7 @@ def verify_springboard(out, widgets=False):
     if widgets:
         required.extend(["MiniIOSurface: chronod[", "[ok] Weather and Calendar content visible for three frames"])
         failed.extend(["userabort: chronod[", "userabort: WeatherWidget[", "userabort: CalendarWidget",
+                       "userabort: sleepd[", "userabort: geod[", "userabort: navd[",
                        "RenderBox: unable to find default.metallib"])
     frames = re.search(r"\[ok\] SpringBoard submitted (\d+) display frames", guest)
     if (not frames or int(frames[1]) < 3 or any(item not in guest for item in required) or
