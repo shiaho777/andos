@@ -1,6 +1,5 @@
 <resources>
     <string name="start_ios">启动 iOS</string>
-    <string name="stop_ios">停止 iOS</string>
     <string name="xnu_self_test">XNU 启动自检</string>
     <string name="avf_probe">AVF 探测</string>
     <string name="image_import_progress">正在导入系统镜像… %1$s / %2$s</string>

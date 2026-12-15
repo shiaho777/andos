@@ -272,7 +272,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         return if (size in alignment..MAX_MAPPED_DISK_BYTES) size - size % alignment else 0
     }
 
-    internal fun run(ios: Boolean, refreshRate: Float?, onStatus: (String) -> Unit, onFrame: (Bitmap) -> Unit,
+    internal fun run(ios: Boolean, refreshRate: Float?, onStatus: (SessionStatus) -> Unit, onFrame: (Bitmap) -> Unit,
                      onScanout: ((SharedScanout?) -> Unit)? = null, decision: LegacyDecision? = null): String = synchronized(runtimeLock) {
         kvmStatus()?.let { return@synchronized "当前 Android 未向本应用提供可用的 KVM 硬件加速，无法启动。\n$it" }
         if (!ios) return@synchronized runGuest(null, false, null, onStatus, onFrame, null)
@@ -282,18 +282,18 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         val gpu = lastProbe ?: GpuProbe.checkDevice(declaredGles())
         gpu.issue?.let { return@synchronized "图形自检未通过，$it" }
         val file = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像" }
-        onStatus("正在计算系统镜像 SHA-256…")
+        onStatus(SessionStatus("正在计算系统镜像 SHA-256…"))
         val cancelled = { stopped || finishRequested }
         val state = try {
             val image = SystemImage(file, cancelled)
-            onStatus(if (decision?.copyData == true) "正在复制旧版用户数据，原盘将保留…" else "正在准备 iOS 数据盘…")
+            onStatus(SessionStatus(if (decision?.copyData == true) "正在复制旧版用户数据，原盘将保留…" else "正在准备 iOS 数据盘…"))
             QemuState(context.noBackupFilesDir.resolve("ios"), image, decision, cancelled)
         } catch (error: InterruptedIOException) {
             if (cancelled()) return@synchronized "已停止"
             throw error
         }
         if (cancelled()) return@synchronized "已停止"
-        onStatus("正在启动 iOS…")
+        onStatus(SessionStatus("正在启动 iOS…"))
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         WifiRoute(context, directory).use { route ->
             val attach: (SharedScanout?) -> Unit = { frame ->
@@ -311,7 +311,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         }
     }
 
-    private fun runWithSystemDisk(state: QemuState, mapSystemDisk: Boolean, dnsPort: Int, refreshRate: Float?, onStatus: (String) -> Unit, onFrame: (Bitmap) -> Unit,
+    private fun runWithSystemDisk(state: QemuState, mapSystemDisk: Boolean, dnsPort: Int, refreshRate: Float?, onStatus: (SessionStatus) -> Unit, onFrame: (Bitmap) -> Unit,
                                   onScanout: (SharedScanout?) -> Unit): String {
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         val ramBytes = SCANOUT_MIB.toLong() shl 20
@@ -321,7 +321,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         }
     }
 
-    private fun runGuest(state: QemuState?, mapSystemDisk: Boolean, sharedRam: SharedRam?, onStatus: (String) -> Unit,
+    private fun runGuest(state: QemuState?, mapSystemDisk: Boolean, sharedRam: SharedRam?, onStatus: (SessionStatus) -> Unit,
                          onFrame: (Bitmap) -> Unit, onScanout: ((SharedScanout?) -> Unit)?, dnsPort: Int = 0,
                          refreshRate: Float? = null): String {
         if (stopped) return "已停止"
@@ -531,7 +531,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     private fun monitor(ios: Boolean, vm: Process, qmp: Qmp, serial: File, errors: File,
                         screenshot: File, fallback: AtomicBoolean, state: QemuState?, renderer: RfbDisplay?,
                         sharedRam: SharedRam?,
-                        onStatus: (String) -> Unit,
+                        onStatus: (SessionStatus) -> Unit,
                         onFrame: (Bitmap) -> Unit, onScanout: ((SharedScanout?) -> Unit)?): String {
         val started = SystemClock.elapsedRealtime()
         var deadline = started + if (ios) 720_000 else 90_000
@@ -575,7 +575,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                     if (!ready || state == null) return "已停止"
                     saveForExit = finishRequested
                     checkpointRequested = false
-                    if (saveForExit) onStatus("正在保存 iOS 数据…")
+                    if (saveForExit) onStatus(SessionStatus("正在保存 iOS 数据…", SessionPhase.SAVING))
                     val request = runCatching { state.requestSave() }.getOrNull()
                     if (request != null) {
                         saveRequest = request
@@ -584,7 +584,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                     } else if (saveForExit) {
                         if (closing) return "保存 iOS 数据失败"
                         finishRequested = false
-                        onStatus("数据保存失败，iOS 仍在运行")
+                        onStatus(SessionStatus("数据保存失败，iOS 仍在运行", SessionPhase.SAVE_FAILED))
                     }
                 }
                 if (panicAt == null && (ios || !ready || mappingPending) && now >= nextSerialRead) {
@@ -595,7 +595,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         recent += String(serialBuffer, 0, available, Charsets.UTF_8)
                         if (ios && ("\nDebugger message: panic" in recent || "\rDebugger message: panic" in recent)) {
                             panicAt = now
-                            onStatus("iOS 内核崩溃，正在收集诊断信息…")
+                            onStatus(SessionStatus("iOS 内核崩溃，正在收集诊断信息…", SessionPhase.PANIC))
                             Log.e("HakiOS", "iOS kernel panic after ${now - started} ms")
                         }
                         if (panicAt != null) continue
@@ -613,7 +613,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                             shellReady = true
                             Log.i("HakiOS", "$expected ${now - started} ms")
                             if (!ios) return expected
-                            if (scanoutStatus.get() == null) onStatus("正在等待首帧 GPU 绘制…")
+                            if (scanoutStatus.get() == null) onStatus(SessionStatus("正在等待首帧 GPU 绘制…"))
                         }
                         recent = recent.takeLast(if (ios || mappingPending || !kernelReady) 160 else expected.length - 1)
                     }
@@ -632,7 +632,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                             if (saveForExit) {
                                 if (closing) return "保存 iOS 数据失败"
                                 finishRequested = false
-                                onStatus("数据保存失败，iOS 仍在运行")
+                                onStatus(SessionStatus("数据保存失败，iOS 仍在运行", SessionPhase.SAVE_FAILED))
                             } else if (saved != QemuState.SaveStatus.Saved) {
                                 Log.w("HakiOS", "Background iOS checkpoint was not saved")
                             }
@@ -652,7 +652,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                     gpu?.failure?.let { return "GPU 输出失败 · $it\n${lastProbe?.renderer.orEmpty()}" }
                     if (!ready && shellReady && gpu != null) {
                         ready = true
-                        onStatus("iOS 已启动 · KVM + GPU")
+                        onStatus(SessionStatus("iOS 已启动 · KVM + GPU", SessionPhase.READY))
                     }
                     val input = synchronized(pendingInput) { pendingInput.removeFirstOrNull() }
                     if (input != null) {

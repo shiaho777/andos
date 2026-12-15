@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit
 class LayerReplayTest : Instrumentation() {
     private var wifiBridge: String? = null
     private var launcherChecks = false
+    private var immersiveChecks = false
     private var benchmark = false
     private var collectSamples = false
     private val measurements = mutableListOf<String>()
@@ -54,6 +55,7 @@ class LayerReplayTest : Instrumentation() {
         super.onCreate(arguments)
         wifiBridge = arguments?.getString("wifiBridge")?.also { require(it == "true" || it == "relay") }
         launcherChecks = arguments?.getString("launcher") == "true"
+        immersiveChecks = arguments?.getString("immersive") == "true"
         refreshCycle = arguments?.getString("refreshCycle")?.split(',')?.map {
             it.toInt().also { hz -> require(hz in 1..240) }
         }.orEmpty()
@@ -88,6 +90,7 @@ class LayerReplayTest : Instrumentation() {
             putString("test", when {
                 wifiBridge != null -> "verifyAndroidWifiBridge"
                 launcherChecks -> "verifyLauncherChecks"
+                immersiveChecks -> "verifyImmersive"
                 splitReplay -> "verifySplitWindow"
                 presentation -> "replayPresentation"
                 else -> "replayFourLayerSwaps"
@@ -100,6 +103,7 @@ class LayerReplayTest : Instrumentation() {
             when {
                 wifiBridge != null -> verifyAndroidWifiBridge(wifiBridge == "relay")
                 launcherChecks -> verifyLauncherChecks(targetContext)
+                immersiveChecks -> verifyImmersive()
                 else -> replayFourLayerSwaps()
             }
             if (collectSamples) {
@@ -108,6 +112,7 @@ class LayerReplayTest : Instrumentation() {
             result.putString("stream", when {
                 wifiBridge != null -> "Wi-Fi state and Android settings request passed"
                 launcherChecks -> "Launch readiness and atomic APFS import checks passed"
+                immersiveChecks -> "Immersive session and touch checks passed"
                 splitReference -> "Single-layer window reference replay passed"
                 splitReplay -> "Split window presentation replay passed"
                 denseCpuPresentation -> "Dense CPU presentation replay passed"

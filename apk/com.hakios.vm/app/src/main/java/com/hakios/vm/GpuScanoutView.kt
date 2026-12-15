@@ -531,12 +531,9 @@ internal class GpuScanoutView(context: Context, private val splitScanout: Boolea
         }
 
         private fun updateBounds(frame: SharedScanout) {
-            val scale = minOf(viewportWidth.toFloat() / frame.width, viewportHeight.toFloat() / frame.height)
-            val width = (frame.width * scale).toInt()
-            val height = (frame.height * scale).toInt()
-            val left = (viewportWidth - width) / 2
-            val top = (viewportHeight - height) / 2
-            bounds.set(left, top, left + width, top + height)
+            fitGuest(viewportWidth, viewportHeight, frame.width, frame.height) { left, top, width, height ->
+                bounds.set(left, top, left + width, top + height)
+            }
         }
 
         fun presentDirect(): Boolean {
