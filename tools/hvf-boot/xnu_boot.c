@@ -304,7 +304,7 @@ has_color(const unsigned char *fb, unsigned stride)
 static int
 has_widget_content(const unsigned char *fb, unsigned stride)
 {
-	unsigned sky = 0, weather_text = 0, weekday = 0, date = 0, agenda = 0;
+	unsigned sky = 0, weather_text = 0, weekday = 0, date = 0, agenda = 0, agenda_end = 0;
 	for (unsigned y = 200; y < 508; y += 4) {
 		for (unsigned x = 136; x < 466; x += 4) {
 			const unsigned char *p = fb + y * stride + x * 4;
@@ -318,10 +318,13 @@ has_widget_content(const unsigned char *fb, unsigned stride)
 			const unsigned char *p = fb + y * stride + x * 4;
 			if (y < 236 && p[2] > 165 && p[2] - p[1] > 75 && p[2] - p[0] > 55) weekday++;
 			if (y >= 236 && y <= 336 && p[0] < 110 && p[1] < 110 && p[2] < 110) date++;
-			if (y >= 364 && p[2] >= 90 && p[2] <= 212 && abs(p[2] - p[1]) < 18) agenda++;
+			if (y >= 364 && p[2] >= 90 && p[2] <= 212 && abs(p[2] - p[1]) < 18) {
+				agenda++;
+				if (x >= 864) agenda_end++;
+			}
 		}
 	}
-	return weekday >= 18 && date >= 20 && agenda >= 75;
+	return weekday >= 18 && date >= 20 && agenda >= 75 && agenda_end >= 12;
 }
 
 static void

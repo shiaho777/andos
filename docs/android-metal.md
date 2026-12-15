@@ -95,7 +95,11 @@ adb logcat -d -s HakiOS:I HakiOSMetal:I
 
 系统盘包含小组件扩展和 `chronod`，精简启动镜像可能缺少相应的 launchd 配置。[构建脚本](../userland/build-disk-boot.sh)在 Metal 桌面镜像中补齐缺失的 `chronod`、`weatherd` 和 `maild` 按需任务。首次启动时系统还会枚举邮件等扩展，缺少 `maild` 会导致邮件扩展退出。脚本保留已有任务，沿用原来的优先级调整。普通启动和计算自检不添加这些任务。
 
-在 [HVF 联合测试](reims-vgpu.md#用-android-vulkan-绘制-springboard)中，只注册 `chronod` 会使它在找不到 RenderBox 着色器时退出。加入该库后，小组件能在图标出现后继续加载。一次使用系统原有服务配置的延时截图中，天气显示“No weather data”，日历显示日期和“No events today”。冷启动复测时天气有时停在加载画面，日历文字也可能被截断。尚未稳定通过连续三帧检查。该测试不验证在线天气预报、定位或账户同步。
+在 [HVF 联合测试](reims-vgpu.md#用-android-vulkan-绘制-springboard)中，缺少 RenderBox 着色器时 `chronod` 会退出。补齐后，局部刷新仍可能留下旧画面。四张失败截图中，日历文字都在横坐标 768 处截断，对应 750 像素宽的合成表面上的横坐标 512。
+
+Metal 桌面启动镜像为 `backboardd` 设置 `CA_DISABLE_DIRTY_REGIONS=1`，让窗口服务器重绘整帧。已有的同名环境变量优先。此修改只需重新构建 Metal 启动镜像和 APK，已含四个着色器库的系统盘可继续使用。全帧重绘增加了绘制开销。API 35 模拟器的静止桌面日志样本中，每个渲染通道的绘制调用从约 8 次增加到约 78 次。
+
+新版镜像三次单独的 HVF 冷启动都通过了连续三帧检查，其中一次还验证了日程文字末尾。天气显示“No weather data”，日历显示日期和“No events today”。与 Android 本机 QEMU 同时运行的另一次测试出现了扩展启动超时和空白卡片。全帧重绘无法解决扩展启动超时。该测试不验证在线天气预报、定位或账户同步。
 
 在 Apple M4 Pro 的 API 35 ARM64 Android 模拟器上，双核 TCG 运行 iOS 16.5 约 215 秒后进入桌面。`springboard` 测试收到 35 帧，临时数据盘保存了 11,092 个条目，客体返回 `apk-state: saved`。测试未重新挂载数据盘验证恢复。
 

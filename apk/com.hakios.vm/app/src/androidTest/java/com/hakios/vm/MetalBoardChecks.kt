@@ -97,6 +97,7 @@ private fun hasWidgetContent(bitmap: Bitmap, pixels: IntArray): Boolean {
     var weekday = 0
     var date = 0
     var agenda = 0
+    var agendaEnd = 0
     for (y in 33 until 187 step 2) {
         for (x in 68 until 233 step 2) {
             val pixel = pixels[(top + y) * 563 + x]
@@ -116,10 +117,13 @@ private fun hasWidgetContent(bitmap: Bitmap, pixels: IntArray): Boolean {
             val b = Color.blue(pixel)
             if (y < 51 && r > 165 && r - g > 75 && r - b > 55) weekday++
             if (y in 51..101 && maxOf(r, g, b) < 110) date++
-            if (y >= 115 && r in 90..212 && abs(r - g) < 18) agenda++
+            if (y >= 115 && r in 90..212 && abs(r - g) < 18) {
+                agenda++
+                if (x >= 432) agendaEnd++
+            }
         }
     }
-    return weekday >= 18 && date >= 20 && agenda >= 75
+    return weekday >= 18 && date >= 20 && agenda >= 75 && agendaEnd >= 12
 }
 
 private fun hasIcons(bitmap: Bitmap): Boolean {

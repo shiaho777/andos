@@ -109,6 +109,11 @@ from pathlib import Path
 
 jobs = Path(sys.argv[1])
 if sys.argv[2]:
+    path = jobs / "com.apple.backboardd.plist"
+    job = plistlib.loads(path.read_bytes())
+    job.setdefault("EnvironmentVariables", {}).setdefault("CA_DISABLE_DIRTY_REGIONS", "1")
+    path.write_bytes(plistlib.dumps(job))
+
     def widget_job(label, executable, services, **options):
         path = jobs / (label + ".plist")
         if path.exists():
