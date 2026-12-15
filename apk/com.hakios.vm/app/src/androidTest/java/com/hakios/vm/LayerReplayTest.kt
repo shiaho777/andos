@@ -29,6 +29,8 @@ class LayerReplayTest : Instrumentation() {
     private var wifiBridge: String? = null
     private var launcherChecks = false
     private var benchmark = false
+    private var collectSamples = false
+    private val measurements = mutableListOf<String>()
     private var refreshCycle = emptyList<Int>()
     private var splitReference = false
     private var splitReplay = false
@@ -56,6 +58,7 @@ class LayerReplayTest : Instrumentation() {
             it.toInt().also { hz -> require(hz in 1..240) }
         }.orEmpty()
         benchmark = arguments?.getString("benchmark") == "true"
+        collectSamples = arguments?.getString("collectSamples") == "true"
         val presentationMode = arguments?.getString("presentation")
         splitReference = presentationMode == "split-reference"
         splitReplay = splitReference || presentationMode == "split"
@@ -98,6 +101,9 @@ class LayerReplayTest : Instrumentation() {
                 wifiBridge != null -> verifyAndroidWifiBridge(wifiBridge == "relay")
                 launcherChecks -> verifyLauncherChecks(targetContext)
                 else -> replayFourLayerSwaps()
+            }
+            if (collectSamples) {
+                for (sample in measurements) sendStatus(2, Bundle().apply { putString("measurement", sample) })
             }
             result.putString("stream", when {
                 wifiBridge != null -> "Wi-Fi state and Android settings request passed"
@@ -152,6 +158,7 @@ class LayerReplayTest : Instrumentation() {
         val original = keys.associateWith { shell("settings get system $it") }
         try {
             for (hz in refreshCycle) {
+                val start = System.nanoTime()
                 for (key in keys) shell("settings put system $key $hz.0")
                 val deadline = SystemClock.uptimeMillis() + 5000
                 var windowHz: Int? = null
@@ -165,6 +172,7 @@ class LayerReplayTest : Instrumentation() {
                     SystemClock.sleep(25)
                 } while (SystemClock.uptimeMillis() < deadline)
                 check(windowHz == hz && requested == hz) { "Expected $hz Hz, window=$windowHz shared=$requested" }
+                if (collectSamples) measurements.add("refresh $hz $windowHz $requested ${System.nanoTime() - start}")
                 Log.i("HakiOSReplay", "live_refresh window=$windowHz shared=$requested")
             }
         } finally {
@@ -1064,6 +1072,7 @@ class LayerReplayTest : Instrumentation() {
         runOnMainSync { refreshRate = checkNotNull(view.display).refreshRate }
         check(refreshRate.isFinite() && refreshRate > 0f)
         val period = (1e9 / refreshRate).toLong()
+        if (collectSamples) measurements.add("period $period")
         phaseMs?.let { require(TimeUnit.MILLISECONDS.toNanos(it.toLong()) < period) { "phaseMs exceeds one refresh at $refreshRate Hz" } }
         Log.i("HakiOSReplay", "presentation_refresh $refreshRate $period")
         var next = firstPresentationTick(period)
@@ -1095,7 +1104,7 @@ class LayerReplayTest : Instrumentation() {
                 }
                 layer(1, 102, dst = if (denseCpuPresentation) panel else intArrayOf(x, 64, 96, 96))
                 publish(false)
-                if (phaseMs != null || isolate) publishedAt = System.nanoTime()
+                if (phaseMs != null || isolate || collectSamples) publishedAt = System.nanoTime()
             }
             notify(i)
             if (phaseMs != null) Log.i("HakiOSReplay", "source $sequence $next $publishedAt")
@@ -1103,6 +1112,10 @@ class LayerReplayTest : Instrumentation() {
             while (ring.getInt(28) != sequence && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(1)
             check(ring.getInt(28) == sequence) { "Presentation replay timed out at $sequence" }
             val now = System.nanoTime()
+            if (collectSamples) {
+                check(guestRefreshHz(view.display?.refreshRate) == guestRefreshHz(refreshRate)) { "Refresh changed during presentation" }
+                measurements.add("publish $sequence $publishedAt $now")
+            }
             if (withholdNotification(i) && phaseMs != null)
                 Log.i("HakiOSReplay", "silent_ack $sequence $now")
             if (isolate) {
@@ -1392,6 +1405,7 @@ class LayerReplayTest : Instrumentation() {
         check(layers.size == 1) { "Expected one HakiOS output layer, found $layers" }
         Log.i("HakiOSReplay", "surface_layer ${layers.single()}")
         val dump = read("latency", "'${layers.single()}'")
+        if (collectSamples) measurements.add("surface_period ${dump.lineSequence().first().trim().toLong()}")
         val triple = Regex("""(\d+)\s+(\d+)\s+(\d+)""")
         val frames = mutableSetOf<SurfaceFrame>()
         for (line in dump.lineSequence()) {
@@ -1404,6 +1418,9 @@ class LayerReplayTest : Instrumentation() {
             Log.i("HakiOSReplay", "surface_frame $desired $shown $ready")
         }
         check(frames.isNotEmpty()) { "SurfaceFlinger did not return presentation timestamps" }
+        if (collectSamples) {
+            for (frame in frames) measurements.add("present ${frame.desired} ${frame.shown} ${frame.ready}")
+        }
         for (probe in probes) {
             val matches = frames.filter { it.desired >= probe.published && it.desired < probe.heldUntil }
             val match = matches.singleOrNull()
@@ -1543,6 +1560,7 @@ class LayerReplayTest : Instrumentation() {
                     "gpu_p50_p95_us=${distribution(gpuTimes)} gpu_samples=${gpuTimes.size}")
                 val first = sequence - wallTimes.size + 1
                 val timings = wallTimes.indices.joinToString(" ") { i -> "${submitTimes[i]},${wallTimes[i]}" }
+                if (collectSamples) measurements.add("composition $workload $timings")
                 Log.i("HakiOSReplay", "composition_samples $workload $first $timings")
             }
         } finally {
@@ -1583,6 +1601,9 @@ class LayerReplayTest : Instrumentation() {
             val until = SystemClock.uptimeMillis() + 5000
             while (ring.getInt(4) == 0 && SystemClock.uptimeMillis() < until) SystemClock.sleep(20)
             assertEquals("host ready", 0x484b474c, ring.getInt(4))
+            if (collectSamples) onRenderer {
+                measurements.add("renderer ${GLES30.glGetString(GLES30.GL_RENDERER)}")
+            }
             if (splitReplay) {
                 verifySplitWindow()
                 return

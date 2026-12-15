@@ -48,6 +48,10 @@ HakiOS 在搭载高通 SoC 的 Android 手机上运行开源的 XNU 内核（xnu
 | `/private/var` 跨重启保留（`var_store=1 ufs_write=1`） | |
 | Sileo、Procursus 软件包、SSH 登录手机 | |
 
+## Android APK 性能测试
+
+[基准测试指南](docs/android-benchmarks.md) 包含图层回放、上屏帧率、冷启动、触摸延迟、长时间运行与跨版本结果对比。
+
 ## QEMU 快速开始
 
 Linux x86-64，约 12 GB 磁盘，7-Zip 23 或更新，`lz4`，`qemu-system-aarch64`，`edk2-aarch64`。
