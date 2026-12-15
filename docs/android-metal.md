@@ -103,7 +103,20 @@ Metal 桌面启动镜像为 `backboardd` 设置 `CA_DISABLE_DIRTY_REGIONS=1`，�
 
 在 Apple M4 Pro 的 API 35 ARM64 Android 模拟器上，双核 TCG 运行 iOS 16.5 约 215 秒后进入桌面。`springboard` 测试收到 35 帧，临时数据盘保存了 11,092 个条目，客体返回 `apk-state: saved`。测试未重新挂载数据盘验证恢复。
 
-单独等待小组件时，部分扩展启动超过约 5 秒，iOS 的 launchd 记录 `killing extension hanging on launch`，天气和日历仍可能是白块。Android 直跑尚未通过 `widgets`。模拟器没有 KVM，尚未验证真机表现。
+### 无 KVM 时的小组件测试时钟
+
+双核 TCG 同时启动多个扩展时，iOS 的 launchd 可能在约 5 秒后终止尚未完成注册的扩展，日志中会出现 `killing extension hanging on launch`。Android 的 `-e metal widgets` 测试在没有 KVM 时使用慢速客体时钟，给扩展留出足够的模拟执行时间。Android 仍按自身时钟执行 20 分钟上限和保存检查。常规启动、`springboard`、计算自检、KVM 和 HVF 均保持原来的时钟。
+
+测试通过 QEMU 的 `opt/hakios/tcg-widget-clock` 请求慢速时钟。对本项目使用的 62.5 MHz 虚拟计数器，EFI 加载器向 XNU 提供 625 MHz 的时间基准。每个客体秒约对应 10 个 Android 秒，动画、系统计时和服务等待都会变慢。启动器会核对加载器的 `TCG widget clock: timebase 625000000 Hz` 记录，配置不匹配时报告错误。此模式只用于验证功能，不能据此评估启动性能、时钟同步或真机表现。
+
+在上述 API 35 模拟器上，两次双核 TCG 冷启动的串口日志分别记录了以下事件。次数按日志行统计，同一个扩展可能多次启动。
+
+| 客体时钟 | 扩展注册成功 | 启动超时终止 | 日历 | 天气 |
+| --- | ---: | ---: | --- | --- |
+| 原速 | 0 | 84 | 5 次超时 | 6 次超时 |
+| 1/10 速 | 34 | 0 | 首次启动后 0.073 个客体秒注册 | 首次启动后 2.141 个客体秒注册 |
+
+慢速时钟下，日历显示了日期和完整的“No events today”。天气已注册，但卡片仍然空白。`widgets` 在 20 分钟内未检测到连续三帧完整内容，测试失败，未进入保存检查。日志中还有大量对 `com.apple.sleepd.sleepserver`、`com.apple.navigationService` 和 `com.apple.geod` 的查询失败记录，尚未确认它们与空白卡片的关系。
 
 ## 验证
 

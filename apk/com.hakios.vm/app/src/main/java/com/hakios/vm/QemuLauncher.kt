@@ -245,21 +245,22 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         runIos(state, mode, refreshRate, onStatus, onFrame, onScanout)
     }
 
-    internal fun testMetalBoard(onStatus: (SessionStatus) -> Unit, onScanout: (SharedScanout?) -> Unit): String =
+    internal fun testMetalBoard(widgets: Boolean, onStatus: (SessionStatus) -> Unit, onScanout: (SharedScanout?) -> Unit): String =
         synchronized(runtimeLock) {
             check(BuildConfig.DEBUG && BuildConfig.METAL_BOARD && available())
             val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
             val scratch = Files.createTempDirectory(context.cacheDir.toPath(), "test-board-").toFile()
             try {
                 val state = QemuState(scratch, SystemImage(disk, cancelled = { stopped }))
-                runIos(state, RenderMode.METAL, 60f, onStatus, {}, onScanout, boardTest = true)
+                val test = MetalBoardTest(kvm = kvmStatus() == null, widgets = widgets)
+                runIos(state, RenderMode.METAL, 60f, onStatus, {}, onScanout, boardTest = test)
             } finally {
                 scratch.deleteRecursively()
             }
         }
 
     private fun runIos(state: QemuState, mode: RenderMode, refreshRate: Float?, onStatus: (SessionStatus) -> Unit,
-                       onFrame: (Bitmap) -> Unit, onScanout: (SharedScanout?) -> Unit, boardTest: Boolean = false): String {
+                       onFrame: (Bitmap) -> Unit, onScanout: (SharedScanout?) -> Unit, boardTest: MetalBoardTest? = null): String {
         check(mode != RenderMode.METAL || BuildConfig.METAL_BOARD) { "此构建未包含 Metal 系统启动镜像。" }
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         return WifiRoute(context, directory).use { route ->
@@ -282,17 +283,17 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
 
     private fun runWithSystemDisk(state: QemuState, mapSystemDisk: Boolean, dnsPort: Int, mode: RenderMode,
                                   refreshRate: Float?, onStatus: (SessionStatus) -> Unit, onFrame: (Bitmap) -> Unit,
-                                  onScanout: (SharedScanout?) -> Unit, boardTest: Boolean): String {
+                                  onScanout: (SharedScanout?) -> Unit, boardTest: MetalBoardTest?): String {
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         val ramBytes = SCANOUT_MIB.toLong() shl 20
         check(directory.usableSpace >= ramBytes) { "没有足够的空间建立显示共享内存" }
         return SharedRam(directory, ramBytes, mode).use { ram ->
             fun launch(metal: MetalVm?) = runGuest(state, mapSystemDisk, ram, onStatus, onFrame,
-                onScanout, dnsPort, refreshRate, metal, kvm = !boardTest || kvmStatus() == null)
+                onScanout, dnsPort, refreshRate, metal, boardTest)
             if (mode != RenderMode.METAL) return@use launch(null)
             MetalHost.withVm(context, verifySessions = false) { metal ->
                 val result = launch(metal)
-                if (boardTest) {
+                if (boardTest != null) {
                     metal.directory.resolve("host.log").useLines { verifyBoardPipelines(it) }
                 }
                 result
@@ -302,8 +303,9 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
 
     private fun runGuest(state: QemuState?, mapSystemDisk: Boolean, sharedRam: SharedRam?, onStatus: (SessionStatus) -> Unit,
                          onFrame: (Bitmap) -> Unit, onScanout: ((SharedScanout?) -> Unit)?, dnsPort: Int = 0,
-                         refreshRate: Float? = null, metal: MetalVm? = null, kvm: Boolean = true): String {
+                         refreshRate: Float? = null, metal: MetalVm? = null, boardTest: MetalBoardTest? = null): String {
         check((sharedRam?.mode == RenderMode.METAL) == (metal != null))
+        val kvm = boardTest?.kvm ?: true
         if (stopped) return "已停止"
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         val serial = File(directory, "guest.log")
@@ -342,6 +344,11 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             "-device", "loader,file=${assets.name}/$payload,addr=0xC8000000,force-raw=on",
             "-device", "ramfb", "-display", "none", "-serial", "file:guest.log",
             "-monitor", "none", "-qmp", "stdio", "-nodefaults", "-no-reboot", "-S")
+        if (boardTest != null) {
+            check(BuildConfig.DEBUG && metal != null)
+            args.addAll(boardTest.arguments)
+            if (boardTest.slowClock) Log.i("HakiOSMetal", "TCG widget test requested a 1/10 guest clock")
+        }
         if (gpuSocket != null) args.addAll(listOf(
             "-chardev", "socket,id=gpuevent,path=${gpuSocket.name},server=on,wait=off",
             "-serial", "chardev:gpuevent"))
@@ -427,7 +434,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 displayThread = launchDisplay(renderer, vm, socket, fallbackDisplay, onFrame)
             }
             monitor(ios, vm, qmp, serial, errors, screenshot, fallbackDisplay, state, renderer,
-                sharedRam, onStatus, onFrame, onScanout, metal, accelerator.uppercase())
+                sharedRam, onStatus, onFrame, onScanout, metal, accelerator.uppercase(), boardTest)
         } catch (error: SystemDiskMappingUnavailable) {
             throw error
         } catch (error: Exception) {
@@ -614,7 +621,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         sharedRam: SharedRam?,
                         onStatus: (SessionStatus) -> Unit,
                         onFrame: (Bitmap) -> Unit, onScanout: ((SharedScanout?) -> Unit)?,
-                        metal: MetalVm?, accelerator: String): String {
+                        metal: MetalVm?, accelerator: String, boardTest: MetalBoardTest?): String {
         val mode = sharedRam?.mode ?: RenderMode.GPU
         val started = SystemClock.elapsedRealtime()
         var deadline = started + if (ios) 720_000 else 90_000
@@ -622,7 +629,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         var kernelDeadline = started + 45_000
         var kernelReady = false
         var shellReady = false
-        val metalStartup = metal?.let { MetalStartup() }
+        val metalStartup = metal?.let { MetalStartup(boardTest) }
         var ready = false
         var wifiFrame: SharedScanout? = null
         var mappingPending = sharedRam != null && onScanout != null

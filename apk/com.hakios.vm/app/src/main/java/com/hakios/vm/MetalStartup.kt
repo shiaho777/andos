@@ -9,9 +9,15 @@ internal fun verifyBoardPipelines(lines: Sequence<String>) {
     check(started) { "缺少 Vulkan 宿主启动记录。" }
 }
 
-internal class MetalStartup {
+internal class MetalBoardTest(val kvm: Boolean, widgets: Boolean) {
+    val slowClock = widgets && !kvm
+    val arguments = if (slowClock) listOf("-fw_cfg", "name=opt/hakios/tcg-widget-clock,string=1") else emptyList()
+}
+
+internal class MetalStartup(private val test: MetalBoardTest? = null) {
     private var native = false
     private var accelerated = false
+    private var slowClock = false
     val ready get() = native && accelerated
 
     fun inspect(console: String): String? {
@@ -25,8 +31,11 @@ internal class MetalStartup {
         if ("userabort: SpringBoard[" in console || "userabort: backboardd[" in console)
             return "iOS 桌面或显示服务异常退出，请使用普通启动。"
         if (!native) {
+            if ("TCG widget clock: timebase 625000000 Hz" in console) slowClock = true
             val args = command.find(console)?.groupValues?.get(1)?.split(' ')
             if (args != null) {
+                if (slowClock != (test?.slowClock == true))
+                    return "小组件测试时钟与启动配置不符，请检查 QEMU 和 EFI 加载器。"
                 if ("hk_reims=2" !in args || "gl=1" in args)
                     return "Metal 启动参数不匹配，请检查启动镜像和 EFI 加载器。"
                 native = true

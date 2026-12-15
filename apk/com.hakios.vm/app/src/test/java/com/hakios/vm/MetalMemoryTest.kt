@@ -31,6 +31,26 @@ class MetalMemoryTest {
         assertEquals(1, args.count { it == "name=opt/hakios/reims,string=2" })
     }
 
+    @Test fun onlyTcgWidgetTestsRequestASlowerClock() {
+        val boot = "cmdline: rd=md0 apk_boot=1 hk_reims=2\r\n"
+        val clock = "TCG widget clock: timebase 625000000 Hz\r\n"
+        for (kvm in listOf(true, false)) {
+            for (widgets in listOf(true, false)) {
+                val test = MetalBoardTest(kvm, widgets)
+                val scaled = widgets && !kvm
+                val flags = listOf("-fw_cfg", "name=opt/hakios/tcg-widget-clock,string=1")
+                assertEquals(if (scaled) flags else emptyList(), test.arguments)
+                val startup = MetalStartup(test)
+                if (scaled) assertNull(startup.inspect(clock))
+                assertNull(startup.inspect(boot))
+                assertNull(startup.inspect("hakios: the server has an accelerated renderer"))
+                assertTrue(startup.ready)
+                assertNotNull(MetalStartup(test).inspect(if (scaled) boot else clock + boot))
+            }
+        }
+        assertNotNull(MetalStartup().inspect(clock + boot))
+    }
+
     @Test fun springBoardRequiresNativeAndAcceleratedBoot() {
         val startup = MetalStartup()
         val cmdline = "cmdline: rd=md0 apk_boot=1 hk_reims=2"

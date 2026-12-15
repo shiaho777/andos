@@ -31,7 +31,7 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean = false) {
         }
     }
     try {
-        val result = launcher.testMetalBoard({ status ->
+        val result = launcher.testMetalBoard(widgets, { status ->
             Log.i("HakiOSMetal", status.text)
             if (status.phase == SessionPhase.READY) ready.set(true)
         }) { frame ->

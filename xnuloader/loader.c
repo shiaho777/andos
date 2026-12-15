@@ -2630,6 +2630,7 @@ static uint64_t apk_draw_size;
 static char apk_refresh_hz[4];
 static int apk_software;
 static int apk_reims;
+static int apk_widget_clock;
 static struct {
 	uint64_t address, bytes;
 } apk_system_disk;
@@ -3105,6 +3106,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	const struct platform *plat = PLAT;
 	struct dt_writer w = { .base = (uint8_t *)dt_pa, .cur = (uint8_t *)dt_pa, .depth = 0 };
 	uint64_t cntfrq = READ_SYSREG(CNTFRQ_EL0);
+	if (apk_reims && apk_widget_clock && cntfrq == 62500000) {
+		cntfrq *= 10;
+		print("TCG widget clock: timebase %d Hz\n", cntfrq);
+	}
 	uint64_t ranges[3] = { 0, plat->io_base, plat->io_size };
 	uint64_t reg2[2];
 	uint8_t seed[64];
@@ -3996,6 +4001,15 @@ read_apk_config(void)
 		*(volatile uint16_t *)(FW_CFG_BASE + 8) = __builtin_bswap16(file);
 		fw_cfg_read(&value, size);
 		apk_reims = value == '2';
+	}
+	if (apk_reims) {
+		file = fw_cfg_file("opt/hakios/tcg-widget-clock", &size);
+		if (file && size == 1) {
+			char value;
+			*(volatile uint16_t *)(FW_CFG_BASE + 8) = __builtin_bswap16(file);
+			fw_cfg_read(&value, size);
+			apk_widget_clock = value == '1';
+		}
 	}
 	file = fw_cfg_file("opt/hakios/software-rendering", &size);
 	if (file && size == 1) {
