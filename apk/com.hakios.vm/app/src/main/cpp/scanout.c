@@ -1,6 +1,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <jni.h>
+#include <android/bitmap.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/kvm.h>
@@ -105,6 +106,34 @@ Java_com_hakios_vm_SharedScanout_readSequence(JNIEnv *env, jobject self, jobject
 		return 0;
 	}
 	return (jint)__atomic_load_n(words + 1, __ATOMIC_ACQUIRE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_hakios_vm_SharedScanout_copyPanel(JNIEnv *env, jobject self, jobject pixels, jint stride,
+    jobject bitmap, jint expected)
+{
+	AndroidBitmapInfo info;
+	if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+	    info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || !info.width || !info.height ||
+	    info.width > 4096 || info.height > 4096 || info.stride < info.width * 4 || (info.stride & 3) ||
+	    stride < (jint)info.width * 4 + 8 || (stride & 3) || !expected || (expected & 1)) return JNI_FALSE;
+	const uint8_t *base = (*env)->GetDirectBufferAddress(env, pixels);
+	if (!base || ((uintptr_t)base & 3) ||
+	    (*env)->GetDirectBufferCapacity(env, pixels) < (jlong)stride * info.height) return JNI_FALSE;
+	if (Java_com_hakios_vm_SharedScanout_readSequence(env, self, pixels, info.width * 4) != expected)
+		return JNI_FALSE;
+	void *dst;
+	if (AndroidBitmap_lockPixels(env, bitmap, &dst) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
+	for (unsigned y = 0; y < info.height; ++y) {
+		const uint32_t *src = (const uint32_t *)(base + (size_t)y * stride);
+		uint32_t *row = (uint32_t *)((uint8_t *)dst + (size_t)y * info.stride);
+		for (unsigned x = 0; x < info.width; ++x) {
+			uint32_t color = src[x];
+			row[x] = 0xff000000u | ((color & 0xffu) << 16) | (color & 0xff00u) | ((color >> 16) & 0xffu);
+		}
+	}
+	if (AndroidBitmap_unlockPixels(env, bitmap) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
+	return Java_com_hakios_vm_SharedScanout_readSequence(env, self, pixels, info.width * 4) == expected;
 }
 
 static struct hakios_apk_touch_queue *

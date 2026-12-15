@@ -63,6 +63,18 @@ internal object ScanoutProgram {
 internal fun softwareRenderer(renderer: String) =
     listOf("SwiftShader", "llvmpipe", "softpipe", "Software Rasterizer").any { renderer.contains(it, true) }
 
+internal enum class RenderMode(val label: String) {
+    GPU("GPU"), SOFTWARE("软件渲染");
+
+    fun configure(args: MutableList<String>, refreshRate: Float?) {
+        if (this == SOFTWARE) {
+            args.addAll(listOf("-fw_cfg", "name=opt/hakios/software-rendering,string=1"))
+        }
+        val rate = if (this == SOFTWARE) minOf(guestRefreshHz(refreshRate) ?: 30, 30).toFloat() else refreshRate
+        guestDisplayConfig(rate)?.let { args.addAll(listOf("-fw_cfg", it)) }
+    }
+}
+
 internal data class GpuReport(
     val renderer: String,
     val version: String,
@@ -73,7 +85,7 @@ internal data class GpuReport(
     val issue: String? get() = when {
         failure != null -> failure
         renderer.isBlank() -> "无法识别 OpenGL ES 渲染器"
-        softwareRenderer(renderer) -> "检测到软件渲染器，当前模式需要硬件 OpenGL ES。"
+        softwareRenderer(renderer) -> "检测到软件渲染器，无法使用硬件加速。"
         else -> null
     }
 
@@ -87,7 +99,7 @@ internal data class GpuReport(
 
 internal object GpuProbe {
     fun checkDevice(gles: Int, packaged: Boolean = BuildConfig.GUEST_GPU): GpuReport {
-        if (!packaged) return GpuReport("", "", "此构建缺少 GPU 命令翻译组件，请使用完整版 APK。")
+        if (!packaged) return GpuReport("", "", "此构建未包含 GPU 命令翻译组件。")
         if (gles < 0x30000) return GpuReport("", "", "设备声明的 OpenGL ES 版本低于 3.0。")
         var renderer = ""
         var version = ""

@@ -1,7 +1,6 @@
 package com.hakios.vm
 
 import android.app.Activity
-import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.os.SystemClock
@@ -16,6 +15,7 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -35,6 +35,9 @@ class MainActivity : Activity() {
     private lateinit var requirements: TextView
     private lateinit var display: ImageView
     private lateinit var screen: FrameLayout
+    private lateinit var forceSoftware: CheckBox
+    private var softwareDisplay: SoftwareScanout? = null
+    private var started = false
     private var gpuDisplay: GpuScanoutView? = null
     internal lateinit var guest: GuestSession
         private set
@@ -54,7 +57,7 @@ class MainActivity : Activity() {
     private val frameScheduled = AtomicBoolean(false)
     private val renderFrame = Runnable {
         frameScheduled.set(false)
-        pendingFrame.getAndSet(null)?.let { if (!isDestroyed && running) display.setImageBitmap(it) }
+        pendingFrame.getAndSet(null)?.let { if (!isDestroyed && running && softwareDisplay == null) display.setImageBitmap(it) }
     }
     private val imageRequest = 101
 
@@ -95,23 +98,25 @@ class MainActivity : Activity() {
         display = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
         screen = FrameLayout(this).apply {
             addView(this@MainActivity.display, FrameLayout.LayoutParams(-1, -1))
-            val configuration = getSystemService(ActivityManager::class.java).deviceConfigurationInfo
-            if (configuration.reqGlEsVersion >= 0x30000) {
-                val gpu = GpuScanoutView(this@MainActivity).apply { visibility = View.INVISIBLE }
-                gpuDisplay = gpu
-                addView(gpu, FrameLayout.LayoutParams(-1, -1))
-            }
+        }
+        forceSoftware = CheckBox(this).apply {
+            text = "使用软件渲染（较慢）"
+            setOnCheckedChangeListener { _, _ -> updateControls() }
         }
         column.addView(controls)
         column.addView(test)
         column.addView(compatibility)
         column.addView(avf)
+        column.addView(forceSoftware)
         column.addView(requirements)
         column.addView(message)
         val setup = ScrollView(this).apply { addView(column) }
         input = GuestInput(screen, display, launcher::touch) { guest.back() }
         guest = GuestSession(this, setup, screen, input::release, launcher::button,
-            launcher::setPaused, launcher::stopAndSave)
+            { paused ->
+                if (paused) softwareDisplay?.pause() else if (started) softwareDisplay?.resume()
+                launcher.setPaused(paused)
+            }, launcher::stopAndSave)
         setContentView(FrameLayout(this).apply {
             addView(setup)
             addView(guest)
@@ -141,6 +146,8 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        started = true
+        if (!guest.paused) softwareDisplay?.resume()
         gpuDisplay?.onResume()
         if (running && showingIos) launcher.setPaused(guest.paused)
     }
@@ -183,12 +190,21 @@ class MainActivity : Activity() {
             state == null -> "尚未取得启动条件，请运行兼容性自检。"
             else -> state.iosIssue ?: "启动条件已就绪。"
         }
-        requirements.text = listOfNotNull(launchStatus, state?.avfIssue).joinToString("\n")
+        val autoSoftware = state?.renderMode(false) == RenderMode.SOFTWARE
+        forceSoftware.visibility = if (autoSoftware) View.GONE else View.VISIBLE
+        forceSoftware.isEnabled = idle && state != null
+        val rendering = when {
+            checking || state == null || !state.runtimeAvailable -> null
+            autoSoftware -> "${state.gpu.issue.orEmpty()} 自动使用软件渲染，最高 30 帧/秒。"
+            forceSoftware.isChecked -> "软件渲染，最高 30 帧/秒。"
+            else -> "GPU 硬件加速"
+        }
+        requirements.text = listOfNotNull(launchStatus, rendering, state?.avfIssue).joinToString("\n")
         importImage.isEnabled = idle && state?.runtimeAvailable == true
         test.isEnabled = idle && state != null && state.xnuIssue == null
         compatibility.isEnabled = idle
         avf.isEnabled = idle && state != null && state.avfIssue == null
-        start.isEnabled = idle && state != null && state.iosIssue == null && gpuDisplay != null
+        start.isEnabled = idle && state != null && state.iosIssue == null
     }
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
@@ -239,23 +255,35 @@ class MainActivity : Activity() {
         updateControls()
         if (ios) guest.enter() else message.text = "正在启动 XNU…"
         display.setImageDrawable(null)
-        val onScanout: ((SharedScanout?) -> Unit)? = gpuDisplay?.let { gpu ->
-            { frame ->
-                runOnUiThread {
-                    if (!isDestroyed && running) {
-                        if (frame == null) input.frame = null
-                        gpu.attach(frame) { failure ->
-                            input.frame = if (failure == null) frame else null
-                            launcher.setGpuScanout(failure)
-                        }
+        val mode = checkNotNull(readiness).renderMode(forceSoftware.isChecked)
+        if (ios && mode == RenderMode.GPU && gpuDisplay == null) {
+            gpuDisplay = GpuScanoutView(this).apply {
+                visibility = View.INVISIBLE
+                screen.addView(this, FrameLayout.LayoutParams(-1, -1))
+            }
+        }
+        val onScanout: (SharedScanout?) -> Unit = { frame ->
+            runOnUiThread {
+                if (!isDestroyed && running) {
+                    val ready: (String?) -> Unit = { failure ->
+                        input.frame = if (failure == null) frame else null
+                        launcher.setScanout(failure)
+                    }
+                    if (frame == null) input.frame = null
+                    if (mode == RenderMode.SOFTWARE) {
+                        softwareDisplay?.pause()
+                        softwareDisplay = frame?.let { SoftwareScanout(it, display, ready) }
+                        if (started) softwareDisplay?.resume()
+                    } else {
+                        gpuDisplay?.attach(frame, ready)
                     }
                 }
             }
         }
-        val refreshRate = gpuDisplay?.display?.refreshRate
+        val refreshRate = screen.display?.refreshRate
         executor.execute {
             val result = try {
-                launcher.run(ios, refreshRate, { status ->
+                launcher.run(ios, mode, refreshRate, { status ->
                     runOnUiThread {
                         if (!isDestroyed && running) {
                             if (ios) guest.update(status) else message.text = status.text
@@ -294,6 +322,8 @@ class MainActivity : Activity() {
                 guest.leave()
                 pendingFrame.set(null)
                 input.frame = null
+                softwareDisplay?.pause()
+                softwareDisplay = null
                 gpuDisplay?.attach(null)
                 display.setImageDrawable(null)
                 message.text = result
@@ -320,6 +350,8 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        started = false
+        softwareDisplay?.pause()
         gpuDisplay?.onPause()
         if (running && showingIos) {
             input.release()
@@ -329,6 +361,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        softwareDisplay?.pause()
         gpuDisplay?.attach(null)
         display.removeCallbacks(renderFrame)
         if (running && showingIos) {

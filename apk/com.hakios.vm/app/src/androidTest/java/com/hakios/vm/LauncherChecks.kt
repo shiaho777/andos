@@ -11,14 +11,14 @@ import java.nio.file.Files
 
 internal fun verifyLauncherChecks(context: Context) {
     val ready = LaunchReadiness(true, null, 0x30000, 4096, 16384, "AVF unavailable", GpuReport("Adreno", "GLES 3"))
-    check(ready.xnuIssue == null && (ready.iosIssue == null) == BuildConfig.GUEST_GPU)
+    check(ready.xnuIssue == null && ready.iosIssue == null)
     check(ready.copy(runtimeAvailable = false).xnuIssue != null)
     check(ready.copy(kvmIssue = "KVM unavailable").iosIssue?.contains("KVM unavailable") == true)
     check(ready.copy(imageBytes = null).iosIssue != null && ready.copy(imageBytes = null).xnuIssue == null)
-    check(ready.copy(gles = 0x20000).iosIssue != null)
+    check(ready.copy(gles = 0x20000).renderMode(false) == RenderMode.SOFTWARE)
     val failed = ready.copy(gpu = GpuReport("Adreno", "GLES 3", "像素回读失败"))
-    check(failed.xnuIssue == null && failed.iosIssue != null)
-    check(ready.copy(gpu = GpuReport("ANGLE (SwiftShader)", "GLES 3")).iosIssue != null)
+    check(failed.xnuIssue == null && failed.iosIssue == null && failed.renderMode(false) == RenderMode.SOFTWARE)
+    check(ready.copy(gpu = GpuReport("ANGLE (SwiftShader)", "GLES 3")).renderMode(false) == RenderMode.SOFTWARE)
 
     val directory = Files.createTempDirectory(context.cacheDir.toPath(), "launcher-check-").toFile()
     val isolated = object : ContextWrapper(context) {
@@ -65,7 +65,9 @@ internal fun verifyLauncherChecks(context: Context) {
             check(repeated.gpu == actual.gpu) { repeated.gpu.description() }
             check(android.opengl.EGL14.eglGetCurrentContext() == android.opengl.EGL14.EGL_NO_CONTEXT)
             check((actual.gpu.issue != null) == softwareRenderer(actual.gpu.renderer))
-            android.util.Log.i("HakiOSReplay", "GPU probe: ${actual.gpu.description()}")
+            val expected = if (softwareRenderer(actual.gpu.renderer)) RenderMode.SOFTWARE else RenderMode.GPU
+            check(actual.renderMode(false) == expected)
+            android.util.Log.i("HakiOSReplay", "Selected $expected · GPU probe: ${actual.gpu.description()}")
         }
         check(!pending.exists() && installed.readBytes().contentEquals(headerFixture))
         val disks = File(directory, "disks")

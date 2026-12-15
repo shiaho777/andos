@@ -2628,6 +2628,7 @@ static struct {
 static uint64_t apk_draw_ring;
 static uint64_t apk_draw_size;
 static char apk_refresh_hz[4];
+static int apk_software;
 static struct {
 	uint64_t address, bytes;
 } apk_system_disk;
@@ -2745,6 +2746,20 @@ choose_window(const struct payload_info *pi)
  * written to the log partition. Returns 0 if the kernel could not be started.
  */
 static int starts_with(const char *s, const char *prefix);
+
+static void
+apk_software_args(char *line)
+{
+	const char *flags[] = { "gl=1", "apk_gpu_events=1" };
+	for (char *c = line; *c; c++) {
+		if (c != line && c[-1] != ' ') continue;
+		for (unsigned i = 0; i < 2; i++) {
+			if (!starts_with(c, flags[i])) continue;
+			size_t len = str_len(flags[i]);
+			if (!c[len] || c[len] == ' ') c[len - 1] = '0';
+		}
+	}
+}
 
 static int
 run_kernel(int have_checkpoint, uint64_t checkpoint)
@@ -3068,6 +3083,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	for (const char *c = pi.cmdline; *c && n < BOOT_LINE_LENGTH - 1; c++) {
 		ba->commandLine[n++] = *c;
 	}
+	if (apk_software) apk_software_args(ba->commandLine);
 	if (!own_refresh && apk_refresh_hz[0]) {
 		static const char key[] = " fb_hz=";
 		size_t digits = str_len(apk_refresh_hz);
@@ -3965,6 +3981,13 @@ read_apk_config(void)
 	if (file && size == sizeof(apk_system_disk)) {
 		*(volatile uint16_t *)(FW_CFG_BASE + 8) = __builtin_bswap16(file);
 		fw_cfg_read(&apk_system_disk, sizeof(apk_system_disk));
+	}
+	file = fw_cfg_file("opt/hakios/software-rendering", &size);
+	if (file && size == 1) {
+		char value;
+		*(volatile uint16_t *)(FW_CFG_BASE + 8) = __builtin_bswap16(file);
+		fw_cfg_read(&value, size);
+		apk_software = value == '1';
 	}
 	file = fw_cfg_file("opt/hakios/display-hz", &size);
 	if (!file || !size || size >= sizeof(apk_refresh_hz)) return;

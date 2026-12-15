@@ -195,7 +195,7 @@ val buildScanout = qemuRuntime.orNull?.let {
             destination.parentFile.mkdirs()
             commandLine(clang, "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
                 "-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384",
-                "-I${gpuProtocol.parent}", "-I${touchProtocol.parent}", source, guestGpu, "-landroid", "-lGLESv3", "-lEGL", "-llog", "-o", destination)
+                "-I${gpuProtocol.parent}", "-I${touchProtocol.parent}", source, guestGpu, "-landroid", "-ljnigraphics", "-lGLESv3", "-lEGL", "-llog", "-o", destination)
         }
     }
 }

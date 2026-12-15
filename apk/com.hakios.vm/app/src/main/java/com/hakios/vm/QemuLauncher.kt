@@ -46,9 +46,11 @@ internal data class LaunchReadiness(
         else -> null
     }
 
+    fun renderMode(forceSoftware: Boolean): RenderMode =
+        if (forceSoftware || !BuildConfig.GUEST_GPU || gles < 0x30000 || gpu.issue != null)
+            RenderMode.SOFTWARE else RenderMode.GPU
+
     val iosIssue: String? get() = xnuIssue ?: when {
-        !BuildConfig.GUEST_GPU || gles < 0x30000 -> "启动 iOS 需要 GPU 命令翻译组件和 OpenGL ES 3。"
-        gpu.issue != null -> gpu.issue
         imageBytes == null -> "请导入本地 APFS 系统镜像。"
         else -> null
     }
@@ -214,7 +216,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     private fun absolute(axis: String, value: Int) = JSONObject().put("type", "abs")
         .put("data", JSONObject().put("axis", axis).put("value", value.coerceIn(0, 32767)))
 
-    fun setGpuScanout(failure: String?) {
+    fun setScanout(failure: String?) {
         currentDisplay?.setSharedScanout(failure == null)
         scanoutStatus.set(ScanoutStatus(failure))
         monitorThread?.let(LockSupport::unpark)
@@ -272,15 +274,15 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         return if (size in alignment..MAX_MAPPED_DISK_BYTES) size - size % alignment else 0
     }
 
-    internal fun run(ios: Boolean, refreshRate: Float?, onStatus: (SessionStatus) -> Unit, onFrame: (Bitmap) -> Unit,
+    internal fun run(ios: Boolean, mode: RenderMode, refreshRate: Float?, onStatus: (SessionStatus) -> Unit, onFrame: (Bitmap) -> Unit,
                      onScanout: ((SharedScanout?) -> Unit)? = null, decision: LegacyDecision? = null): String = synchronized(runtimeLock) {
         kvmStatus()?.let { return@synchronized "当前 Android 未向本应用提供可用的 KVM 硬件加速，无法启动。\n$it" }
         if (!ios) return@synchronized runGuest(null, false, null, onStatus, onFrame, null)
-        if (!BuildConfig.GUEST_GPU || onScanout == null) {
-            return@synchronized "启动 iOS 需要 GPU 命令翻译组件和 OpenGL ES 3。"
+        if (onScanout == null) return@synchronized "缺少显示输出组件。"
+        if (mode == RenderMode.GPU) {
+            val gpu = lastProbe ?: GpuProbe.checkDevice(declaredGles())
+            gpu.issue?.let { return@synchronized "图形自检未通过，$it" }
         }
-        val gpu = lastProbe ?: GpuProbe.checkDevice(declaredGles())
-        gpu.issue?.let { return@synchronized "图形自检未通过，$it" }
         val file = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像" }
         onStatus(SessionStatus("正在计算系统镜像 SHA-256…"))
         val cancelled = { stopped || finishRequested }
@@ -293,7 +295,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             throw error
         }
         if (cancelled()) return@synchronized "已停止"
-        onStatus(SessionStatus("正在启动 iOS…"))
+        onStatus(SessionStatus("正在启动 iOS · ${mode.label}…"))
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         WifiRoute(context, directory).use { route ->
             val attach: (SharedScanout?) -> Unit = { frame ->
@@ -302,21 +304,22 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             }
             HostDns(route::activeNetwork).use { dns ->
                 try {
-                    runWithSystemDisk(state, true, dns.port, refreshRate, onStatus, onFrame, attach)
+                    runWithSystemDisk(state, true, dns.port, mode, refreshRate, onStatus, onFrame, attach)
                 } catch (failure: SystemDiskMappingUnavailable) {
                     Log.w("HakiOS", "Mapped system disk unavailable, retrying with the block device", failure.cause)
-                    runWithSystemDisk(state, false, dns.port, refreshRate, onStatus, onFrame, attach)
+                    runWithSystemDisk(state, false, dns.port, mode, refreshRate, onStatus, onFrame, attach)
                 }
             }
         }
     }
 
-    private fun runWithSystemDisk(state: QemuState, mapSystemDisk: Boolean, dnsPort: Int, refreshRate: Float?, onStatus: (SessionStatus) -> Unit, onFrame: (Bitmap) -> Unit,
+    private fun runWithSystemDisk(state: QemuState, mapSystemDisk: Boolean, dnsPort: Int, mode: RenderMode,
+                                  refreshRate: Float?, onStatus: (SessionStatus) -> Unit, onFrame: (Bitmap) -> Unit,
                                   onScanout: (SharedScanout?) -> Unit): String {
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         val ramBytes = SCANOUT_MIB.toLong() shl 20
-        check(directory.usableSpace >= ramBytes) { "没有足够的空间建立 GPU 共享内存" }
-        return SharedRam(directory, ramBytes).use {
+        check(directory.usableSpace >= ramBytes) { "没有足够的空间建立显示共享内存" }
+        return SharedRam(directory, ramBytes, mode).use {
             runGuest(state, mapSystemDisk, it, onStatus, onFrame, onScanout, dnsPort, refreshRate)
         }
     }
@@ -330,7 +333,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         val errors = File(directory, "qemu.log")
         val screenshot = File(directory, "display.ppm")
         val socket = File(directory, "display.sock")
-        val gpuSocket = sharedRam?.gpuSocket
+        val gpuSocket = sharedRam?.takeIf { it.mode == RenderMode.GPU }?.gpuSocket
         serial.writeText("")
         errors.writeText("")
         screenshot.delete()
@@ -359,7 +362,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             "-chardev", "socket,id=gpuevent,path=${gpuSocket.name},server=on,wait=off",
             "-serial", "chardev:gpuevent"))
         if (state != null && systemImage != null) {
-            guestDisplayConfig(refreshRate)?.let { args.addAll(listOf("-fw_cfg", it)) }
+            checkNotNull(sharedRam).mode.configure(args, refreshRate)
             args.addAll(listOf("-audiodev", "none,id=snd", "-vnc", "unix:display.sock,audiodev=snd",
                 "-global", "virtio-mmio.force-legacy=false",
                 "-blockdev", JSONObject().put("driver", "file")
@@ -533,6 +536,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         sharedRam: SharedRam?,
                         onStatus: (SessionStatus) -> Unit,
                         onFrame: (Bitmap) -> Unit, onScanout: ((SharedScanout?) -> Unit)?): String {
+        val mode = sharedRam?.mode ?: RenderMode.GPU
         val started = SystemClock.elapsedRealtime()
         var deadline = started + if (ios) 720_000 else 90_000
         val expected = if (ios) "systemShellDidFinishLaunching:" else "Hello from user space on Darwin!"
@@ -601,9 +605,9 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         if (panicAt != null) continue
                         if (!kernelReady && "Darwin Kernel Version" in recent) kernelReady = true
                         if (mappingPending) {
-                            check("ASSERT [MemoryInit]" !in recent) { "UEFI 无法使用 GPU 共享内存启动" }
+                            check("ASSERT [MemoryInit]" !in recent) { "UEFI 无法使用显示共享内存启动" }
                             sharedRam?.map(recent)?.let { frame ->
-                                checkNotNull(frame.drawRing) { "客户机没有提供 GPU 命令队列" }
+                                if (mode == RenderMode.GPU) checkNotNull(frame.drawRing) { "客户机没有提供 GPU 命令队列" }
                                 mappingPending = false
                                 wifiFrame = frame
                                 onScanout?.invoke(frame)
@@ -613,7 +617,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                             shellReady = true
                             Log.i("HakiOS", "$expected ${now - started} ms")
                             if (!ios) return expected
-                            if (scanoutStatus.get() == null) onStatus(SessionStatus("正在等待首帧 GPU 绘制…"))
+                            if (scanoutStatus.get() == null) onStatus(SessionStatus("正在等待${mode.label}首帧…"))
                         }
                         recent = recent.takeLast(if (ios || mappingPending || !kernelReady) 160 else expected.length - 1)
                     }
@@ -648,11 +652,14 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 }
                 if (ios) {
                     if (wifiFrame?.takeWifiRequest() == true && ready && !pauseRequested) onWifiPanel()
-                    val gpu = scanoutStatus.get()
-                    gpu?.failure?.let { return "GPU 输出失败 · $it\n${lastProbe?.renderer.orEmpty()}" }
-                    if (!ready && shellReady && gpu != null) {
+                    val output = scanoutStatus.get()
+                    output?.failure?.let {
+                        val hint = if (mode == RenderMode.GPU) "，可勾选软件渲染后重试" else ""
+                        return "${mode.label}输出失败 · $it$hint"
+                    }
+                    if (!ready && shellReady && output != null) {
                         ready = true
-                        onStatus(SessionStatus("iOS 已启动 · KVM + GPU", SessionPhase.READY))
+                        onStatus(SessionStatus("iOS 已启动 · KVM + ${mode.label}", SessionPhase.READY))
                     }
                     val input = synchronized(pendingInput) { pendingInput.removeFirstOrNull() }
                     if (input != null) {
@@ -667,7 +674,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         Log.i("HakiOS", "iOS paused")
                         continue
                     }
-                    if (gpu == null && fallback.get() && now >= nextFrame) {
+                    if (output == null && fallback.get() && now >= nextFrame) {
                         nextFrame = now + 600
                         fallbackFrame(qmp, screenshot)?.let(onFrame)
                     }
@@ -689,7 +696,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             panicAt != null -> "iOS 内核崩溃\n${errorTail(errors, serial)}"
             !vm.isAlive -> "虚拟机已退出\n${errorTail(errors, serial)}"
             shellReady && mappingPending -> "iOS 已启动，但未收到可用的共享显示缓冲区描述\n${errorTail(errors, serial)}"
-            shellReady && !ready -> "客户机已启动，但宿主 GPU 未在时限内完成首帧绘制\n${errorTail(errors, serial)}"
+            shellReady && !ready -> "客户机已启动，但${mode.label}未在时限内完成首帧绘制\n${errorTail(errors, serial)}"
             else -> "启动超时\n${errorTail(errors, serial)}"
         }
     }

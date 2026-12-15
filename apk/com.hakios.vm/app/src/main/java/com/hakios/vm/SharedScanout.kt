@@ -1,5 +1,6 @@
 package com.hakios.vm
 
+import android.graphics.Bitmap
 import android.os.SystemClock
 import android.os.Trace
 import android.net.LocalSocket
@@ -10,7 +11,7 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import android.util.Log
 
-internal class SharedRam(directory: File, private val ramBytes: Long) : AutoCloseable {
+internal class SharedRam(directory: File, private val ramBytes: Long, val mode: RenderMode) : AutoCloseable {
     private val path = File.createTempFile("qemu-", ".ram", directory)
     private val ram = try {
         RandomAccessFile(path, "rw").also { file ->
@@ -123,6 +124,10 @@ internal class SharedScanout(val pixels: ByteBuffer, val width: Int, val height:
 
     private external fun writeWifiState(buffer: ByteBuffer, state: Int)
     private external fun takeWifiPanelRequest(buffer: ByteBuffer): Boolean
+
+    private external fun copyPanel(pixels: ByteBuffer, stride: Int, bitmap: Bitmap, expected: Int): Boolean
+    fun copyPanel(bitmap: Bitmap, expected: Int): Boolean =
+        bitmap.width == width && bitmap.height == height && copyPanel(pixels, stride, bitmap, expected)
 
     fun sequence() = readSequence(pixels, width * 4)
     fun hasSharedTouch() = drawRing?.let(::touchAvailable) == true
