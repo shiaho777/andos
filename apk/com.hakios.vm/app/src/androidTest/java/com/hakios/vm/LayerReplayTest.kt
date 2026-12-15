@@ -1589,6 +1589,13 @@ class LayerReplayTest : Instrumentation() {
             }
             check(ring.getInt(0x118) and 8192 != 0) { "four-layer capability missing" }
             onRenderer {
+                if (BuildConfig.GUEST_GPU) {
+                    val current = android.opengl.EGL14.eglGetCurrentContext()
+                    check(current != android.opengl.EGL14.EGL_NO_CONTEXT)
+                    val rejected = GpuProbe.checkDevice(0x30000)
+                    check(rejected.failure?.contains("当前线程已绑定") == true)
+                    check(android.opengl.EGL14.eglGetCurrentContext() == current)
+                }
                 paint(full, 'G')
                 paint(intArrayOf(0, 2, 4, 2), 'R')
                 pixels.putInt(16, 0x484b5343)

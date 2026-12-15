@@ -38,7 +38,7 @@ internal fun guestDisplayConfig(refreshRate: Float?) =
 
 internal data class LaunchReadiness(
     val runtimeAvailable: Boolean, val kvmIssue: String?, val gles: Int,
-    val imageBytes: Long?, val pageSize: Long, val avfIssue: String?
+    val imageBytes: Long?, val pageSize: Long, val avfIssue: String?, val gpu: GpuReport
 ) {
     val xnuIssue: String? get() = when {
         !runtimeAvailable -> "此构建未附带可执行的 ARM64 运行时。"
@@ -48,6 +48,7 @@ internal data class LaunchReadiness(
 
     val iosIssue: String? get() = xnuIssue ?: when {
         !BuildConfig.GUEST_GPU || gles < 0x30000 -> "启动 iOS 需要 GPU 命令翻译组件和 OpenGL ES 3。"
+        gpu.issue != null -> gpu.issue
         imageBytes == null -> "请导入本地 APFS 系统镜像。"
         else -> null
     }
@@ -64,7 +65,9 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     private val internalImage = File(context.filesDir, "system.apfs")
     private val pendingImage = File(context.filesDir, "system.apfs.part")
     private val executable = File(context.applicationInfo.nativeLibraryDir, "libhakios_qemu.so")
-    private val gpuScanoutReady = AtomicReference<Boolean?>()
+    private data class ScanoutStatus(val failure: String?)
+    private val scanoutStatus = AtomicReference<ScanoutStatus?>()
+    @Volatile private var lastProbe: GpuReport? = null
     @Volatile private var currentDisplay: RfbDisplay? = null
     @Volatile private var stopped = false
     @Volatile private var pauseRequested = false
@@ -175,7 +178,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         finishRequested = false
         checkpointRequested = false
         closing = false
-        gpuScanoutReady.set(null)
+        scanoutStatus.set(null)
         synchronized(pendingInput) { pendingInput.clear() }
     }
 
@@ -211,9 +214,9 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     private fun absolute(axis: String, value: Int) = JSONObject().put("type", "abs")
         .put("data", JSONObject().put("axis", axis).put("value", value.coerceIn(0, 32767)))
 
-    fun setGpuScanout(enabled: Boolean) {
-        currentDisplay?.setSharedScanout(enabled)
-        gpuScanoutReady.set(enabled)
+    fun setGpuScanout(failure: String?) {
+        currentDisplay?.setSharedScanout(failure == null)
+        scanoutStatus.set(ScanoutStatus(failure))
         monitorThread?.let(LockSupport::unpark)
     }
 
@@ -232,14 +235,18 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         else -> "ARM64 KVM 检测组件无法加载"
     }
 
+    private fun declaredGles() = context.getSystemService(ActivityManager::class.java).deviceConfigurationInfo.reqGlEsVersion
+
     internal fun readiness(): LaunchReadiness {
         val imageBytes = synchronized(runtimeLock) {
             if (pendingImage.exists() && !pendingImage.delete()) Log.w("HakiOS", "Could not remove interrupted image import")
             findSystemImage()?.length()
         }
+        val gles = declaredGles()
+        val report = GpuProbe.checkDevice(gles)
+        lastProbe = report
         return LaunchReadiness(
-            available(), kvmStatus(), context.getSystemService(ActivityManager::class.java).deviceConfigurationInfo.reqGlEsVersion,
-            imageBytes, Os.sysconf(OsConstants._SC_PAGESIZE), VmTry.unavailable(context)
+            available(), kvmStatus(), gles, imageBytes, Os.sysconf(OsConstants._SC_PAGESIZE), VmTry.unavailable(context), report
         )
     }
 
@@ -250,16 +257,11 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             systemDiskMappingBytes(state.imageBytes, state.pageSize) > 0 -> "支持只读映射，启动时确认"
             else -> "使用 VirtIO 块设备"
         }
-        val gpu = when {
-            !BuildConfig.GUEST_GPU -> "此构建缺少命令翻译组件"
-            gles < 0x30000 -> "Android 声明的版本低于 OpenGL ES 3.0"
-            else -> "Android 声明 OpenGL ES ${gles ushr 16}.${gles and 0xffff}，启动时验证硬件驱动"
-        }
         return listOf(
             "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} · ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
             "ARM64 运行时  ${if (state.runtimeAvailable) "可执行" else "不可用"}",
             "KVM  ${state.kvmIssue ?: "已成功创建测试虚拟机"}",
-            "图形  $gpu",
+            "图形  声明 GLES ${gles ushr 16}.${gles and 0xffff}\n${state.gpu.description()}",
             "宿主页大小  ${state.pageSize / 1024} KiB",
             "系统盘  $disk"
         ).joinToString("\n")
@@ -277,7 +279,8 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         if (!BuildConfig.GUEST_GPU || onScanout == null) {
             return@synchronized "启动 iOS 需要 GPU 命令翻译组件和 OpenGL ES 3。"
         }
-        val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
+        val gpu = lastProbe ?: GpuProbe.checkDevice(declaredGles())
+        gpu.issue?.let { return@synchronized "图形自检未通过，$it" }
         val file = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像" }
         onStatus("正在计算系统镜像 SHA-256…")
         val cancelled = { stopped || finishRequested }
@@ -291,6 +294,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         }
         if (cancelled()) return@synchronized "已停止"
         onStatus("正在启动 iOS…")
+        val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         WifiRoute(context, directory).use { route ->
             val attach: (SharedScanout?) -> Unit = { frame ->
                 route.attach(frame)
@@ -609,7 +613,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                             shellReady = true
                             Log.i("HakiOS", "$expected ${now - started} ms")
                             if (!ios) return expected
-                            if (gpuScanoutReady.get() == null) onStatus("正在等待首帧 GPU 绘制…")
+                            if (scanoutStatus.get() == null) onStatus("正在等待首帧 GPU 绘制…")
                         }
                         recent = recent.takeLast(if (ios || mappingPending || !kernelReady) 160 else expected.length - 1)
                     }
@@ -644,9 +648,9 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 }
                 if (ios) {
                     if (wifiFrame?.takeWifiRequest() == true && ready && !pauseRequested) onWifiPanel()
-                    val gpuReady = gpuScanoutReady.get()
-                    check(gpuReady != false) { "宿主 GPU 命令翻译初始化失败" }
-                    if (!ready && shellReady && gpuReady == true) {
+                    val gpu = scanoutStatus.get()
+                    gpu?.failure?.let { return "GPU 输出失败 · $it\n${lastProbe?.renderer.orEmpty()}" }
+                    if (!ready && shellReady && gpu != null) {
                         ready = true
                         onStatus("iOS 已启动 · KVM + GPU")
                     }
@@ -663,7 +667,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         Log.i("HakiOS", "iOS paused")
                         continue
                     }
-                    if (gpuReady != true && fallback.get() && now >= nextFrame) {
+                    if (gpu == null && fallback.get() && now >= nextFrame) {
                         nextFrame = now + 600
                         fallbackFrame(qmp, screenshot)?.let(onFrame)
                     }
@@ -672,7 +676,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                     var wakeAt = nextSerialRead
                     if (!ready) wakeAt = minOf(wakeAt, deadline)
                     if (!kernelReady) wakeAt = minOf(wakeAt, kernelDeadline)
-                    if (ios && fallback.get() && gpuScanoutReady.get() != true) wakeAt = minOf(wakeAt, nextFrame)
+                    if (ios && fallback.get() && scanoutStatus.get() == null) wakeAt = minOf(wakeAt, nextFrame)
                     LockSupport.parkNanos((wakeAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L) * 1_000_000L)
                 }
             }
@@ -684,6 +688,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             stopped -> "已停止"
             panicAt != null -> "iOS 内核崩溃\n${errorTail(errors, serial)}"
             !vm.isAlive -> "虚拟机已退出\n${errorTail(errors, serial)}"
+            shellReady && mappingPending -> "iOS 已启动，但未收到可用的共享显示缓冲区描述\n${errorTail(errors, serial)}"
             shellReady && !ready -> "客户机已启动，但宿主 GPU 未在时限内完成首帧绘制\n${errorTail(errors, serial)}"
             else -> "启动超时\n${errorTail(errors, serial)}"
         }

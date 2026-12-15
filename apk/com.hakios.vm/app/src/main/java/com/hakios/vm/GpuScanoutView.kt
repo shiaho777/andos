@@ -38,7 +38,7 @@ internal class GpuScanoutView(context: Context, private val splitScanout: Boolea
     @Volatile private var scanout: SharedScanout? = null
     @Volatile private var presentedSequence = 0
     @Volatile private var guestPresenting = false
-    private var callback: ((Boolean) -> Unit)? = null
+    private var callback: ((String?) -> Unit)? = null
     private val vsync = Choreographer.FrameCallback {
         watchdogVsyncNs = it
         tick()
@@ -263,7 +263,7 @@ internal class GpuScanoutView(context: Context, private val splitScanout: Boolea
         super.onDetachedFromWindow()
     }
 
-    fun attach(frame: SharedScanout?, onReady: ((Boolean) -> Unit)? = null) {
+    fun attach(frame: SharedScanout?, onReady: ((String?) -> Unit)? = null) {
         Choreographer.getInstance().removeFrameCallback(vsync)
         watchdogVsyncNs = 0L
         guestDraw = null
@@ -357,11 +357,11 @@ internal class GpuScanoutView(context: Context, private val splitScanout: Boolea
         Choreographer.getInstance().postFrameCallback(vsync)
     }
 
-    private fun report(frame: SharedScanout, success: Boolean) {
+    private fun report(frame: SharedScanout, failure: String? = null) {
         post {
             if (scanout === frame) {
-                callback?.invoke(success)
-                if (!success) attach(null)
+                callback?.invoke(failure)
+                if (failure != null) attach(null)
             }
         }
     }
@@ -369,6 +369,7 @@ internal class GpuScanoutView(context: Context, private val splitScanout: Boolea
     @android.annotation.SuppressLint("NewApi")
     private inner class ScanoutRenderer : Renderer {
         private var program = 0
+        private var programFailure: String? = null
         private var textures = IntArray(2)
         private var vertexArray = 0
         private var viewportWidth = 0
@@ -481,24 +482,15 @@ internal class GpuScanoutView(context: Context, private val splitScanout: Boolea
             visibleTexture = -1
             windowStart = 0L
             changedFrames = 0
+            programFailure = null
             program = runCatching {
                 val renderer = glGetString(GL_RENDERER).orEmpty()
-                check(renderer.isNotEmpty() && listOf("SwiftShader", "llvmpipe", "softpipe").none {
-                    renderer.contains(it, ignoreCase = true)
-                }) { "Hardware OpenGL ES required: $renderer" }
-                val vertex = compile(GL_VERTEX_SHADER, VERTEX)
-                val fragment = compile(GL_FRAGMENT_SHADER, FRAGMENT)
-                val link = glCreateProgram()
-                glAttachShader(link, vertex)
-                glAttachShader(link, fragment)
-                glLinkProgram(link)
-                glDeleteShader(vertex)
-                glDeleteShader(fragment)
-                val status = IntArray(1)
-                glGetProgramiv(link, GL_LINK_STATUS, status, 0)
-                check(status[0] == GL_TRUE) { glGetProgramInfoLog(link) }
-                link
-            }.onFailure { Log.w("HakiOS", "OpenGL ES scanout unavailable", it) }.getOrDefault(0)
+                check(renderer.isNotBlank() && !softwareRenderer(renderer)) { "需要硬件 OpenGL ES，当前为 $renderer" }
+                ScanoutProgram.create()
+            }.onFailure {
+                programFailure = it.message
+                Log.w("HakiOS", "OpenGL ES scanout unavailable", it)
+            }.getOrDefault(0)
             if (program != 0) swapRedBlue = glGetUniformLocation(program, "swapRedBlue")
             val array = IntArray(1)
             glGenVertexArrays(1, array, 0)
@@ -563,7 +555,7 @@ internal class GpuScanoutView(context: Context, private val splitScanout: Boolea
             }
             if (!guestPresenting) {
                 guestPresenting = true
-                report(frame, true)
+                report(frame)
             }
             return true
         }
@@ -571,7 +563,7 @@ internal class GpuScanoutView(context: Context, private val splitScanout: Boolea
         private fun presentFrame() {
             val frame = scanout ?: return
             if (program == 0) {
-                report(frame, false)
+                report(frame, programFailure ?: "显示着色器初始化失败")
                 return
             }
             if (previous !== frame) {
@@ -581,7 +573,7 @@ internal class GpuScanoutView(context: Context, private val splitScanout: Boolea
                 guest = guestDraw
                 guestHandle = guest?.create(frame.width, frame.height) ?: 0L
                 if (guestHandle == 0L) {
-                    report(frame, false)
+                    report(frame, "GPU 命令队列初始化失败，画面 ${frame.width}×${frame.height}")
                     return
                 }
                 for (texture in textures) {
@@ -603,7 +595,7 @@ internal class GpuScanoutView(context: Context, private val splitScanout: Boolea
                 val destination = if (visibleTexture == 0) 1 else 0
                 glBindTexture(GL_TEXTURE_2D, textures[destination])
                 if (guest?.uploadPanel(guestHandle, frame.pixels, frame.stride) != true) {
-                    report(frame, false)
+                    report(frame, "帧缓冲上传失败，行跨度 ${frame.stride} 字节")
                     return
                 }
                 if (sequence == frame.sequence()) {
@@ -630,13 +622,14 @@ internal class GpuScanoutView(context: Context, private val splitScanout: Boolea
             glBindVertexArray(vertexArray)
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
             if (guestTexture != 0 && !guestPresenting) {
-                if (glGetError() != GL_NO_ERROR) {
-                    report(frame, false)
+                val error = glGetError()
+                if (error != GL_NO_ERROR) {
+                    report(frame, "首帧绘制失败，GL 0x${error.toString(16)}")
                     return
                 }
                 guestPresenting = true
                 Log.i("HakiOS", "Presented first translated GPU frame via ${glGetString(GL_RENDERER)}")
-                report(frame, true)
+                report(frame)
             }
             if (drawBegan != 0L) frameTrace?.drawn(guestFrameNumber, drawBegan, System.nanoTime())
             val now = System.nanoTime()
@@ -647,39 +640,10 @@ internal class GpuScanoutView(context: Context, private val splitScanout: Boolea
                 changedFrames = 0
             }
         }
-
-        private fun compile(type: Int, source: String): Int {
-            val shader = glCreateShader(type)
-            glShaderSource(shader, source)
-            glCompileShader(shader)
-            val status = IntArray(1)
-            glGetShaderiv(shader, GL_COMPILE_STATUS, status, 0)
-            check(status[0] == GL_TRUE) { glGetShaderInfoLog(shader) }
-            return shader
-        }
     }
 
     private companion object {
         const val SPLIT_NEEDS_POOL = -2
         const val INITIAL_RETRY_MS = 32L
-        val VERTEX = """#version 300 es
-            out vec2 samplePosition;
-            void main() {
-                vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
-                samplePosition = vec2(p.x, 1.0 - p.y);
-                gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-            }
-        """.trimIndent()
-        val FRAGMENT = """#version 300 es
-            precision mediump float;
-            in vec2 samplePosition;
-            uniform sampler2D scanout;
-            uniform bool swapRedBlue;
-            out vec4 color;
-            void main() {
-                vec4 pixel = texture(scanout, samplePosition);
-                color = vec4(swapRedBlue ? pixel.bgr : pixel.rgb, 1.0);
-            }
-        """.trimIndent()
     }
 }

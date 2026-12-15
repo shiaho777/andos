@@ -2658,3 +2658,35 @@ Java_com_hakios_vm_GuestGpu_drain(JNIEnv *env, jobject self, jlong handle, jobje
 	record_scanout(renderer, scanout, visible != 0, processing);
 	return visible || !front ? (jlong)(((uint64_t)scanout << 32) | visible) : 0;
 }
+
+JNIEXPORT jlong JNICALL
+Java_com_hakios_vm_GuestGpu_probeFrame(JNIEnv *env, jobject self, jlong handle, jobject buffer)
+{
+	struct hkgpu_ctrl *ctrl = shared_ring(env, buffer);
+	if (!ctrl || !handle || ctrl->doorbell || ctrl->create_seq) return 0;
+	struct hkgpu_apk_queue *queue = (void *)((uint8_t *)ctrl + HKGPU_APK_QUEUE_OFFSET);
+	const struct {
+		struct hkgpu_rec target;
+		uint32_t dimensions[4];
+		struct hkgpu_rec draw;
+		uint32_t fields[48];
+		struct hkgpu_rec end;
+		uint32_t frame[4];
+	} commands = {
+		.target = {HKGPU_TARGET, 16, 0},
+		.dimensions = {1, 1, 4, 4},
+		.draw = {HKGPU_DRAW, 192, 0},
+		.fields = {[1] = 1, [8] = 4, [9] = 4, [10] = 1, [12] = 1, [36] = 0x3f800000, [39] = 0x3f800000},
+		.end = {HKGPU_FRAME_END, 16, 0},
+		.frame = {1, 1}
+	};
+	memcpy((uint8_t *)ctrl + RING_OFFSET, &commands, sizeof(commands));
+	queue->lengths[0] = sizeof(commands);
+	ctrl->front_surface = 1;
+	ctrl->create_seq = 1;
+	ctrl->doorbell = 1;
+	jlong result = Java_com_hakios_vm_GuestGpu_drain(env, self, handle, buffer, NULL, 0, NULL);
+	if (ctrl->create_status != 1 || ctrl->completed_frame != 1 || queue->gl_error || !(GLuint)result) return 0;
+	uint64_t fetch = !!(queue->host_caps & HKGPU_APK_CAP_FRAMEBUFFER_FETCH);
+	return (jlong)((fetch << 32) | (GLuint)result);
+}

@@ -103,6 +103,8 @@ class MainActivity : Activity() {
         message = TextView(this).apply {
             textSize = 15f
             setTextIsSelectable(true)
+            maxLines = 9
+            movementMethod = android.text.method.ScrollingMovementMethod.getInstance()
         }
         requirements = TextView(this).apply { textSize = 15f }
         display = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
@@ -170,8 +172,15 @@ class MainActivity : Activity() {
                 if (!isDestroyed) {
                     checking = false
                     readiness = result.getOrNull()
-                    result.onSuccess { if (showDetails) message.text = launcher.compatibility(it) }
-                        .onFailure { Log.w("HakiOS", "Launch readiness check failed", it) }
+                    result.onSuccess {
+                        if (showDetails) {
+                            message.text = launcher.compatibility(it)
+                            message.scrollTo(0, 0)
+                        }
+                    }.onFailure {
+                        Log.w("HakiOS", "Launch readiness check failed", it)
+                        message.text = "兼容性自检失败 · ${it.message ?: it.javaClass.simpleName}"
+                    }
                     updateControls()
                 }
             }
@@ -266,9 +275,9 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (!isDestroyed && running) {
                         if (frame == null) gpuFrame = null
-                        gpu.attach(frame) { ready ->
-                            gpuFrame = if (ready) frame else null
-                            launcher.setGpuScanout(ready)
+                        gpu.attach(frame) { failure ->
+                            gpuFrame = if (failure == null) frame else null
+                            launcher.setGpuScanout(failure)
                         }
                     }
                 }

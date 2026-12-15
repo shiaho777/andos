@@ -10,12 +10,15 @@ import java.nio.ByteOrder
 import java.nio.file.Files
 
 internal fun verifyLauncherChecks(context: Context) {
-    val ready = LaunchReadiness(true, null, 0x30000, 4096, 16384, "AVF unavailable")
+    val ready = LaunchReadiness(true, null, 0x30000, 4096, 16384, "AVF unavailable", GpuReport("Adreno", "GLES 3"))
     check(ready.xnuIssue == null && (ready.iosIssue == null) == BuildConfig.GUEST_GPU)
     check(ready.copy(runtimeAvailable = false).xnuIssue != null)
     check(ready.copy(kvmIssue = "KVM unavailable").iosIssue?.contains("KVM unavailable") == true)
     check(ready.copy(imageBytes = null).iosIssue != null && ready.copy(imageBytes = null).xnuIssue == null)
     check(ready.copy(gles = 0x20000).iosIssue != null)
+    val failed = ready.copy(gpu = GpuReport("Adreno", "GLES 3", "像素回读失败"))
+    check(failed.xnuIssue == null && failed.iosIssue != null)
+    check(ready.copy(gpu = GpuReport("ANGLE (SwiftShader)", "GLES 3")).iosIssue != null)
 
     val directory = Files.createTempDirectory(context.cacheDir.toPath(), "launcher-check-").toFile()
     val isolated = object : ContextWrapper(context) {
@@ -53,7 +56,17 @@ internal fun verifyLauncherChecks(context: Context) {
         ByteBuffer.wrap(invalid).order(ByteOrder.LITTLE_ENDIAN).putLong(40, Long.MAX_VALUE)
         expectFailure(invalid, "APFS 镜像参数无效")
         pending.writeBytes(headerFixture.copyOf(256))
-        check(launcher.readiness().imageBytes == 4096L)
+        val actual = launcher.readiness()
+        check(actual.imageBytes == 4096L)
+        check(launcher.compatibility(actual).contains(actual.gpu.description()))
+        if (BuildConfig.GUEST_GPU && actual.gles >= 0x30000) {
+            check(actual.gpu.failure == null) { actual.gpu.description() }
+            val repeated = launcher.readiness()
+            check(repeated.gpu == actual.gpu) { repeated.gpu.description() }
+            check(android.opengl.EGL14.eglGetCurrentContext() == android.opengl.EGL14.EGL_NO_CONTEXT)
+            check((actual.gpu.issue != null) == softwareRenderer(actual.gpu.renderer))
+            android.util.Log.i("HakiOSReplay", "GPU probe: ${actual.gpu.description()}")
+        }
         check(!pending.exists() && installed.readBytes().contentEquals(headerFixture))
         val disks = File(directory, "disks")
         val firstImage = SystemImage(installed)

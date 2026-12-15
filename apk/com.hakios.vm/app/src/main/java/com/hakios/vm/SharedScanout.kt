@@ -183,6 +183,8 @@ internal class GuestGpu(val ring: ByteBuffer) {
     @Volatile var socketChecksRing = false
     fun hasWork() = hasWork(ring)
     fun create(width: Int, height: Int) = create(ring, width, height, BuildConfig.APK_LATENCY)
+    fun probeFrame(handle: Long) = probeFrame(handle, ring)
+    private external fun probeFrame(handle: Long, buffer: ByteBuffer): Long
     fun drain(handle: Long) = drain(handle, ring, null, 0, null)
     fun drain(handle: Long, frame: SharedScanout?, split: IntArray? = null) = drain(handle, ring, frame?.pixels, frame?.stride ?: 0, split)
     fun release(handle: Long, deleteGl: Boolean) = release(handle, ring, deleteGl)
