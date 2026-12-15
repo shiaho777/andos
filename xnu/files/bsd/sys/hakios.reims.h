@@ -2,6 +2,8 @@
 #include <stdint.h>
 
 #define HK_REIMS_PA 0x4d000000ull
+#define HK_REIMS_NATIVE_PA 0x2f0000000ull
+#define HK_REIMS_NATIVE_SIZE 0x200000u
 #define HK_REIMS_SIZE 0x8000
 #define HK_REIMS_VERSION 2
 #define HK_REIMS_DATA_PA 0x300000000ull
@@ -49,4 +51,5 @@ struct HkReimsMailbox {
 	uint32_t request;
 	uint32_t reply;
 	struct HkReimsMessage message;
+	uint64_t wakes;
 };

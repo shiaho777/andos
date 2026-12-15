@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
-from probe import GRAPHICS, HERE, SOURCES, compile_host, prepare, run
+from probe import APFS, GRAPHICS, HERE, ROOT, SOURCES, build_guest, compile_host, prepare, run, unpack_bootstrap
 
 TARGET = "aarch64-linux-android"
 RUST = "1.99.0"
@@ -50,6 +50,7 @@ def build(work, args):
     run("xcrun", "-sdk", "iphoneos", "metal", "-target", "air64-apple-ios16.5",
         "-c", HERE / "check.metal", "-o", work / "check.air")
     run("xcrun", "-sdk", "iphoneos", "metallib", work / "check.air", "-o", assets / "check.metallib")
+    run("git", "apply", HERE / "android-region.patch", cwd=reims)
     cxx = build_backend(work, reims, llvm, libs)
     compile_host(idroid, reims, cxx, work / "host.o")
     run(llvm / f"{TARGET}31-clang", "-O2", "-Wall", "-Werror", "-c", HERE / "parent_guard.c", "-o", work / "guard.o")
@@ -64,12 +65,24 @@ def build(work, args):
         segments = [line.split() for line in headers.splitlines() if line.strip().startswith("LOAD ")]
         if not segments or any(int(seg[-1], 16) < 16384 for seg in segments):
             raise ValueError(f"{binary.name} does not support 16 KiB pages")
+    artifacts = [*sorted(libs.glob("*.so")), assets / "check.metallib"]
+    if args.guest_kernel:
+        bootstrap = work / "bootstrap"
+        unpack_bootstrap(args.guest_apk, bootstrap, work)
+        build_guest(idroid, reims, args.sdk16, bootstrap, work)
+        shutil.copyfile(assets / "check.metallib", bootstrap / "redwood/lib/check.metallib")
+        disk = work / "guest.apfs"
+        run("python3", "-B", APFS / "mkapfs.py", "-z", "-o", disk, f"Bootstrap={bootstrap}")
+        payload = assets / "guest.bin"
+        run("python3", ROOT / "xnuloader/mkpayload.py", "-o", payload, f"kernel={args.guest_kernel}",
+            f"ramdisk={disk}", "--cmdline", "serial=3 -v cpus=1 apk_boot=1 virtio_blk=1")
+        artifacts.append(payload)
     metadata = {
         "sources": {repo: rev for repo, (rev, _) in SOURCES.items()},
         "rust": RUST,
         "ndk": (args.ndk / "source.properties").read_text().strip(),
         "sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest()
-                   for file in [*sorted(libs.glob("*.so")), assets / "check.metallib"]},
+                   for file in artifacts},
     }
     (assets / "build.json").write_text(json.dumps(metadata, indent=2) + "\n")
     notices = assets / "licenses"
@@ -87,7 +100,14 @@ def main():
     parser.add_argument("--ndk", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--archives", type=Path, help="Directory of the three pinned .tar.gz files")
+    parser.add_argument("--guest-kernel", type=Path, help="XNU kernel with the native Reims client")
+    parser.add_argument("--guest-apk", type=Path, help="Source of the HakiOS bootstrap for the guest check")
+    parser.add_argument("--sdk16", type=Path, default=ROOT / "xnu-deps/theos-mac/sdks/iPhoneOS16.5.sdk")
     args = parser.parse_args()
+    if bool(args.guest_kernel) != bool(args.guest_apk):
+        parser.error("--guest-kernel and --guest-apk must be supplied together")
+    if args.guest_kernel and not (args.guest_kernel.is_file() and args.guest_apk.is_file() and args.sdk16.is_dir()):
+        parser.error("Missing guest kernel, APK or iOS SDK")
     if args.out.exists():
         parser.error("--out must be a new directory")
     if not (args.ndk / "source.properties").is_file():

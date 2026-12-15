@@ -17,6 +17,7 @@ class MiniReimsClient : public IOUserClient
 
 public:
 	HkReimsMailbox *mailbox;
+	bool native;
 	uint64_t regionSize;
 	vm_map_t owner;
 	mach_vm_address_t window;
@@ -50,6 +51,7 @@ class IOAcceleratorES : public IOService
 {
 	OSDeclareDefaultStructors(IOAcceleratorES);
 	HkReimsMailbox *mailbox;
+	bool native;
 	uint64_t regionSize;
 	uint32_t claimed;
 
@@ -64,8 +66,9 @@ void
 IOAcceleratorES::connectReims()
 {
 	int enabled = 0;
-	if (!PE_parse_boot_argn("hk_reims", &enabled, sizeof(enabled)) || enabled != 1) return;
-	auto box = (HkReimsMailbox *)ml_io_map_unmappable(HK_REIMS_PA, HK_REIMS_SIZE, VM_WIMG_COPYBACK);
+	if (!PE_parse_boot_argn("hk_reims", &enabled, sizeof(enabled)) || (enabled != 1 && enabled != 2)) return;
+	native = enabled == 2;
+	auto box = (HkReimsMailbox *)ml_io_map_unmappable(native ? HK_REIMS_NATIVE_PA : HK_REIMS_PA, HK_REIMS_SIZE, VM_WIMG_COPYBACK);
 	if (!box || box->hello.magic != HK_REIMS_MAGIC || box->hello.version != HK_REIMS_VERSION ||
 	    box->request || box->reply) return;
 	regionSize = box->hello.regionSize;
@@ -91,6 +94,7 @@ IOAcceleratorES::newUserClient(task_t task, void *security, UInt32 type, OSDicti
 				vm_map_reference(client->owner);
 				client->regionSize = regionSize;
 				client->mailbox = rgfx ? mailbox : nullptr;
+				client->native = native;
 				*handler = client;
 				return kIOReturnSuccess;
 			}
@@ -179,12 +183,14 @@ MiniReimsClient::waitForCompletion(IOExternalMethodArguments *args)
 	if (args->scalarInputCount != 1 || args->scalarOutputCount != 1 || args->structureInputSize ||
 	    args->structureOutputSize || args->structureInputDescriptor || args->structureOutputDescriptor)
 		return kIOReturnBadArgument;
+	if (native) completions = __atomic_load_n(&mailbox->wakes, __ATOMIC_ACQUIRE);
 	if (args->scalarInput[0] == completions) {
 		uint64_t deadline;
-		clock_interval_to_deadline(100, NSEC_PER_MSEC, &deadline);
+		clock_interval_to_deadline(native ? 2 : 100, NSEC_PER_MSEC, &deadline);
 		IOLockSleepDeadline(lock, &completions, deadline, THREAD_ABORTSAFE);
 	}
 	if (closed) return kIOReturnNotOpen;
+	if (native) completions = __atomic_load_n(&mailbox->wakes, __ATOMIC_ACQUIRE);
 	if (args->scalarInput[0] == completions) return kIOReturnAborted;
 	args->scalarOutput[0] = completions;
 	return kIOReturnSuccess;
@@ -296,7 +302,7 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 		uint64_t size = (args->scalarInput[0] + HK_REIMS_PAGE - 1) & ~(uint64_t)(HK_REIMS_PAGE - 1);
 		if (m.mapOffset != m.words[0] || m.mapSize != size) return kIOReturnBadArgument;
 		if (auto result = grant(m.mapOffset, size)) return result;
-	} else if (selector == kReimsDoorbell) {
+	} else if (selector == kReimsDoorbell && !native) {
 		completions++;
 		IOLockWakeup(lock, &completions, false);
 	} else if (selector == kReimsFeatures) {

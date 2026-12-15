@@ -2629,6 +2629,7 @@ static uint64_t apk_draw_ring;
 static uint64_t apk_draw_size;
 static char apk_refresh_hz[4];
 static int apk_software;
+static int apk_reims;
 static struct {
 	uint64_t address, bytes;
 } apk_system_disk;
@@ -3082,6 +3083,13 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	for (const char *c = pi.cmdline; *c && n < BOOT_LINE_LENGTH - 1; c++) {
 		ba->commandLine[n++] = *c;
+	}
+	if (apk_reims) {
+		static const char key[] = " hk_reims=2";
+		if (n + sizeof(key) <= sizeof(ba->commandLine)) {
+			memcpy(ba->commandLine + n, key, sizeof(key));
+			n += sizeof(key) - 1;
+		}
 	}
 	if (apk_software) apk_software_args(ba->commandLine);
 	if (!own_refresh && apk_refresh_hz[0]) {
@@ -3981,6 +3989,13 @@ read_apk_config(void)
 	if (file && size == sizeof(apk_system_disk)) {
 		*(volatile uint16_t *)(FW_CFG_BASE + 8) = __builtin_bswap16(file);
 		fw_cfg_read(&apk_system_disk, sizeof(apk_system_disk));
+	}
+	file = fw_cfg_file("opt/hakios/reims", &size);
+	if (file && size == 1) {
+		char value;
+		*(volatile uint16_t *)(FW_CFG_BASE + 8) = __builtin_bswap16(file);
+		fw_cfg_read(&value, size);
+		apk_reims = value == '2';
 	}
 	file = fw_cfg_file("opt/hakios/software-rendering", &size);
 	if (file && size == 1) {

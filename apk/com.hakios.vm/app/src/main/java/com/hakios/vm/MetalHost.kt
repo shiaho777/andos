@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
 
 internal class UnsupportedMetalDevice(detail: String) : IllegalStateException(detail)
 
-internal class MetalHost private constructor(private val directory: File, private val libraries: File) : AutoCloseable {
+internal class MetalHost private constructor(private val directory: File, private val libraries: File, private val nativeVm: Boolean) : AutoCloseable {
     val socket = directory.resolve("gpu.sock")
     private val log = directory.resolve("host.log")
     private val host = start("libhakios_metal_host.so", log, socket.absolutePath)
@@ -23,6 +23,8 @@ internal class MetalHost private constructor(private val directory: File, privat
                 environment()["LD_LIBRARY_PATH"] = libraries.absolutePath
                 environment()["HOME"] = directory.absolutePath
                 environment()["TMPDIR"] = directory.absolutePath
+                if (nativeVm && name == "libhakios_metal_host.so")
+                    environment()["HAKIOS_REIMS_REGION"] = directory.resolve("metal-data").absolutePath
             }.start()
 
     private fun awaitReady() {
@@ -85,14 +87,46 @@ internal class MetalHost private constructor(private val directory: File, privat
         }
     }
 
+    private fun runBridge(action: (File, MetalMemory, () -> Boolean) -> Unit) {
+        val trace = directory.resolve("bridge.log")
+        val bridge = start("libhakios_metal_check.so", trace, socket.absolutePath, "--vm")
+        val alive = { host.isAlive && bridge.isAlive }
+        try {
+            val deadline = SystemClock.elapsedRealtime() + 10_000
+            while (alive() && SystemClock.elapsedRealtime() < deadline) {
+                val ready = trace.useLines { it.firstOrNull { line -> line.startsWith("reims vm ready ") } }
+                if (ready != null) {
+                    val memory = MetalMemory.parse(ready)
+                    memory.checkFiles(directory)
+                    action(directory, memory, alive)
+                    val output = trace.readText()
+                    check(alive() && "reims vm method=0x103 result=0" in output && "reims vm wake=" in output) {
+                        "未收到 Metal 队列创建或完成通知。"
+                    }
+                    return
+                }
+                Thread.sleep(25)
+            }
+            error("无法连接虚拟机和 Vulkan 宿主。")
+        } finally {
+            stop(bridge)
+            trace.useLines { lines -> lines.take(20).forEach { Log.i("HakiOSMetal", it.take(512)) } }
+        }
+    }
+
     companion object {
-        fun verify(context: Context) {
+        fun verify(context: Context) = withHost(context, false) { it.checkOffscreen(context) }
+
+        fun withVm(context: Context, action: (File, MetalMemory, () -> Boolean) -> Unit) =
+            withHost(context, true) { it.runBridge(action) }
+
+        private fun withHost(context: Context, nativeVm: Boolean, action: (MetalHost) -> Unit) {
             check(BuildConfig.METAL_HOST) { "此构建未包含 Metal 宿主。" }
             val directory = Files.createTempDirectory(context.cacheDir.toPath(), "metal-").toFile()
             try {
-                MetalHost(directory, File(context.applicationInfo.nativeLibraryDir)).use { session ->
+                MetalHost(directory, File(context.applicationInfo.nativeLibraryDir), nativeVm).use { session ->
                     session.awaitReady()
-                    session.checkOffscreen(context)
+                    action(session)
                 }
             } finally {
                 directory.deleteRecursively()

@@ -415,7 +415,79 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         }
     }
 
-    private fun prepareAssets(directory: File, ios: Boolean): File {
+    internal fun verifyMetalGuest(): String = synchronized(runtimeLock) {
+        check(BuildConfig.METAL_GUEST && available()) { "此构建未包含 Metal 客体自检。" }
+        val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
+        val kvm = kvmStatus() == null
+        MetalHost.withVm(context) { directory, memory, alive ->
+            val assets = prepareAssets(directory, ios = true, metal = true)
+            check(!stopped) { "自检已停止。" }
+            val args = mutableListOf(executable.absolutePath, "-L", assets.name,
+                "-M", "virt,gic-version=3,nvdimm=on", "-m", "${RAM_MIB}M,slots=2,maxmem=12288M",
+                "-cpu", if (kvm) "host" else "cortex-a76", "-smp", "1", "-accel", if (kvm) "kvm" else "tcg",
+                "-drive", "if=pflash,format=raw,readonly=on,file=assets/edk2-aarch64-code.fd",
+                "-drive", "if=pflash,format=raw,snapshot=on,file=assets/edk2-arm-vars.fd",
+                "-drive", "file=fat:rw:esp,format=raw,if=virtio",
+                "-device", "loader,file=assets/guest.bin,addr=0xC8000000,force-raw=on",
+                "-device", "ramfb", "-display", "none", "-serial", "file:guest.log",
+                "-global", "virtio-mmio.force-legacy=false",
+                "-blockdev", JSONObject().put("driver", "file").put("filename", disk.absolutePath)
+                    .put("node-name", "sysfile").put("read-only", true).toString(),
+                "-blockdev", "driver=raw,file=sysfile,node-name=ios,read-only=on",
+                "-device", "virtio-blk-device,drive=ios", "-nodefaults", "-no-reboot",
+                "-monitor", "none", "-qmp", "stdio", "-S")
+            args.addAll(memory.arguments())
+            val errors = directory.resolve("qemu.log")
+            val serial = directory.resolve("guest.log")
+            val vm = ProcessBuilder(args).directory(directory).redirectError(errors).apply {
+                environment()["LD_LIBRARY_PATH"] = executable.parentFile!!.absolutePath
+                environment()["TMPDIR"] = directory.absolutePath
+            }.start()
+            process.set(vm)
+            val timeout = Thread {
+                try {
+                    if (!vm.waitFor(150, java.util.concurrent.TimeUnit.SECONDS)) vm.destroyForcibly()
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+            }.apply { start() }
+            try {
+                if (stopped) vm.destroy()
+                val qmp = Qmp(vm)
+                check(qmp.command("query-kvm").getJSONObject("return").getBoolean("enabled") == kvm)
+                val devices = qmp.command("query-memory-devices").getJSONArray("return")
+                memory.verify((0 until devices.length()).associate { index ->
+                    val item = devices.getJSONObject(index).getJSONObject("data")
+                    item.getString("id") to Pair(item.getLong("addr"), item.getLong("size"))
+                })
+                memory.unlink(directory)
+                qmp.command("cont")
+                while (!stopped && vm.isAlive && alive()) {
+                    if (serial.isFile) {
+                        val text = serial.readText()
+                        if ("reims: probe finished" in text || "=== init: done ===" in text || "panic(" in text) break
+                    }
+                    Thread.sleep(100)
+                }
+                val lines = if (serial.isFile) serial.readLines() else emptyList()
+                lines.filter { it.startsWith("reims: ") }.forEach { Log.i("HakiOSMetal", it) }
+                check(!stopped) { "自检已停止。" }
+                check(alive()) { "Vulkan 宿主或通信进程提前退出。" }
+                check(MetalMemory.verified(lines)) { "iOS 客体未完成计算和像素回读。" }
+            } catch (error: Exception) {
+                Log.e("HakiOSMetal", errorTail(errors, serial), error)
+                throw error
+            } finally {
+                process.compareAndSet(vm, null)
+                timeout.interrupt()
+                vm.destroy()
+                if (!vm.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) vm.destroyForcibly()
+            }
+        }
+        if (kvm) "KVM" else "TCG"
+    }
+
+    private fun prepareAssets(directory: File, ios: Boolean, metal: Boolean = false): File {
         val apk = File(context.applicationInfo.sourceDir)
         val install = "${apk.path}\n${apk.length()}\n${apk.lastModified()}"
         val cache = File(directory, "assets")
@@ -425,8 +497,8 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             version.writeText(install)
         }
         val names = mutableListOf("edk2-aarch64-code.fd", "edk2-arm-vars.fd", "vgabios-ramfb.bin", "loader.efi",
-            if (ios) "ios.bin" else "hello.bin")
-        if (ios) names.add("keymaps/en-us")
+            if (metal) "guest.bin" else if (ios) "ios.bin" else "hello.bin")
+        if (ios && !metal) names.add("keymaps/en-us")
         for (name in names) {
             if (stopped) return cache
             val asset = File(cache, name)
@@ -434,7 +506,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             asset.parentFile!!.mkdirs()
             val temporary = File.createTempFile("asset-", ".tmp", asset.parentFile)
             try {
-                context.assets.open("qemu/$name").use { input ->
+                context.assets.open(if (name == "guest.bin") "reims/guest.bin" else "qemu/$name").use { input ->
                     temporary.outputStream().use { input.copyTo(it, bufferSize = 1024 * 1024) }
                 }
                 Files.move(temporary.toPath(), asset.toPath(), StandardCopyOption.ATOMIC_MOVE)

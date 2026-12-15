@@ -50,6 +50,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
     val test = action(context.getString(R.string.xnu_self_test))
     val compatibility = action("兼容性自检")
     val metal = action("Metal → Vulkan 宿主自检").apply { if (!BuildConfig.METAL_HOST) visibility = GONE }
+    val guestMetal = action("iOS Metal 计算与绘制自检").apply { if (!BuildConfig.METAL_GUEST) visibility = GONE }
     val avf = action(context.getString(R.string.avf_probe))
     val forceSoftware = CheckBox(context).apply {
         text = "使用软件渲染（较慢）"
@@ -135,7 +136,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
             if (controls.visibility == VISIBLE) post { fullScroll(FOCUS_DOWN) }
         }
         controls.visibility = GONE
-        for (view in listOf(forceSoftware, compatibility, metal, test, avf)) controls.addView(view, row(8))
+        for (view in listOf(forceSoftware, compatibility, metal, guestMetal, test, avf)) controls.addView(view, row(8))
         column.addView(controls)
         message.visibility = GONE
     }
@@ -261,8 +262,9 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         test.isEnabled = idle && state != null && state.xnuIssue == null && !reviewing
         compatibility.isEnabled = idle
         metal.isEnabled = idle && !reviewing
+        guestMetal.isEnabled = idle && ready && state?.runtimeAvailable == true
         avf.isEnabled = idle && state != null && state.avfIssue == null && !reviewing
-        for (button in listOf(choose, install, start, secondary, cancel, compatibility, metal, test, avf)) {
+        for (button in listOf(choose, install, start, secondary, cancel, compatibility, metal, guestMetal, test, avf)) {
             button.alpha = if (button.isEnabled) 1f else .48f
         }
     }

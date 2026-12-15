@@ -1,6 +1,6 @@
 # reims-vgpu 接入实验
 
-**iOS 16.5 客体已通过 Metal 命令队列完成计算和离屏绘制，并从 Android Vulkan 宿主回读结果。** 实验在 Apple Silicon 的 Hypervisor.framework 中启动 XNU，通过 ADB 连接 Android。系统默认 Metal 设备仍为 `nil`，测试程序显式初始化驱动。APK 虚拟机的默认渲染路径保持原样。
+**iOS 16.5 客体已通过 Metal 命令队列完成计算和离屏绘制，并从 Android Vulkan 宿主回读结果。** 本文介绍在 Apple Silicon 的 Hypervisor.framework 中启动 XNU，通过 ADB 连接 Android 的测试方式。[APK 本机自检](android-metal.md)直接在 Android 上运行 QEMU 和 Vulkan 宿主，使用共享内存。系统默认 Metal 设备仍为 `nil`，测试程序显式初始化驱动。APK 虚拟机的默认渲染路径保持原样。
 
 ## 连接 Android 验证命令队列和回读
 
@@ -99,14 +99,14 @@ reims: probe finished
 ## 为什么不能直接装入 APK
 
 1. **系统版本与 CPU 架构。** [iDroid 的构建脚本](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/scripts/build-gpu.sh#L58-L114) 默认使用 arm64e 和 iOS 27.0。实验改用 arm64 和 16.5，并调整插件的最低版本和平台。16.5 缺少 `MTLTensorDomain` 与 `MTLLogStateErrorDomain`。这两处只用于已明确拒绝的接口，[兼容头](../tools/reims/domains.h)为其提供本地错误域字符串。新 GPU 的特性声明仍需按 iPhone X 和实际后端逐项核对。
-2. **内核接口。** [HakiOS 的显示驱动](../xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp) 默认发布名为 `sgx` 的空服务。[reims 的初始化路径](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/bundle/src/RgfxMetalDevice.mm) 先调用 IOGPU 父类，再打开 RGFX。实验路径已处理设备、上下文、资源与命令队列，仍需接入 Android 本机传输。只设置插件名会让系统尝试初始化一个尚不可用的设备。
+2. **内核接口。** [HakiOS 的显示驱动](../xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp) 默认发布名为 `sgx` 的空服务。[reims 的初始化路径](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/bundle/src/RgfxMetalDevice.mm) 先调用 IOGPU 父类，再打开 RGFX。两条测试路径已处理设备、上下文、资源与命令队列。只设置插件名会让系统尝试初始化一个尚不可用的设备。
 3. **地址空间。** [iDroid 的协议](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/kernel/gpu_link.h) 在 Android 进程之间传递 Unix 套接字消息和文件描述符。完整虚拟机中的 XNU 无法直接使用这些宿主描述符。需要在宿主侧持有它们，在客体侧只暴露已授权的共享页和偏移量。[HakiOS 的 GLES 环形队列](../xnuloader/bootstub/hkgpu.h) 有 6 个槽，共 960 KiB。[现有解码器](../apk/com.hakios.vm/app/src/main/cpp/guest_gpu.c) 不识别 RGFX 命令。iDroid 自带的 Adreno 840 记录中，协议版本为 3，共享区域为 1 GiB。这是样本的地址窗口，不能据此推定所有设备都要预分配 1 GiB 物理内存。
 4. **显示和同步。** [iDroid 的宿主](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/host/gpu-host.cpp) 还管理 IOSurface、共享事件和显示缓冲区。现有 GLES 自检无法验证 Vulkan 的扩展、特性、队列和内存要求。应以 [iDroid 锁定的源码和补丁](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/sources.lock) 构建并实际创建设备，记录拒绝原因。未通过时保留现有 GLES 和软件渲染路径。
 
 ## 后续接入的验收顺序
 
-1. 在 Android 虚拟机启动路径中连通控制区，按客户端映射已授权的资源页。保留独立宿主测试和双端命令队列测试。
-2. 补齐多会话、异步提交和完成通知相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属，处理断线、进程退出和等待超时。握手成功后才发布插件信息，并在系统扩展目录提供对应驱动。
+1. 在支持 KVM 的设备上复测 Android 本机自检，验证多队列并发、虚拟机暂停和恢复。
+2. 补齐多会话和跨进程共享相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属，处理断线、进程退出和等待超时。握手成功后才发布插件信息，并在系统扩展目录提供对应驱动。
 3. 在客体中让 `MTLCreateSystemDefaultDevice()` 返回真实设备。先验证计算结果及离屏渲染像素，再测试跨进程纹理、共享事件、IOSurface 和显示。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
 
 默认构建不向 APK 添加第三方驱动。集成时要分别核对 [HakiOS 的目录许可](../LICENSE)、[reims-vgpu 的许可](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/LICENSE) 和 [iDroid 的 GPU 实现](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/README.md)，保留组件边界和相应的源码及构建说明。

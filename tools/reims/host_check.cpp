@@ -52,9 +52,10 @@ struct Link {
     int socketFd = -1;
     int regionFd = -1;
     uint64_t regionSize = 0;
+    uint64_t client = 0, key = 0;
     Bytes answer;
 
-    explicit Link(const char *name, bool quiet = false)
+    explicit Link(const char *name, bool quiet = false, const Link *attach = nullptr)
     {
         sockaddr_un address{};
         address.sun_family = AF_UNIX;
@@ -72,6 +73,18 @@ struct Link {
         ucred peer{};
         socklen_t size = sizeof(peer);
         require(getsockopt(socketFd, SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 && peer.uid == getuid(), "host UID");
+        if (attach) {
+            linkabi::Request request{};
+            request.magic = linkabi::kMagic;
+            request.op = linkabi::kAttach;
+            request.client = attach->client;
+            request.key = attach->key;
+            require(!transact(request, {}).result, "attach completion channel");
+            timeval forever{};
+            require(setsockopt(socketFd, SOL_SOCKET, SO_RCVTIMEO, &forever, sizeof(forever)) == 0,
+                    "completion timeout");
+            return;
+        }
         exchange(linkabi::kHello);
         require(answer.size() == 48 + sizeof(RgfxDeviceInfo) + sizeof(RgfxVideoCaps) &&
                 !memcmp(answer.data(), "IGDV", 4) && readValue<uint32_t>(&answer[4]) == RGFX_VERSION &&
@@ -81,7 +94,9 @@ struct Link {
         regionSize = readValue<uint64_t>(&answer[8]);
         require(regionSize >= RGFX_ALLOCATIONS_OFFSET && regionSize <= (1ull << 32) &&
                 !(regionSize & (regionSize - 1)), "device region size");
-        exchange(linkabi::kOpen);
+        auto opened = exchange(linkabi::kOpen);
+        client = opened.client;
+        key = opened.key;
         struct stat st{};
         require(regionFd >= 0 && fstat(regionFd, &st) == 0 && st.st_size == static_cast<int64_t>(regionSize),
                 "device region descriptor");
@@ -302,6 +317,36 @@ static void execute(Link &link, Block &submit, Block &complete, uint64_t queue, 
     require(false, "completion timeout");
 }
 
+static linkabi::Reply forwardMethod(Link &link, const HkReimsMessage &m, linkabi::Request &request)
+{
+    require(m.inputs <= linkabi::kScalars && m.outputs <= linkabi::kScalars &&
+            m.bytes <= sizeof(m.data) && m.capacity <= sizeof(m.data), "message bounds");
+    request.magic = linkabi::kMagic;
+    request.op = linkabi::kMethod;
+    request.selector = m.selector;
+    request.scalars_in = m.inputs;
+    request.scalars_out = m.outputs;
+    request.struct_in_size = m.bytes;
+    request.struct_out_max = m.capacity;
+    std::copy_n(m.words, m.inputs, request.in);
+    auto reply = link.transact(request, Bytes(m.data, m.data + m.bytes));
+    require(reply.scalars_out <= m.outputs && link.answer.size() <= m.capacity &&
+            (!reply.map_size || m.selector == kRgfxAccelMethodAlloc), "relay reply");
+    return reply;
+}
+
+static void copyReply(HkReimsMessage &m, const linkabi::Reply &reply, const Bytes &answer)
+{
+    m.mapOffset = reply.map_offset;
+    m.mapSize = reply.map_size;
+    m.result = reply.result;
+    m.outputs = reply.scalars_out;
+    m.bytes = reply.struct_out_size;
+    std::copy_n(reply.out, m.outputs, m.words);
+    std::copy(answer.begin(), answer.end(), m.data);
+}
+
+#include "vm_bridge.hpp"
 #include "relay_queue.hpp"
 
 static int relay(Link &link)
@@ -312,8 +357,6 @@ static int relay(Link &link)
     uint64_t texture = 0;
     HkReimsMessage m{};
     while (hk_transfer(STDIN_FILENO, &m, sizeof(m), 0)) {
-        require(m.inputs <= linkabi::kScalars && m.outputs <= linkabi::kScalars &&
-                m.bytes <= sizeof(m.data) && m.capacity <= sizeof(m.data), "relay bounds");
         bool sync = false;
         switch (m.selector) {
         case kRgfxAccelMethodFeatures:
@@ -334,20 +377,8 @@ static int relay(Link &link)
             return 1;
         }
         linkabi::Request request{};
-        request.magic = linkabi::kMagic;
-        request.op = linkabi::kMethod;
-        request.selector = m.selector;
-        request.scalars_in = m.inputs;
-        request.scalars_out = m.outputs;
-        request.struct_in_size = m.bytes;
-        request.struct_out_max = m.capacity;
-        std::copy_n(m.words, m.inputs, request.in);
-        auto reply = link.transact(request, Bytes(m.data, m.data + m.bytes));
-        require(reply.scalars_out <= m.outputs && link.answer.size() <= m.capacity &&
-                (!reply.map_size || m.selector == kRgfxAccelMethodAlloc), "relay reply");
+        auto reply = forwardMethod(link, m, request);
         uint64_t producer = memory.update(link, request, reply);
-        m.mapOffset = reply.map_offset;
-        m.mapSize = reply.map_size;
         fprintf(stderr, "reims relay selector=%#x result=%#x input=%u output=%zu\n",
                 m.selector, reply.result, m.bytes, link.answer.size());
         if (!reply.result && m.selector == kRgfxAccelMethodSubmit && m.bytes >= sizeof(RgfxMsgHeader)) {
@@ -369,11 +400,7 @@ static int relay(Link &link)
                 texture = 0;
             }
         }
-        m.result = reply.result;
-        m.outputs = reply.scalars_out;
-        m.bytes = reply.struct_out_size;
-        std::copy_n(reply.out, m.outputs, m.words);
-        std::copy(link.answer.begin(), link.answer.end(), m.data);
+        copyReply(m, reply, link.answer);
         require(hk_transfer(STDOUT_FILENO, &m, sizeof(m), 1), "relay response");
         if (!m.result && sync)
             require(hk_send_changes(STDOUT_FILENO, &memory.mirror, producer), "host updates");
@@ -385,6 +412,7 @@ int main(int argc, char **argv)
 {
     require(argc == 3, "usage: host-check socket check.metallib");
     setvbuf(stdout, nullptr, _IONBF, 0);
+    if (!strcmp(argv[2], "--vm")) return runVm(argv[1]);
     bool bridge = !strcmp(argv[2], "--relay");
     Link link(argv[1], bridge);
     if (bridge) return relay(link);

@@ -2,7 +2,7 @@
 
 在带有 Metal 宿主的调试构建中打开「高级选项」，选择「Metal → Vulkan 宿主自检」。无需 KVM 或系统镜像。它会在应用私有目录启动独立的图形进程，执行计算和离屏绘制，读回结果并退出。自检不会改动 iOS 镜像、用户数据盘或启动时的渲染选择。
 
-本自检由 Android 客户端直接提交 RGFX 命令。[iOS 客体与 Android 联合测试](reims-vgpu.md)另行验证 XNU 客户端、显式创建 Metal 设备、命令队列和客体端的计算与像素回读。该实验通过 ADB 同步内存，APK 内的虚拟机还需接入本机共享内存和显示同步。
+带有客体测试镜像的构建还提供「iOS Metal 计算与绘制自检」。该入口使用导入的 iOS 16.5 系统盘，在 Android 本机启动 QEMU 和 XNU，运行真实的 Metal 测试程序。它只读挂载系统盘，不接入用户数据盘。优先使用 KVM，不可用时只为这项自检使用 TCG。正常启动 iOS 的要求保持原样。
 
 ## 在 Apple Silicon 上构建
 
@@ -24,6 +24,37 @@ cd apk/com.hakios.vm
 
 包内 `assets/reims/build.json` 记录来源、版本和各生成文件的摘要。上游项目的许可文本位于 `assets/reims/licenses/`。该构建供本地开发验证使用，对外分发前需另行核对所有依赖及源码交付要求。
 
+## 构建 Android 本机的客体自检
+
+需要带有当前 [XNU 客户端](../xnu/files/iokit/Kernel/MiniReims.h)的内核、一个包含 `assets/qemu/ios.bin` 的本地 HakiOS APK，以及按原有方式准备的 Android QEMU 运行时。构建脚本从已有 APK 提取启动程序和最小环境，为测试单独编译客体驱动，打包 `assets/reims/guest.bin`。脚本不会将 iOS 系统盘打入包内。指定实际的运行时目录和源 APK 路径，从仓库根目录执行。
+
+```sh
+kernel="$PWD/xnu-src/xnu-8796.121.2/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837"
+source_apk="$PWD/apk/com.hakios.vm/app/build/outputs/apk/p2-01/hakios-metal-host-debug.apk"
+runtime="$(mktemp -d)/metal"
+python3 -B tools/reims/build_host.py \
+  --ndk "$HOME/Library/Android/sdk/ndk/28.2.13676358" --out "$runtime" \
+  --guest-kernel "$kernel" --guest-apk "$source_apk"
+cd apk/com.hakios.vm
+./gradlew -PhakiosMetalRuntime="$runtime" -PhakiosQemuRuntime="$QEMU_RUNTIME" \
+  -PhakiosQemuKernel="$kernel" :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
+```
+
+需用本仓库新版 EFI 加载器，它识别 `opt/hakios/reims`。如常规 iOS 启动需要 GLES，沿用原有的 `-PhakiosGuestGpuRegistry` 参数。省略两个 `--guest-*` 参数将只构建宿主自检。
+
+### 共享内存和完成通知
+
+[Android 宿主适配](../tools/reims/android-region.patch)在本机测试时用应用私有目录下的稀疏文件承载 GPU 区域。只做宿主自检或使用 [HVF 联合测试](reims-vgpu.md)时，继续使用原有内存文件。[控制程序](../tools/reims/vm_bridge.hpp)通过同 UID 的本地套接字取得宿主文件描述符，比对文件系统设备号、inode、所有者及权限。另一个连接独立等待宿主队列完成通知，更新控制区的唤醒计数。Android 与客体直接读写同一组数据页，运行阶段无需 ADB 转发。
+
+[QEMU 启动器](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/QemuLauncher.kt)让虚拟机暂停启动，先用 QMP 核对两个内存设备的地址和大小，再删除共享文件的目录项并恢复运行。数据区跳过宿主保留的前 4 MiB，客体任务只映射授权的块。检测失败或超时会结束本次测试，清理子进程和临时目录。
+
+| 区域 | 客体物理起点 | 大小 |
+| --- | --- | --- |
+| 控制消息 | `0x2f0000000` | 2 MiB |
+| GPU 数据 | `0x300400000` | 宿主报告的区域大小减 4 MiB |
+
+目前这条路径验证单个 RGFX 会话和显式初始化的 Metal 设备。系统默认设备、SpringBoard 合成及应用显示仍需接入。API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连续启动、异步通知、缓冲区填充、计算和离屏绘制。尚未在提供 KVM 的 Android 真机上验证。
+
 ## 验证
 
 在选定设备上安装同一构建的主 APK 和测试 APK，然后运行以下命令。
@@ -35,7 +66,14 @@ adb shell am instrument -w -r -e metal true com.hakios.vm.test/com.hakios.vm.Lay
 adb logcat -d -s HakiOSMetal:I
 ```
 
-测试启动两个独立会话，每次使用新的缓存目录。[自检程序](../tools/reims/host_check.cpp)检查宿主 UID、协议版本、共享区域大小和映射范围，创建上下文、提交队列和完成队列。它加载由 Xcode 针对 iOS 16.5 编译的 [Metal 着色器](../tools/reims/check.metal)，收到对应的命令完成事件后检查以下内容。
+安装本机客体测试构建并导入 iOS 系统盘后，可以在高级选项中启动客体自检。下面的命令会连续启动两次，检查启动参数、队列创建和唤醒，以及 iOS 程序报告的计算结果、像素和保护值。日志会记录本次使用的 CPU 加速方式。
+
+```sh
+adb shell am instrument -w -r -e metal guest com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb logcat -d -s HakiOSMetal:I
+```
+
+独立宿主测试也启动两个独立会话，每次使用新的缓存目录。[自检程序](../tools/reims/host_check.cpp)检查宿主 UID、协议版本、共享区域大小和映射范围，创建上下文、提交队列和完成队列。它加载由 Xcode 针对 iOS 16.5 编译的 [Metal 着色器](../tools/reims/check.metal)，收到对应的命令完成事件后检查以下内容。
 
 | 检查 | 期望 |
 | --- | --- |

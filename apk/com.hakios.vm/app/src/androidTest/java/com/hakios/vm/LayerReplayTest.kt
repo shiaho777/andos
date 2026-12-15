@@ -59,7 +59,7 @@ class LayerReplayTest : Instrumentation() {
         launcherChecks = arguments?.getString("launcher") == "true"
         immersiveChecks = arguments?.getString("immersive") == "true"
         softwareChecks = arguments?.getString("software") == "true"
-        metalChecks = arguments?.getString("metal")?.also { require(it == "true" || it == "unsupported") }
+        metalChecks = arguments?.getString("metal")?.also { require(it in listOf("true", "unsupported", "guest")) }
         refreshCycle = arguments?.getString("refreshCycle")?.split(',')?.map {
             it.toInt().also { hz -> require(hz in 1..240) }
         }.orEmpty()
@@ -96,6 +96,7 @@ class LayerReplayTest : Instrumentation() {
                 launcherChecks -> "verifyLauncherChecks"
                 immersiveChecks -> "verifyImmersive"
                 softwareChecks -> "verifySoftwareScanout"
+                metalChecks == "guest" -> "verifyMetalGuest"
                 metalChecks != null -> "verifyMetalHost"
                 splitReplay -> "verifySplitWindow"
                 presentation -> "replayPresentation"
@@ -116,6 +117,10 @@ class LayerReplayTest : Instrumentation() {
                     check(failure is UnsupportedMetalDevice) { "Expected Vulkan device rejection, got $failure" }
                     verifySoftwareScanout()
                 }
+                metalChecks == "guest" -> repeat(2) {
+                    val mode = QemuLauncher(targetContext).verifyMetalGuest()
+                    android.util.Log.i("HakiOSMetal", "iOS GPU readback passed with $mode")
+                }
                 metalChecks == "true" -> repeat(2) { MetalHost.verify(targetContext) }
                 else -> replayFourLayerSwaps()
             }
@@ -128,6 +133,7 @@ class LayerReplayTest : Instrumentation() {
                 immersiveChecks -> "Immersive session and touch checks passed"
                 softwareChecks -> "Software scanout pixel checks passed"
                 metalChecks == "unsupported" -> "Vulkan device rejection and software scanout passed"
+                metalChecks == "guest" -> "iOS Metal queue, Vulkan readback and restart passed"
                 metalChecks == "true" -> "Metal host compute, render, readback and restart passed"
                 splitReference -> "Single-layer window reference replay passed"
                 splitReplay -> "Split window presentation replay passed"
