@@ -261,9 +261,18 @@ MTLFunctionConstantValues *vertexConstants(Bytes table)
     if (reflection) *reflection = nil;
     MTLRenderPipelineDescriptor *descriptor = [self newRenderPipelineDescriptorWithName:name error:error];
     if (!descriptor) return nil;
-    if ([descriptor.vertexFunction.name isEqualToString:@"fixed_vert_lph_gen"]) {
-        if (error) *error = pipelineError(@"Generic framebuffer read requires a specialized pipeline");
-        return nil;
+    BOOL generic = [descriptor.vertexFunction.name isEqualToString:@"fixed_vert_lph_gen"] &&
+                   [descriptor.fragmentFunction.name isEqualToString:@"fixed_frag_lph_cpf"];
+    if (generic) {
+        MTLPixelFormat format = descriptor.colorAttachments[0].pixelFormat;
+        BOOL needsFiveInputs = format == (MTLPixelFormat)550 &&
+                               descriptor.colorAttachments[1].pixelFormat == format &&
+                               descriptor.colorAttachments[2].pixelFormat != MTLPixelFormatInvalid;
+        if (format == MTLPixelFormatBGRA8Unorm || format == (MTLPixelFormat)551 ||
+            format == MTLPixelFormatBGRA10_XR_sRGB || needsFiveInputs) {
+            if (error) *error = pipelineError(@"This framebuffer format requires a specialized pipeline");
+            return nil;
+        }
     }
     id<MTLRenderPipelineState> state = [_device newRenderPipelineStateWithDescriptor:descriptor
         options:options reflection:reflection error:error];
@@ -272,6 +281,8 @@ MTLFunctionConstantValues *vertexConstants(Bytes table)
             if (!_reported)
                 fprintf(stderr, "reims: %s named pipeline created: %s\n", _framework.UTF8String, name.UTF8String);
             _reported = YES;
+            if (generic)
+                fprintf(stderr, "reims: %s generic pipeline created: %s\n", _framework.UTF8String, name.UTF8String);
             if (!_reportedRGB444 && descriptor.colorAttachments[0].pixelFormat == (MTLPixelFormat)542) {
                 fprintf(stderr, "reims: %s RGB8_444_2P pipeline created: %s\n", _framework.UTF8String, name.UTF8String);
                 _reportedRGB444 = YES;

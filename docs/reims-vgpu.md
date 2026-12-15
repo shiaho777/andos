@@ -34,7 +34,7 @@ open "$work/board/springboard.ppm"
 
 | 框架 | 渲染描述符 | 内嵌 Metal 函数库 | 测试实际创建的管线 |
 |---|---:|---:|---|
-| QuartzCore | 1,079 | 451 | `PBGRAXm_A2Xhf` |
+| QuartzCore | 1,079 | 451 | `PBGRAXm_A2Xhf` 和 17 条通用管线 |
 | RenderBox | 15 | 7 | `34105000000000:1`、`34121e00000000:1` |
 | ActivityRingsUI | 7 | 0 | 全部 7 个，包括 `ARUIRingsFillState` |
 
@@ -46,7 +46,19 @@ open "$work/board/springboard.ppm"
 
 在 `--springboard` 测试中，日志必须确认 QuartzCore 创建了命名管线。`--widgets` 还要求 RenderBox 创建命名管线、FitnessWidget 向 launchd 报到，并检查天气、日历和活动圆环的像素。即使命令缓冲区返回成功，宿主报告 `rt-refused-metal` 或缺少管线状态也会让测试失败。
 
-QuartzCore 使用 `fixed_vert_lph_gen` 的通用管线在测试中出现了后续请求超时。该路径可以读出描述符，创建命名状态时会要求框架改用特化版本。日志中仍可能出现 `Metal failed to load render pipeline`。如果回退也未能构建管线，测试会失败。
+### QuartzCore 通用管线
+
+QuartzCore 有 24 条管线使用 `fixed_vert_lph_gen` 和 `fixed_frag_lph_cpf`，每种格式各有双附件和三附件版本。在 Apple M4 Pro 上通过 API 35 ARM64 模拟器测试时，预编译第一条通用管线会让下一次创建请求超过客体的 10 秒等待时间。[Vulkan 宿主补丁](../tools/reims/quartz-on-demand.patch)保留创建状态时的着色器翻译和验证，让运行时在第一次绘制时创建这对着色器的 Vulkan 管线。其他着色器仍按原流程预编译。更新时需重新打包宿主和客体。
+
+`--pipelines` 验证 17 条通用管线可以创建 Metal 状态，另 7 条返回错误以便框架选择特化版本。以下限制仍然存在。
+
+| 需要特化的通用管线 | 原因 |
+|---|---|
+| BGRA8（80）的两个版本 | 首次绘制时仍会阻塞模拟器的队列 |
+| 扩展色域 sRGB（551、553）的四个版本 | 转换器尚未实现这两种颜色附件的读取 |
+| `Pb3a8Xmw_A3Xghfc` | 两个格式 550 的双平面附件和一个 R32Float 附件需要 5 个输入位置，当前后端只提供 4 个 |
+
+`--springboard` 和 `--widgets` 要求日志中出现桌面启动实际请求的 8 条通用管线的创建记录。只有上表的 7 条允许出现 `Metal failed to load render pipeline`。特化版本构建失败仍会中止测试。17 条通用管线首次绘制的耗时和像素结果仍需逐项验证。
 
 ### RenderBox 双平面颜色附件
 

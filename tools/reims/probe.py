@@ -343,6 +343,15 @@ def verify_rings(out):
 def verify_springboard(out, widgets=False):
     guest = (out / "guest.log").read_text(errors="replace")
     host = (out / "android.log").read_text(errors="replace")
+    generic = set(re.findall(r"reims: QuartzCore generic pipeline created: (\S+)", guest))
+    expected = {f"P{tag}Xm_A2Xghfc" for tag in ("0081", "L008", "L555", "LA88", "RGBA", "RGhA", "b3a8", "w30r")}
+    failures = set(re.findall(r"Metal failed to load render pipeline: pipeline=(\S+)", guest))
+    allowed = {f"P{tag}{suffix}" for tag in ("BGRA", "0551", "0553") for suffix in ("Xm_A2Xghfc", "Xmw_A3Xghfc")}
+    allowed.add("Pb3a8Xmw_A3Xghfc")
+    unexpected = failures - allowed
+    if expected - generic or unexpected:
+        raise RuntimeError(f"Missing QuartzCore states {sorted(expected - generic)}, "
+                           f"unexpected fallbacks {sorted(unexpected)}, see {out}")
     required = ["Darwin Bootstrapper Version", "MiniIOSurface: SpringBoard[", "MiniIOSurface: backboardd[",
                 "reims: QuartzCore named pipeline created:",
                 "hakios: the server has an accelerated renderer"]
@@ -412,13 +421,14 @@ def verify_android(out, pipelines=False):
     results = (out / "guest.log").read_text(errors="replace").splitlines()
     if pipelines:
         expected = ["reims: verified 1079 QuartzCore descriptors", "reims: verified 15 RenderBox descriptors",
+                    "reims: verified 17 QuartzCore generic states and 7 specialized fallbacks",
                     "reims: RenderBox RGB8_444_2P pipeline verified",
                     "reims: RGB444 fetch and reload verified across 2048 pixels",
                     "reims: verified 7 ActivityRingsUI descriptors", "reims: pipeline libraries verified"]
         if (any(results.count(line) != 1 for line in expected) or "pipeline refused:" in host or
                 "rt-refused-gap" in host or "rt-refused-metal" in host):
             raise RuntimeError(f"Metal pipeline library verification failed, see {out}")
-        print("Verified 1101 descriptors, named states, RGB444 framebuffer fetch and the QuartzCore fallback")
+        print("Verified 1101 descriptors, RGB444 framebuffer fetch, 17 QuartzCore generic states and 7 fallbacks")
     verify_panels(out, results)
     layouts = re.findall(r"reims host (size=\d+ alignment=\d+)", host)
     if (len(layouts) != 3 or [f"reims: texture {layout}" for layout in layouts] !=

@@ -1,0 +1,19 @@
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
+@@ -114,2 +114,3 @@
+     functions: Named,
++    compile_on_draw: bool,
+ }
+@@ -528,2 +529,6 @@
+         functions,
++        compile_on_draw: matches!(&descriptor.vertex, rt::StageSource::Function(v)
++            if v.function.info().name == "fixed_vert_lph_gen")
++            && matches!(&descriptor.fragment, Some(rt::StageSource::Function(f))
++                if f.function.info().name == "fixed_frag_lph_cpf"),
+     }))
+@@ -639,2 +644,5 @@
+     fn finish(&self) -> Result<(), String> {
++        if self.compile_on_draw {
++            return Ok(());
++        }
+         super::pipeline::finished(self.rt.finish_pipeline())

@@ -50,7 +50,7 @@ def build(work, args):
     run("xcrun", "-sdk", "iphoneos", "metal", "-target", "air64-apple-ios16.5",
         "-c", HERE / "check.metal", "-o", work / "check.air")
     run("xcrun", "-sdk", "iphoneos", "metallib", work / "check.air", "-o", assets / "check.metallib")
-    run("git", "apply", HERE / "android-region.patch", cwd=reims)
+    run("git", "apply", HERE / "android-region.patch", HERE / "quartz-on-demand.patch", cwd=reims)
     run("git", "apply", HERE / "rgb444-fetch.patch", cwd=work / "metal2vulkan")
     cxx = build_backend(work, reims, llvm, libs)
     compile_host(idroid, reims, cxx, work / "host.o")
