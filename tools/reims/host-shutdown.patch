@@ -1,0 +1,167 @@
+--- a/gpu/host/gpu-host.cpp
++++ b/gpu/host/gpu-host.cpp
+@@ -593,4 +593,12 @@
+   // One connection, to its end.
+   void serve(int fd) {
++    {
++      std::lock_guard<std::mutex> hold(shutdown_lock_);
++      if (stopping_) {
++        close(fd);
++        return;
++      }
++      connections_.insert(fd);
++    }
+     Client* client = nullptr;
+     auto peer = peers_.add(fd);
+@@ -719,5 +727,32 @@
+     }
+     if (client) detach(client);
++    std::lock_guard<std::mutex> hold(shutdown_lock_);
++    connections_.erase(fd);
+     close(fd);
++    if (connections_.empty()) drained_.notify_all();
++  }
++
++  bool release_device() {
++    {
++      std::unique_lock<std::mutex> hold(shutdown_lock_);
++      stopping_ = true;
++      for (int fd : connections_) shutdown(fd, SHUT_RDWR);
++      if (!drained_.wait_for(hold, std::chrono::seconds(1), [&] { return connections_.empty(); })) {
++        say("shutdown timeout: %zu connections still active", connections_.size());
++        return false;
++      }
++    }
++    {
++      std::lock_guard<std::mutex> hold(irq_lock_);
++      stop_service_ = true;
++      irq_changed_.notify_one();
++    }
++    service_.join();
++    rvg_graphics_device_release(device_);
++    device_ = nullptr;
++    region_ = nullptr;
++    rvg_write_counts();
++    say("device released");
++    return true;
+   }
+
+@@ -772,4 +807,6 @@
+   // SIGUSR1: where every client's rings stand, for a guest that waits and is not answered.
+   void dump() {
++    std::lock_guard<std::mutex> guard(shutdown_lock_);
++    if (stopping_) return;
+     {
+       std::lock_guard<std::mutex> hold(lock_);
+@@ -840,4 +877,6 @@
+     std::vector<uint8_t> reply;
+     bool done = false;
++    uint64_t retired_offset = 0;
++    uint64_t retired_size = 0;
+   };
+
+@@ -975,5 +1014,6 @@
+       {
+         std::unique_lock<std::mutex> hold(irq_lock_);
+-        irq_changed_.wait(hold, [&] { return raised_ != serviced; });
++        irq_changed_.wait(hold, [&] { return stop_service_ || raised_ != serviced; });
++        if (stop_service_) return;
+         serviced = raised_;
+       }
+@@ -1004,7 +1044,20 @@
+           }
+           if (h.type == RGFX_EVT_COMPLETE && present_answered(h.seqno, status_of(bytes))) continue;
+-          std::lock_guard<std::mutex> hold(lock_);
++          std::unique_lock<std::mutex> hold(lock_);
+           auto it = waiters_.find(h.seqno);
+           if (it != waiters_.end() && it->second.type == h.type) {
++            if (it->second.retired_size) {
++              uint64_t offset = it->second.retired_offset, size = it->second.retired_size;
++              waiters_.erase(it);
++              hold.unlock();
++              if (status_of(bytes) == RGFX_STATUS_OK) {
++                std::lock_guard<std::mutex> blocks(blocks_lock_);
++                give_block(offset, size);
++                say("deferred release completed at %#llx", (unsigned long long)offset);
++              } else {
++                say("deferred release refused at %#llx; block retained", (unsigned long long)offset);
++              }
++              continue;
++            }
+             it->second.reply = std::move(bytes);
+             it->second.done = true;
+@@ -1085,5 +1138,5 @@
+   template <typename Gone>
+   int32_t post(std::vector<uint8_t> message, uint32_t reply_type, std::vector<uint8_t>* reply,
+-               uint64_t* out_seqno, Gone gone) {
++               uint64_t* out_seqno, Gone gone, const RgfxBlockRelease* retire = nullptr) {
+     const uint64_t data = RGFX_CONTROL_RING_DATA_SIZE;
+     uint64_t seqno;
+@@ -1133,4 +1186,10 @@
+       const bool is_gone = gone();
+       hold.lock();
++      if (retire && !waiter.done) {
++        waiter.retired_offset = retire->offset;
++        waiter.retired_size = retire->size;
++        say("context %u: deferred release at %#llx", retire->context, (unsigned long long)retire->offset);
++        return kIOReturnNotReady;
++      }
+       if (is_gone && !waiter.done) {
+         r = kIOReturnAborted;
+@@ -1643,9 +1702,9 @@
+         // surface it shows until it is told another: a release that waits while one is shown has
+         // the display show none (the framebuffer's surfaces go as the panel is turned off).
+-        bool asked = false;
+-        post(bytes_of(release), RGFX_EVT_COMPLETE, &reply, nullptr, [&] {
+-          if (!asked) asked = present_none("a block's release waits", release.offset);
++        int32_t result = post(bytes_of(release), RGFX_EVT_COMPLETE, &reply, nullptr, [&] {
++          present_none("a block's release waits", release.offset);
+           return false;
+-        });
++        }, &release);
++        if (result == kIOReturnNotReady) return kIOReturnSuccess;
+         if (status_of(reply) != RGFX_STATUS_OK) {
+           say("context %u: the release of the block at %#llx was answered %u; it stays held",
+@@ -3312,4 +3371,9 @@
+   std::vector<uint8_t> posted_scratch_;  // reused by service_loop's note_posted()
+   std::thread service_;
++  bool stop_service_ = false;
++  std::mutex shutdown_lock_;
++  std::condition_variable drained_;
++  std::unordered_set<int> connections_;
++  bool stopping_ = false;
+   uint64_t consumed_ = 0;  // the control completion ring's count (the service thread's)
+
+@@ -3418,5 +3482,5 @@
+ // signal's default action did: the app sends one where the host has not answered in time (Gpu's
+ // start and probe), and a quiesce then could wait on a device creation that does not end.
+-static std::atomic<bool> started{false};
++static std::atomic<Host*> started{nullptr};
+
+ static void exit_on_sigterm() {
+@@ -3434,14 +3498,14 @@
+     while (sigwait(&set, &sig) != 0 || sig != SIGTERM) {
+     }
+-    if (!started.load()) {
++    Host* active = started.load();
++    if (!active) {
+       fprintf(stderr, "gpu-host: SIGTERM before the host started: exiting\n");
+       _exit(0);
+     }
+     fprintf(stderr, "gpu-host: SIGTERM: quiescing, then exiting\n");
+-    // Within the app's wait before it kills the host (Kernel.HOST_EXIT_MS, 3 s), so that the
+-    // runtime's last write of its pipeline cache, at the quiesce's end, is not cut off.
++    bool released = active->release_device();
+     bool clean = rvg_quiesce_for_exit(2500);
+     fprintf(stderr, "gpu-host: quiesced (%s)\n", clean ? "clean" : "not clean");
+-    _exit(0);
++    _exit(released && clean ? 0 : 1);
+   }).detach();
+ }
+@@ -3602,5 +3666,5 @@
+   if (relay && !display.start(mode_width, mode_height, relay)) relay = nullptr;
+   if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
+-  started.store(true);
++  started.store(&host);
+   std::thread([dump_set] {
+     for (int sig;;)

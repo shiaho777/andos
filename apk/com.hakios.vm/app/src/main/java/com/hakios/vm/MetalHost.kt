@@ -9,6 +9,18 @@ import java.util.concurrent.TimeUnit
 
 internal class UnsupportedMetalDevice(detail: String) : IllegalStateException(detail)
 
+private const val RELEASED = "gpu-host: device released"
+private const val QUIESCED = "gpu-host: quiesced (clean)"
+
+internal fun checkMetalShutdown(status: Int?, lines: Sequence<String>) {
+    val events = lines.filter { it.startsWith(RELEASED) || it.startsWith("gpu-host: quiesced (") }.take(3).toList()
+    check(status != null) { "Vulkan 宿主未能按时退出，已强制停止。" }
+    check(status == 0) { "Vulkan 宿主退出异常（退出码 $status）。" }
+    check(events == listOf(RELEASED, QUIESCED)) {
+        "Vulkan 宿主未确认设备释放和正常退出，请检查日志并更新 Metal 运行时。"
+    }
+}
+
 internal fun metalBridgeError(lines: Sequence<String>): String {
     val line = lines.firstOrNull { it.startsWith("reims rpc failure=") }
     return when (line?.substringAfter("failure=")?.substringBefore(' ')) {
@@ -31,6 +43,7 @@ internal class MetalHost private constructor(private val directory: File, privat
     val socket = directory.resolve("gpu.sock")
     private val log = directory.resolve("host.log")
     private val host = start("libhakios_metal_host.so", log, socket.absolutePath)
+    private var ready = false
 
     private fun start(name: String, output: File, vararg arguments: String): Process =
         ProcessBuilder(libraries.resolve(name).absolutePath, *arguments)
@@ -48,8 +61,10 @@ internal class MetalHost private constructor(private val directory: File, privat
     private fun awaitReady() {
         val deadline = SystemClock.elapsedRealtime() + 25_000
         while (host.isAlive && SystemClock.elapsedRealtime() < deadline) {
-            if (socket.exists() && log.useLines { lines -> lines.any { it.contains("listening on ${socket.absolutePath}") } })
+            if (socket.exists() && log.useLines { lines -> lines.any { it.contains("listening on ${socket.absolutePath}") } }) {
+                ready = true
                 return
+            }
             Thread.sleep(50)
         }
         if (host.isAlive) error("Vulkan 设备初始化超时。")
@@ -84,24 +99,33 @@ internal class MetalHost private constructor(private val directory: File, privat
         }
     }
 
-    private fun stop(child: Process) {
-        if (!child.isAlive) return
+    private fun stop(child: Process, seconds: Long = 3): Int? {
+        if (!child.isAlive) return child.exitValue()
         child.destroy()
         try {
-            if (!child.waitFor(3, TimeUnit.SECONDS)) {
-                child.destroyForcibly()
-                child.waitFor(1, TimeUnit.SECONDS)
-            }
+            if (child.waitFor(seconds, TimeUnit.SECONDS)) return child.exitValue()
+            child.destroyForcibly()
+            child.waitFor(1, TimeUnit.SECONDS)
         } catch (interrupted: InterruptedException) {
             child.destroyForcibly()
             Thread.currentThread().interrupt()
         }
+        return null
     }
 
     override fun close() {
-        stop(host)
+        val status = stop(host, 10)
         log.useLines { lines ->
-            lines.filterNot { it.contains("rt-diag") }.take(30).forEach { Log.i("HakiOSMetal", it.take(1024)) }
+            val trace = lines.filterNot { it.contains("rt-diag") }
+            if (!ready) {
+                trace.take(30).forEach { Log.i("HakiOSMetal", it.take(1024)) }
+                return@useLines
+            }
+            var count = 0
+            checkMetalShutdown(status, trace.onEach {
+                if (count++ < 30 || it.startsWith(RELEASED) || it.startsWith("gpu-host: quiesced (") ||
+                    it.startsWith("gpu-host: shutdown timeout:")) Log.i("HakiOSMetal", it.take(1024))
+            })
         }
     }
 
@@ -122,8 +146,8 @@ internal class MetalHost private constructor(private val directory: File, privat
                     val memory = MetalMemory.parse(ready)
                     memory.checkFiles(directory)
                     val result = action(MetalVm(directory, memory, ::failure))
+                    failure()?.let { error(it) }
                     if (verifySessions) {
-                        failure()?.let { error(it) }
                         check(MetalMemory.verifiedSessions(trace.readLines())) {
                             "Metal 多进程队列、共享事件或资源回收验证失败。"
                         }

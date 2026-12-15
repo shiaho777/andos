@@ -26,7 +26,7 @@ open "$work/board/springboard.ppm"
 
 等待时每隔约 30 秒保存一张 `widgets-pending.ppm`，供超时后排查。若卡片一直空白，检查 `guest.log` 中的 `killing extension hanging on launch`。若文字被截断，确认已重新构建 Metal 启动镜像，启用了[全帧重绘](android-metal.md#天气和日历小组件)。通过后查看 `springboard.ppm` 核对文字。HVF 使用客体时钟，显示的日期可能与宿主不同。
 
-测试在截图后结束虚拟机，宿主可能报告 `quiesced (not clean)`。可在输出目录的 `guest.log` 和 `android.log` 核对。此项未覆盖 Android 本机 KVM 启动、交互、长时间运行或正常关机。
+测试在截图后结束虚拟机。转发器与 Vulkan 宿主都必须以 0 退出，且 `android.log` 中应依次出现 `gpu-host: device released` 和 `gpu-host: quiesced (clean)`。旧版宿主需[重新构建并打包](android-metal.md#核对-vulkan-宿主退出)。可在输出目录的 `guest.log` 和 `android.log` 核对。此项未覆盖 Android 本机 KVM 启动、交互、长时间运行或正常关机。
 
 ## 连接 Android 验证命令队列和回读
 

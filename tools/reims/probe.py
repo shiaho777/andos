@@ -62,6 +62,7 @@ def prepare(work, archives, vulkan=False):
         for patch in sorted(series.glob("*.patch")):
             run("git", "apply", "--whitespace=nowarn", patch, cwd=source)
     run("git", "apply", HERE / "pipeline-label.patch", cwd=idroid)
+    run("git", "apply", HERE / "host-shutdown.patch", cwd=idroid)
     return idroid, reims
 
 
@@ -212,7 +213,7 @@ def android_link(args, work, idroid, reims):
 export HOME=$PWD TMPDIR=$PWD LD_LIBRARY_PATH=$PWD
 ./libhakios_metal_host.so -v @{name} >host.log 2>&1 </dev/null &
 host=$!
-trap 'kill "$host" 2>/dev/null; wait "$host" 2>/dev/null; cat host.log >&2' EXIT
+trap 'result=$?; kill "$host" 2>/dev/null || result=1; wait "$host" || result=1; cat host.log >&2; exit "$result"' EXIT
 i=0
 until grep -q 'listening on @{name}' host.log; do
     kill -0 "$host" 2>/dev/null && [ "$i" -lt 250 ] || exit 1
@@ -235,12 +236,16 @@ done
             finally:
                 local.close()
                 try:
-                    relay.wait(timeout=5)
+                    relay.wait(timeout=12)
                 except subprocess.TimeoutExpired:
                     relay.kill()
                     relay.wait()
             if relay.returncode:
                 raise RuntimeError(f"Android relay exited with {relay.returncode}, see {log}")
+            shutdown = [line for line in log.read_text(errors="replace").splitlines()
+                        if line.startswith(("gpu-host: device released", "gpu-host: quiesced ("))]
+            if shutdown != ["gpu-host: device released", "gpu-host: quiesced (clean)"]:
+                raise RuntimeError(f"Vulkan host did not confirm device release and clean shutdown, see {log}")
     finally:
         run(*adb, "shell", "rm", "-rf", remote)
     if args.springboard:
@@ -303,8 +308,6 @@ def verify_springboard(out, widgets=False):
         rgb = panel.read()
     if len(rgb) != 1125 * 2436 * 3 or len(set(zip(rgb[::48], rgb[1::48], rgb[2::48]))) < 512:
         raise RuntimeError(f"Missing or insufficiently varied SpringBoard pixels in {image}")
-    if "quiesced (not clean)" in host:
-        print("Warning: the Vulkan host reported an unclean shutdown after capture", file=sys.stderr)
     print(f"Verified {frames[1]} SpringBoard frames and {len(completions)} Vulkan completions. Capture in {image}")
 
 

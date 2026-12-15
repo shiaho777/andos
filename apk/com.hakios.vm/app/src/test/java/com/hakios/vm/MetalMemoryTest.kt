@@ -4,6 +4,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MetalMemoryTest {
+    private val release = "gpu-host: device released"
+    private val clean = "gpu-host: quiesced (clean)"
+
+    @Test fun hostReleasesTheDeviceBeforeQuiescing() {
+        val lines = List(80) { "trace $it" } + listOf(release, "reims-vgpu: build", clean)
+        checkMetalShutdown(0, lines.asSequence())
+        for (status in listOf(null, 1, 137)) {
+            assertThrows(IllegalStateException::class.java) { checkMetalShutdown(status, lines.asSequence()) }
+        }
+    }
+
+    @Test fun rejectsMissingOrInconsistentShutdownRecordsEvenOnExitZero() {
+        for (lines in listOf(emptyList(), listOf(clean), listOf(release), listOf(clean, release),
+            listOf(release, "gpu-host: quiesced (not clean)"), listOf(release, clean, clean))) {
+            assertThrows(IllegalStateException::class.java) { checkMetalShutdown(0, lines.asSequence()) }
+        }
+    }
+
     private val ready = "reims vm ready 12616466432 2097152 12889096192 1069547520 4194304"
 
     @Test fun bridgeFailuresAfterStartupKeepTheirCause() {
