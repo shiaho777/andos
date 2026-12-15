@@ -1,0 +1,51 @@
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
+index a5f0d50..ff97401 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
+@@ -516,2 +516,26 @@ fn make(
+     let (rt, lease) = naming_functions(named, || taking.made(WITH_DESCRIPTOR, made))?;
++    let compile_on_draw = matches!(&descriptor.vertex, rt::StageSource::Function(v)
++            if v.function.info().name == "fixed_vert_lph_gen")
++            && matches!(&descriptor.fragment, Some(rt::StageSource::Function(f))
++                if f.function.info().name == "fixed_frag_lph_cpf");
++    if compile_on_draw && colors.0[0] == PixelFormat::BGRA8Unorm as u32 {
++        let count = colors.0.iter().filter(|&&format| format != 0).count();
++        let mode = if device.facts().vendor_id != 0x106b {
++            "on-demand"
++        } else {
++            match rt.try_finish_cached() {
++                Ok(true) => "cached",
++                Ok(false) => "miss",
++                Err(error) => return Err(refused(error.to_string())),
++            }
++        };
++        eprintln!("reims: QuartzCore BGRA attachments={count} mode={mode}");
++        if mode == "miss" {
++            return Err(NsErrorText {
++                domain: "HakiOSPipelineCache".into(),
++                code: 1,
++                description: "QuartzCore BGRA pipeline requires driver compilation".into(),
++            });
++        }
++    }
+     super::precision::noted(WITH_DESCRIPTOR, rt.precision_notes());
+@@ -529,6 +553,3 @@ fn make(
+         functions,
+-        compile_on_draw: matches!(&descriptor.vertex, rt::StageSource::Function(v)
+-            if v.function.info().name == "fixed_vert_lph_gen")
+-            && matches!(&descriptor.fragment, Some(rt::StageSource::Function(f))
+-                if f.function.info().name == "fixed_frag_lph_cpf"),
++        compile_on_draw,
+     }))
+diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
+index 1ab5156..5c4c2a5 100644
+--- a/crates/reims-vgpu/src/graphics/decode/mod.rs
++++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
+@@ -7764,2 +7764,7 @@ pub(crate) fn compile_pipeline<P: Platform>(
+             Ok(match device.new_render_pipeline_state_full(&desc) {
++                Err(e) if e.domain == "HakiOSPipelineCache" && e.code == 1 => {
++                    let mut result = refused(e.description);
++                    result.reflection.flags |= 1 << 31;
++                    result
++                }
+                 Ok(Some(pipeline)) => {

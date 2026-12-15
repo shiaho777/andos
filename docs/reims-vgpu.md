@@ -34,7 +34,7 @@ open "$work/board/springboard.ppm"
 
 | 框架 | 渲染描述符 | 内嵌 Metal 函数库 | 测试实际创建的管线 |
 |---|---:|---:|---|
-| QuartzCore | 1,079 | 451 | `PBGRAXm_A2Xhf` 和 22 条通用管线 |
+| QuartzCore | 1,079 | 451 | `PBGRAXm_A2Xhf` 和 22 至 24 条通用管线 |
 | RenderBox | 15 | 7 | `34105000000000:1`、`34121e00000000:1` |
 | ActivityRingsUI | 7 | 0 | 全部 7 个，包括 `ARUIRingsFillState` |
 
@@ -50,9 +50,25 @@ open "$work/board/springboard.ppm"
 
 QuartzCore 有 24 条管线使用 `fixed_vert_lph_gen` 和 `fixed_frag_lph_cpf`，每种格式各有双附件和三附件版本。在 Apple M4 Pro 上通过 API 35 ARM64 模拟器测试时，预编译第一条通用管线会让下一次创建请求超过客体的 10 秒等待时间。[Vulkan 宿主补丁](../tools/reims/quartz-on-demand.patch)保留创建状态时的着色器翻译和验证，让运行时在第一次绘制时创建这对着色器的 Vulkan 管线。其他着色器仍按原流程预编译。更新时需重新打包宿主和客体。
 
-`--pipelines` 验证 22 条通用管线可以创建 Metal 状态，包括格式 551 和 553 各自的双附件和三附件版本。BGRA8（80）的两个版本首次绘制仍会阻塞模拟器队列，加载器返回错误以便框架选择特化版本。
+`--pipelines` 对 24 条通用管线逐一请求 Metal 状态。其中 22 条必须成功，包括格式 551 和 553 各自的双附件和三附件版本。BGRA8（80）的两个版本由 [Vulkan 宿主](../tools/reims/quartz-cache.patch)根据设备和缓存状态分别决定。
 
-`--springboard` 和 `--widgets` 要求日志中出现桌面启动实际请求的 9 条通用管线的创建记录，包括 `P0551Xm_A2Xghfc`。只有 BGRA8 的两个版本允许出现 `Metal failed to load render pipeline`。特化版本构建失败仍会中止测试。22 条通用管线首次绘制的耗时和像素结果仍需逐项验证。
+`--springboard` 和 `--widgets` 要求日志中出现桌面启动实际请求的 9 条非 BGRA8 通用管线的创建记录，包括 `P0551Xm_A2Xghfc`，另须核对 BGRA8 双附件版的处理结果。只有 BGRA8 且宿主确认缓存不可用时才允许出现 `Metal failed to load render pipeline`。特化版本构建失败仍会中止测试。
+
+### BGRA8 首次绘制
+
+API 35 ARM64 模拟器在 Apple M4 Pro 上使用 KosmicKrisp。跟踪 `PBGRAXm_A2Xghfc` 的首次绘制时，带输入附件和不带输入附件的两次 `vkCreateGraphicsPipelines` 在 180 秒的观察期内均未返回，客体等待上限为 10 秒。禁用 Vulkan 编译优化也未能让桌面在时限内启动。
+
+客体会把双附件版和三附件版都交给宿主。`android.log` 中的 `QuartzCore BGRA attachments=2` 或 `attachments=3` 记录对应决策。
+
+| 模式 | 行为 |
+|---|---|
+| `on-demand` | 非 Apple GPU 与其他通用管线一样，在首次绘制时编译 |
+| `cached` | Apple GPU（Vulkan 厂商 ID `0x106b`）可直接使用已有管线，或驱动无需编译即可创建所需的主图形管线 |
+| `miss` | Apple GPU 需要编译或仍在创建管线，让 QuartzCore 选择特化版本 |
+
+[运行时](../tools/reims/pipeline-cache.patch)查询时设置 `VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT`，检查默认光栅状态下的拓扑、输入附件和纹理缓冲区变体。其他 Vulkan 错误仍会导致测试失败。[宿主](../tools/reims/host-cache.patch)只识别专用的缓存未命中标记，记录 `render pipeline requires compilation` 并在向客体回复前清除该标记。更新时需一起重新构建宿主、客体驱动和 APK。
+
+本次模拟器冷启动中两个版本均为 `miss`，22 条通用管线成功创建，另外两条回退。临时测试构建在同一设备上强制使用 `on-demand` 时，24 条管线均成功创建 Metal 状态。该测试没有验证非 Apple GPU 上的实际首次绘制，也没有验证这两条通用管线的完整像素输出。运行 `python3 -B tools/reims/test_bgra.py` 可离线检查两种附件数量的决策、创建与回退记录是否相符。
 
 ### 扩展色域 sRGB 颜色附件
 

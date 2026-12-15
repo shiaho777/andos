@@ -1,0 +1,13 @@
+--- a/gpu/host/gpu-host.cpp
++++ b/gpu/host/gpu-host.cpp
+@@ -1907,3 +1907,9 @@
+             memcpy(&reflection, reply.data(), sizeof reflection);
+-            if (reflection.status != RGFX_PIPELINE_OK) {
++            constexpr uint32_t kCompileRequired = 1u << 31;
++            if (type == RGFX_CMD_RENDER_PIPELINE_CREATE && reflection.status == RGFX_PIPELINE_REFUSED &&
++                reflection.flags == kCompileRequired) {
++              say("render pipeline requires compilation: client %s", c.name.c_str());
++              reflection.flags = 0;
++              memcpy(reply.data(), &reflection, sizeof reflection);
++            } else if (reflection.status != RGFX_PIPELINE_OK) {
+               pipeline_refused(c.name, type, struct_in, size, reflection.status);

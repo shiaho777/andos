@@ -65,6 +65,7 @@ def prepare(work, archives, vulkan=False):
             run("git", "apply", "--whitespace=nowarn", patch, cwd=source)
     run("git", "apply", HERE / "pipeline-label.patch", cwd=idroid)
     run("git", "apply", HERE / "host-shutdown.patch", cwd=idroid)
+    run("git", "apply", HERE / "host-cache.patch", cwd=idroid)
     return idroid, reims
 
 
@@ -347,9 +348,28 @@ def verify_rings(out):
     print(f"Verified ActivityRingsUI pixels across {counts[b'E']} empty and {counts[b'F']} filled textures")
 
 
+def verify_bgra(guest, host, pipelines):
+    modes = re.findall(r"reims: QuartzCore BGRA attachments=(\d+) mode=(\S+)", host)
+    created = re.findall(r"reims: QuartzCore generic pipeline created: (PBGRA\S+)", guest)
+    fallback = "reims: QuartzCore specialized fallback: " if pipelines else "Metal failed to load render pipeline: pipeline="
+    failed = re.findall(re.escape(fallback) + r"(PBGRA\S+)", guest)
+    names = {"2": "PBGRAXm_A2Xghfc", "3": "PBGRAXmw_A3Xghfc"}
+    if any(n not in names or mode not in ("cached", "miss", "on-demand") for n, mode in modes):
+        raise RuntimeError("Unexpected QuartzCore BGRA pipeline decision")
+    if sorted(created) != sorted(names[n] for n, mode in modes if mode != "miss"):
+        raise RuntimeError("QuartzCore BGRA pipeline creation disagrees with the Vulkan host")
+    if (sorted(failed) != sorted(names[n] for n, mode in modes if mode == "miss") or
+            len(failed) != host.count("gpu-host: render pipeline requires compilation:")):
+        raise RuntimeError("QuartzCore BGRA fallback without a matching Vulkan cache miss")
+    if (pipelines and sorted(created + failed) != sorted(names.values())) or names["2"] not in created + failed:
+        raise RuntimeError("Missing QuartzCore BGRA pipeline request")
+    return len(failed)
+
+
 def verify_springboard(out, widgets=False):
     guest = (out / "guest.log").read_text(errors="replace")
     host = (out / "android.log").read_text(errors="replace")
+    verify_bgra(guest, host, False)
     generic = set(re.findall(r"reims: QuartzCore generic pipeline created: (\S+)", guest))
     expected = {f"P{tag}Xm_A2Xghfc" for tag in ("0081", "0551", "L008", "L555", "LA88", "RGBA", "RGhA", "b3a8", "w30r")}
     failures = set(re.findall(r"Metal failed to load render pipeline: pipeline=(\S+)", guest))
@@ -427,9 +447,11 @@ def verify_android(out, pipelines=False):
     host = log.read_text(errors="replace")
     results = (out / "guest.log").read_text(errors="replace").splitlines()
     if pipelines:
+        misses = verify_bgra("\n".join(results), host, True)
+        states = 24 - misses
         expected = ["reims: verified 1079 QuartzCore descriptors", "reims: verified 15 RenderBox descriptors",
                     "reims: QuartzCore generic pipeline created: Pb3a8Xmw_A3Xghfc",
-                    "reims: verified 22 QuartzCore generic states and 2 specialized fallbacks",
+                    f"reims: verified {states} QuartzCore generic states and {misses} specialized fallbacks",
                     "reims: RenderBox RGB8_444_2P pipeline verified",
                     "reims: RGB444 fetch and reload verified across 2048 pixels",
                     "reims: five input attachments verified across 1024 pixels",
@@ -442,7 +464,8 @@ def verify_android(out, pipelines=False):
         if (any(results.count(line) != 1 for line in expected) or "pipeline refused:" in host or
                 "rt-refused-gap" in host or "rt-refused-metal" in host):
             raise RuntimeError(f"Metal pipeline library verification failed, see {out}")
-        print("Verified 1101 descriptors, RGB444, five-input XR and XR sRGB fetch, 22 QuartzCore generic states and 2 fallbacks")
+        print("Verified 1101 descriptors, RGB444, five-input XR and XR sRGB fetch, "
+              f"{states} QuartzCore generic states and {misses} fallbacks")
     verify_panels(out, results)
     layouts = re.findall(r"reims host (size=\d+ alignment=\d+)", host)
     if (len(layouts) != 3 or [f"reims: texture {layout}" for layout in layouts] !=

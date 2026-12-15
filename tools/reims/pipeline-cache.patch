@@ -1,0 +1,80 @@
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 3595888..a44c7b9 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -2736,3 +2736,3 @@ impl RenderCompiled {
+             (true, Some(word_cells)) => self.found(word_cells, (class, raster), || {
+-                self.make_twin(class, raster, inputs)
++                self.make_twin(class, raster, inputs, false)
+             }),
+@@ -2840,3 +2840,3 @@ impl RenderCompiled {
+     ) -> Result<vk::Pipeline, Error> {
+-        let plain = self.make(self.stages_of(inputs, false), class, raster, inputs)?;
++        let plain = self.make(self.stages_of(inputs, false), class, raster, inputs, false)?;
+         let (_, Some(cells)) = self.cells_of(inputs) else {
+@@ -2844,3 +2844,3 @@ impl RenderCompiled {
+         };
+-        let make = || self.make_twin(class, raster, inputs);
++        let make = || self.make_twin(class, raster, inputs, false);
+         match self.ahead(cells, (class, raster), make) {
+@@ -3004,5 +3004,6 @@ impl RenderCompiled {
+         inputs: bool,
++        cache_only: bool,
+     ) -> Result<vk::Pipeline, Error> {
+         let began = host_time();
+-        let made = self.make(self.stages_of(inputs, true), class, raster, inputs)?;
++        let made = self.make(self.stages_of(inputs, true), class, raster, inputs, cache_only)?;
+         self.core
+@@ -3026,2 +3027,3 @@ impl RenderCompiled {
+         inputs: bool,
++        cache_only: bool,
+     ) -> Result<vk::Pipeline, Error> {
+@@ -3167,2 +3169,5 @@ impl RenderCompiled {
+         let mut info = vk::GraphicsPipelineCreateInfo::default();
++        if cache_only {
++            info.flags |= vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
++        }
+         // Against the render pass object of its formats where the device renders through them, else
+@@ -3220,3 +3225,3 @@ impl RenderCompiled {
+         });
+-        if made.is_err() {
++        if made.is_err() && !cache_only {
+             eprintln!("metal2vulkan: pipeline not made: {}", described());
+@@ -3543,2 +3548,37 @@ impl RenderPipelineState {
+
++    #[doc(hidden)]
++    pub fn try_finish_cached(&self) -> Result<bool, Error> {
++        let compiled = &self.inner.compiled;
++        let primary = compiled.class(vk::PrimitiveTopology::TRIANGLE_LIST);
++        for inputs in [true, false] {
++            if !inputs && compiled.bare.is_none() {
++                break;
++            }
++            let (plain, twin) = compiled.cells_of(inputs);
++            for (words, cells) in std::iter::once((false, plain)).chain(twin.map(|t| (true, t))) {
++                let named = compiled.named.map(|class| (class, &cells.named));
++                for (class, main) in std::iter::once((primary, &cells.primary)).chain(named) {
++                    let make = || {
++                        let raster = Raster::default();
++                        if words {
++                            compiled.make_twin(class, raster, inputs, true)
++                        } else {
++                            compiled.make(compiled.stages_of(inputs, false), class, raster, inputs, true)
++                        }
++                    };
++                    match main.make_ahead(make) {
++                        Ok(Some(nanos)) => compiled.core.counters.finished(nanos),
++                        Ok(None) if main.made.get().is_some() => {}
++                        Ok(None) | Err(Error::Vulkan {
++                            result: vk::Result::PIPELINE_COMPILE_REQUIRED,
++                            ..
++                        }) => return Ok(false),
++                        Err(error) => return Err(error),
++                    }
++                }
++            }
++        }
++        Ok(true)
++    }
++
+     /// No Metal counterpart: the consumer's tag for the state, which a lost device's fault report
