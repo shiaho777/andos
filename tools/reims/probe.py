@@ -260,7 +260,7 @@ done
         verify_android(args.out, args.pipelines)
 
 
-def check_board_shaders(disk, pipelines_only=False):
+def check_board_shaders(disk, pipelines_only=False, widgets=False):
     shaders = {
         "Frameworks/QuartzCore.framework": "d7cdaaaf3e496bbed67ca83193075e2e0f040aee6567a278587cd81dbd5c4eb9",
         "Frameworks/MetalPerformanceShaders.framework/Frameworks/MPSImage.framework":
@@ -270,17 +270,25 @@ def check_board_shaders(disk, pipelines_only=False):
         "PrivateFrameworks/SiriUICore.framework":
             "8238c879231e88a6f538ff1c963a18879fa6039990e673046876ea1043d4bd17",
     }
+    rings = "PrivateFrameworks/ActivityRingsUI.framework"
+    if pipelines_only or widgets:
+        shaders[rings] = "5004c343f2bd79f4683cca92e5ab84164249f3f124c2255140b9a21176056e1e"
     container = apfs.Container(disk)
     try:
         volume = container.volumes()[0]
         for framework, expected in shaders.items():
-            if framework in ("Frameworks/QuartzCore.framework", "PrivateFrameworks/RenderBox.framework"):
-                for name in ("pipelines.desc", "functions"):
-                    path = f"System/Library/{framework}/default.pipelinelib/{name}"
-                    if not volume.lookup(path):
-                        raise ValueError(f"Missing {path}. Rebuild the iOS 16.5 system disk")
+            if framework == rings:
+                files = ("ARUIPrecompiledPipeline.pipelinelib/pipelines.desc",)
+            elif framework in ("Frameworks/QuartzCore.framework", "PrivateFrameworks/RenderBox.framework"):
+                files = ("default.pipelinelib/pipelines.desc", "default.pipelinelib/functions")
             elif pipelines_only:
                 continue
+            else:
+                files = ()
+            for name in files:
+                path = f"System/Library/{framework}/{name}"
+                if not volume.lookup(path):
+                    raise ValueError(f"Missing {path}. Rebuild the iOS 16.5 system disk")
             path = f"System/Library/{framework}/default.metallib"
             entry = volume.lookup(path)
             if not entry:
@@ -303,13 +311,18 @@ def verify_springboard(out, widgets=False):
     if widgets:
         required.extend(["MiniIOSurface: chronod[", "reims: RenderBox named pipeline created:",
                          "[ok] Weather and Calendar content visible for three frames"])
-        failed.extend(["userabort: chronod[", "userabort: WeatherWidget[", "userabort: CalendarWidget",
+        if not re.search(r"com\.apple\.Fitness\.FitnessWidget\.[^\n]+extension checked in as alive", guest):
+            raise RuntimeError(f"FitnessWidget did not check in, see {out}")
+        failed.extend(["userabort: chronod[", "userabort: FitnessWidget[",
+                       "userabort: WeatherWidget[", "userabort: CalendarWidget",
                        "userabort: sleepd[", "userabort: geod[", "userabort: navd[",
                        "RenderBox: unable to load pipeline library", "RenderBox: unable to find default.metallib"])
     frames = re.search(r"\[ok\] SpringBoard submitted (\d+) display frames", guest)
     if (not frames or int(frames[1]) < 3 or any(item not in guest for item in required) or
             any(item in guest for item in failed)):
         raise RuntimeError(f"SpringBoard could not present accelerated frames, see {out}")
+    if "rt-refused-metal" in host or "a draw with no pipeline state set" in host:
+        raise RuntimeError(f"Metal runtime refused a command, see {out / 'android.log'}")
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+)", host)
     if (len(completions) < 3 or host.count("reims host completed ") != len(completions) or
             len({c[0] for c in completions}) != len(completions) or
@@ -353,10 +366,10 @@ def verify_android(out, pipelines=False):
     results = (out / "guest.log").read_text(errors="replace").splitlines()
     if pipelines:
         expected = ["reims: verified 1079 QuartzCore descriptors", "reims: verified 15 RenderBox descriptors",
-                    "reims: pipeline libraries verified"]
+                    "reims: verified 7 ActivityRingsUI descriptors", "reims: pipeline libraries verified"]
         if any(results.count(line) != 1 for line in expected) or "pipeline refused:" in host:
             raise RuntimeError(f"Metal pipeline library verification failed, see {out}")
-        print("Verified 1094 descriptors, named states and unsupported pipeline fallbacks")
+        print("Verified 1101 descriptors, named states and unsupported pipeline fallbacks")
     verify_panels(out, results)
     layouts = re.findall(r"reims host (size=\d+ alignment=\d+)", host)
     if (len(layouts) != 3 or [f"reims: texture {layout}" for layout in layouts] !=
@@ -498,7 +511,7 @@ def main():
     if args.springboard and not args.android:
         parser.error("SpringBoard tests require --android SERIAL")
     if args.springboard or args.pipelines:
-        check_board_shaders(args.system_disk, args.pipelines)
+        check_board_shaders(args.system_disk, args.pipelines, args.widgets)
     args.out.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="hakios-reims-") as tmp:
         work = Path(tmp)

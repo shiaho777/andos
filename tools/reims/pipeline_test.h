@@ -13,10 +13,10 @@
 - (id<HKTestPipelineLibrary>)newPipelineLibraryWithFilePath:(NSString *)path error:(NSError **)error;
 @end
 
-static BOOL checkLibrary(id<HKTestPipelineDevice> device, NSString *framework, NSUInteger count,
+static BOOL checkLibrary(id<HKTestPipelineDevice> device, NSString *framework, NSString *archive, NSUInteger count,
                          NSString *pipeline, NSString *fallback, NSString *vertex, NSString *fragment)
 {
-    NSString *path = [NSString stringWithFormat:@"/System/Library/%@.framework/default.pipelinelib", framework];
+    NSString *path = [NSString stringWithFormat:@"/System/Library/%@.framework/%@.pipelinelib", framework, archive];
     NSError *error = nil;
     id<HKTestPipelineLibrary> library = [device newPipelineLibraryWithFilePath:path error:&error];
     if (library.device != device || library.pipelineNames.count != count ||
@@ -39,6 +39,14 @@ static BOOL checkLibrary(id<HKTestPipelineDevice> device, NSString *framework, N
             printf("reims: could not resolve %s %s\n", name.UTF8String, failure.description.UTF8String ?: "");
             return NO;
         }
+        if ([framework.lastPathComponent isEqualToString:@"ActivityRingsUI"] && ![name isEqualToString:pipeline]) {
+            id<MTLRenderPipelineState> state = [library newRenderPipelineStateWithName:name options:0
+                                                                          reflection:NULL error:&failure];
+            if (state.device != device || failure) {
+                printf("reims: could not create %s %s\n", name.UTF8String, failure.description.UTF8String ?: "");
+                return NO;
+            }
+        }
     }
     MTLRenderPipelineDescriptor *a = [library newRenderPipelineDescriptorWithName:pipeline error:NULL];
     a.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
@@ -46,7 +54,8 @@ static BOOL checkLibrary(id<HKTestPipelineDevice> device, NSString *framework, N
     if (b.colorAttachments[0].pixelFormat != MTLPixelFormatBGRA8Unorm ||
         ![b.vertexFunction.name isEqualToString:vertex] || ![b.fragmentFunction.name isEqualToString:fragment]) return NO;
     error = nil;
-    if ([library newRenderPipelineStateWithName:fallback options:0 reflection:NULL error:&error] || !error) return NO;
+    if (fallback && ([library newRenderPipelineStateWithName:fallback options:0 reflection:NULL error:&error] || !error))
+        return NO;
     error = nil;
     id<MTLRenderPipelineState> state = [library newRenderPipelineStateWithName:pipeline options:0
                                                                   reflection:NULL error:&error];
@@ -62,10 +71,12 @@ static BOOL checkPipelineLibraries(id<MTLDevice> metal)
         NSError *error = nil;
         if ([device newPipelineLibraryWithFilePath:path error:&error] || !error) return NO;
     }
-    if (!checkLibrary(device, @"Frameworks/QuartzCore", 1079, @"PBGRAXm_A2Xhf", @"PBGRAXm_A2Xghfc",
+    if (!checkLibrary(device, @"Frameworks/QuartzCore", @"default", 1079, @"PBGRAXm_A2Xhf", @"PBGRAXm_A2Xghfc",
                       @"fixed_vert_lph_spc", @"fixed_frag_lph_cph")) return NO;
-    if (!checkLibrary(device, @"PrivateFrameworks/RenderBox", 15, @"34105000000000:1", @"34121e00000000:1",
+    if (!checkLibrary(device, @"PrivateFrameworks/RenderBox", @"default", 15, @"34105000000000:1", @"34121e00000000:1",
                       @"uber_vertex", @"uber_fragment")) return NO;
+    if (!checkLibrary(device, @"PrivateFrameworks/ActivityRingsUI", @"ARUIPrecompiledPipeline", 7,
+                      @"ARUIRingsEmptyState", nil, @"vertex_shader", @"fragment_emptycolor")) return NO;
     printf("reims: pipeline libraries verified\n");
     return YES;
 }

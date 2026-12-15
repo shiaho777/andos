@@ -46,7 +46,7 @@ cd apk/com.hakios.vm
 
 要在 Android 本机启动 SpringBoard，或运行 [HVF 联合测试](reims-vgpu.md#用-android-vulkan-绘制-springboard)，还需添加 `--springboard-root "$PWD/userland/root"`，生成单独的 `assets/reims/springboard.bin`。
 
-新版客体驱动会从系统盘读取 QuartzCore 和 RenderBox 的 `default.pipelinelib`。请保留两套库的 `pipelines.desc`、`functions` 和同级框架中的 `default.metallib`。用[管线库专项测试](reims-vgpu.md#验证-metal-管线库)核对描述符和回退行为。设备上的 `guest.log` 会分别记录每个库首次创建成功的命名管线。
+新版客体驱动会从系统盘读取 QuartzCore 和 RenderBox 的 `default.pipelinelib`。请保留两套库的 `pipelines.desc`、`functions` 和同级框架中的 `default.metallib`。用[管线库专项测试](reims-vgpu.md#验证-metal-管线库)核对描述符和回退行为。FitnessWidget 还会读取 ActivityRingsUI 的 `ARUIPrecompiledPipeline.pipelinelib/pipelines.desc`。这个库直接引用框架自己的着色器。桌面测试会检查宿主日志中的 `rt-refused-metal`，以识别命令缓冲区已完成但部分绘制被拒绝的情况。
 
 ### 共享内存和完成通知
 
@@ -97,7 +97,7 @@ API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连�
 
 使用上面的 `--springboard-root` 构建选项。在单独的工作目录按项目说明运行 `make fetch` 和 `SHARE=1 make images`，保留原有系统盘和用户数据。导入更新后的 `userland/system.apfs`，在提供 KVM 的设备上打开「高级选项」，点「使用 Metal 启动 iOS（实验）」。普通启动的自动选择和手动软件渲染保持原样。
 
-系统盘应包含 iOS 16.5 20F66 的 QuartzCore、MPSImage、SiriUICore 和 RenderBox 四个框架的 `default.metallib`。SpringBoard 初始化 Siri 界面时会加载 SiriUICore，小组件服务使用 RenderBox。缺少 RenderBox 时，服务会反复崩溃，因此新版 Metal 启动镜像会提前提示更新系统盘。旧盘可继续普通启动。系统盘内容变化会改变 SHA-256，新镜像使用独立的用户数据盘。同一系统镜像的普通启动与 Metal 启动共用数据盘。
+系统盘应包含 iOS 16.5 20F66 的 QuartzCore、MPSImage、SiriUICore、RenderBox 和 ActivityRingsUI 五个框架的 `default.metallib`。若要验证活动圆环，需更新系统盘和客体驱动，保留 `System/Library/PrivateFrameworks/ActivityRingsUI.framework/default.metallib`（50,648 字节）。SpringBoard 初始化 Siri 界面时会加载 SiriUICore，小组件服务使用 RenderBox。缺少 RenderBox 时，服务会反复崩溃，因此新版 Metal 启动镜像会提前提示更新系统盘。旧盘可继续普通启动。系统盘内容变化会改变 SHA-256，新镜像使用独立的用户数据盘。同一系统镜像的普通启动与 Metal 启动共用数据盘。
 
 QEMU 与 Android Vulkan 宿主在同一台设备上运行。加载器从 `opt/hakios/reims` 获取启动开关。Metal 控制区和数据区与只读系统盘映射可同时使用，系统盘映射失败时重试 VirtIO 块设备。Android 从共享帧缓冲读取 iOS 合成的结果，沿用现有的输入、网络、暂停和保存流程。启动器只有在确认原生 Metal 启动参数、加速渲染器、GPU 完成通知、SpringBoard 启动和首帧输出后才报告就绪。
 

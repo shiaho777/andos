@@ -113,6 +113,17 @@ class MetalMemoryTest {
         }
     }
 
+    @Test fun boardRejectsUnboundDrawsEvenWhenCommandBuffersComplete() {
+        val log = listOf("gpu-host: listening on /tmp/gpu.sock", "reims host completed id=3 seq=4 status=0 error=0")
+        for (line in listOf("drawIndexedPrimitives: a draw with no pipeline state set",
+                "degradation counts: " + " ".repeat(600) + "rt-refused-metal 18")) {
+            val failure = assertThrows(IllegalStateException::class.java) {
+                verifyBoardPipelines((log + line).asSequence())
+            }
+            assertTrue(failure.message.orEmpty().contains(line.takeLast(24)))
+        }
+    }
+
     @Test fun requiresNativeBootAndAllGuestResults() {
         fun frame(index: Int) = "reims: IOSurface GPU frame $index verified"
         fun startClient(index: Int) = listOf("reims: device=RgfxMetalDevice name=GPU",

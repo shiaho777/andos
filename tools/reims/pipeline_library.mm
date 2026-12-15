@@ -97,9 +97,11 @@ MTLFunctionConstantValues *vertexConstants(Bytes table)
 
 - (BOOL)indexFunctions
 {
+    Bytes table = item((Bytes)_descriptors.bytes, Functions);
+    if (!word(table)) return !_archive;
+    if (!_archive) return NO;
     Bytes base = (Bytes)_archive.bytes;
     uint32_t offset = word(base + 32);
-    Bytes table = item((Bytes)_descriptors.bytes, Functions);
     for (uint32_t i = 0; i < word(table); ++i) {
         Bytes spec = item(table, i);
         NSString *entry = textAt(item(spec + word(spec + 3), 0));
@@ -189,18 +191,22 @@ MTLFunctionConstantValues *vertexConstants(Bytes table)
     }
     _data = archiveFile([path stringByAppendingPathComponent:@"pipelines.desc"], error);
     if (!_data) return nil;
-    NSData *archive = archiveFile([path stringByAppendingPathComponent:@"functions"], error);
-    if (!archive) return nil;
+    bool rings = matches(_data, 1704, @"8881a99ae48f0a54dfd697f7076f39da2595007b8104053750709529ebc364e5");
+    NSData *archive = nil;
+    if (!rings) {
+        archive = archiveFile([path stringByAppendingPathComponent:@"functions"], error);
+        if (!archive) return nil;
+    }
     bool quartz = matches(_data, 1593060, @"a6a43ffb97c3461389c71437d5dd16e42fa2ac3f3ed826340c3802407bda27bb") &&
                   matches(archive, 3584636, @"1cb383a63bce78f486ceb41c4b91d93c58e570a27efd0a14863caa5e69fcbe91");
     bool renderBox = matches(_data, 5348, @"5de1f34e0ab919b376c1d82e9fb67b3f72d7d0b2a9ee548b067705356a918dd0") &&
                      matches(archive, 158384, @"6d84b728fbe095778b66e4f46ee77c3c0943dc54fcd1142e32521d7b98d3438f");
-    if (!quartz && !renderBox) {
+    if (!quartz && !renderBox && !rings) {
         if (error) *error = pipelineError(@"Unknown Metal pipeline archive");
         return nil;
     }
     Bytes root = (Bytes)_data.bytes;
-    _framework = quartz ? @"QuartzCore" : @"RenderBox";
+    _framework = quartz ? @"QuartzCore" : renderBox ? @"RenderBox" : @"ActivityRingsUI";
     NSString *filename = textAt(item(item(item(root, Libraries), 0), 0));
     NSString *shader = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:filename];
     _device = device;

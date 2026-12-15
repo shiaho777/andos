@@ -6,7 +6,7 @@
 
 在 Apple Silicon 上运行 XNU 和 iOS 的 launchd、backboardd、SpringBoard，Android 端运行 Vulkan 宿主。HVF 通过 ADB 转发 Metal 命令，XNU 将渲染结果送到显示缓冲，测试工具从中保存主屏幕截图。Android 应用的普通启动仍用原来的渲染选项。也可以使用[本机 Metal 启动入口](android-metal.md#用-metal-启动-ios)。
 
-1. 在独立的构建目录按项目说明准备 iOS 16.5 20F66 系统文件。运行 `make fetch` 和 `SHARE=1 make images`。已有镜像请先保留原件。新版文件清单保留 QuartzCore、MetalPerformanceShaders 内的 MPSImage 和私有框架 SiriUICore、RenderBox 的 `default.metallib`。这四个库都留在系统盘中。旧系统盘缺少其中一个库时，联合测试会在启动前提示重新构建。
+1. 在独立的构建目录按项目说明准备 iOS 16.5 20F66 系统文件。运行 `make fetch` 和 `SHARE=1 make images`。已有镜像请先保留原件。新版文件清单保留 QuartzCore、MetalPerformanceShaders 内的 MPSImage 和私有框架 SiriUICore、RenderBox、ActivityRingsUI 的 `default.metallib`。测试会在启动前检查所需的库。`--widgets` 和 `--pipelines` 需要 ActivityRingsUI，普通 `--springboard` 可继续使用已有的四库系统盘。
 2. 按 [Android 客体镜像构建说明](android-metal.md)构建，在 `build_host.py` 的两个 `--guest-*` 参数后加上 `--springboard-root "$PWD/userland/root"`。生成的 `assets/reims/springboard.bin` 包含独立的系统启动环境和签名驱动，保留原有的 launchd 服务清单。使用生成的运行时构建调试 APK。
 3. 在仓库根目录运行以下命令，替换设备序列号和实际 APK 路径。
 
@@ -30,23 +30,30 @@ open "$work/board/springboard.ppm"
 
 ## 验证 Metal 管线库
 
-将上面的 `--springboard` 换成 `--pipelines`，另选一个新输出目录。该命令编译当前源码中的客体驱动和[管线库测试](../tools/reims/pipeline_test.h)，沿用 APK 中的 Android Vulkan 宿主。测试读取 iOS 16.5 20F66 系统盘中的两套 `default.pipelinelib`。启动桌面时则使用 APK 内的驱动，修改驱动后需重新打包。
+将上面的 `--springboard` 换成 `--pipelines`，另选一个新输出目录。该命令编译当前源码中的客体驱动和[管线库测试](../tools/reims/pipeline_test.h)，沿用 APK 中的 Android Vulkan 宿主。测试读取 iOS 16.5 20F66 系统盘中的三套管线库。启动桌面时则使用 APK 内的驱动，修改驱动后需重新打包。
 
 | 框架 | 渲染描述符 | 内嵌 Metal 函数库 | 测试实际创建的管线 |
 |---|---:|---:|---|
 | QuartzCore | 1,079 | 451 | `PBGRAXm_A2Xhf` |
 | RenderBox | 15 | 7 | `34105000000000:1` |
+| ActivityRingsUI | 7 | 0 | 全部 7 个，包括 `ARUIRingsFillState` |
 
-[加载器](../tools/reims/pipeline_library.mm)先按文件长度和 SHA-256 核对成对的 `pipelines.desc` 与 `functions`。仅接受表中两个已验证的版本。描述文件内的函数名、管线名、函数定义和渲染描述符分别位于第 1、3、5、7 号表，编号从零开始。客体 Metal 框架负责解码渲染描述符。驱动按函数引用查找同目录框架的 `default.metallib` 或读取 `functions` 中对应的 MTLB。两个已验证的存档中，MTLB 按函数定义的顺序紧密排列，RenderBox 的三个 `uber_vertex` 变体没有内嵌库，需要从描述文件读取整数常量进行特化。禁用运行时编译时，驱动拒绝缺少现成实现且尚未缓存的特化请求。Vulkan 后端仍需翻译 Metal 程序。
+[加载器](../tools/reims/pipeline_library.mm)按长度和 SHA-256 核对 `pipelines.desc`，仅接受表中的三个版本。QuartzCore 和 RenderBox 的 `default.pipelinelib` 还需要核对配套的 `functions`。ActivityRingsUI 的 `ARUIPrecompiledPipeline.pipelinelib` 没有这个文件，所有函数直接来自框架的 `default.metallib`。
 
-测试遍历全部 1,094 个名称，检查顶点和片元函数类型、颜色附件以及重复读取时的描述符独立性。每套库各创建一个代表性管线状态。测试还检查文件缺失、长度正确但摘要错误、名称不存在、请求计算管线、禁止特化和两种不支持的渲染状态。成功时 `guest.log` 会出现 `reims: pipeline libraries verified`。这项测试没有逐条绘制全部管线。
+描述文件内的函数名、管线名、函数定义和渲染描述符分别位于第 1、3、5、7 号表，编号从零开始。客体 Metal 框架负责解码渲染描述符。驱动按函数引用查找同目录框架的 `default.metallib` 或读取 `functions` 中对应的 MTLB。两份 `functions` 文件中，MTLB 按函数定义的顺序紧密排列，RenderBox 的三个 `uber_vertex` 变体没有内嵌库，需要从描述文件读取整数常量进行特化。禁用运行时编译时，驱动拒绝缺少现成实现且尚未缓存的特化请求。Vulkan 后端仍需翻译 Metal 程序。
 
-在 `--springboard` 测试中，日志必须确认 QuartzCore 创建了命名管线。`--widgets` 还要求 RenderBox 创建命名管线并检查天气、日历像素。以下两种情况会返回错误，让系统框架改用其他管线。
+测试遍历全部 1,101 个名称，检查顶点和片元函数类型、颜色附件以及重复读取时的描述符独立性。表中最后一列列出了实际创建的状态。测试还检查文件缺失、长度正确但摘要错误、名称不存在、请求计算管线、禁止特化和两种不支持的渲染状态。成功时 `guest.log` 会出现 `reims: pipeline libraries verified`。这项测试没有逐条绘制全部管线。
+
+在 `--springboard` 测试中，日志必须确认 QuartzCore 创建了命名管线。`--widgets` 还要求 RenderBox 创建命名管线、FitnessWidget 向 launchd 报到，并检查天气、日历像素。即使命令缓冲区返回成功，宿主报告 `rt-refused-metal` 或缺少管线状态也会让测试失败。以下两种情况会返回错误，让系统框架改用其他管线。
 
 - QuartzCore 使用 `fixed_vert_lph_gen` 的通用管线在测试中出现了后续请求超时。该路径可以读出描述符，创建命名状态时会要求框架改用特化版本。日志中仍可能出现单条 `Metal failed to load render pipeline`。如果回退也未能构建管线，测试会失败。
 - RenderBox 的 `34121e00000000:1` 从双平面颜色附件读取已有像素。当前转换器拒绝在这种情况下使用格式 542。驱动让 RenderBox 回退，保留其他绘制中双平面纹理的使用。
 
-API 35 ARM64 模拟器上的 HVF 小组件测试记录了 98 帧和 130 次成功的命令完成回报。两套库都创建了命名管线，天气和日历显示了内容。宿主日志仍出现了 `a draw with no pipeline state set`，表示有索引绘制被拒绝。命令完成回报不能证明每次绘制都已执行。Android 本机 TCG 测试在 169 帧后保存成功，截图时两张卡片仍为占位，日志确认两套库都已加载，只有 QuartzCore 记录了命名管线创建成功。
+### 活动圆环的索引绘制
+
+用同一份含 ActivityRingsUI 着色器的系统盘对照验证。原加载器会因缺少 `functions` 返回空管线，宿主只打印一次 `a draw with no pipeline state set`，但汇总计数为 `rt-refused-metal 18`。在测试中跟踪命令队列，修复后 12 次使用 180 个索引、3 次使用 6 个索引、3 次使用 42 个索引的绘制都绑定了管线，宿主未再报告拒绝。
+
+Mac HVF 连接 API 35 ARM64 模拟器的 Vulkan 宿主，两次冷启动分别提交 139 帧和 150 帧，收到 168 次和 180 次成功的命令完成回报。两次都验证了天气和日历内容。默认桌面没有显示活动圆环，这项验证不覆盖圆环的最终像素。
 
 ## 连接 Android 验证命令队列和回读
 
