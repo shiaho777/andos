@@ -31,6 +31,13 @@ main(int argc, char **argv, char **envp)
 		printf("disk-stage0: mounting HakiOS bootstrap failed: %s\n", strerror(errno));
 		return 1;
 	}
+	struct stat st;
+	if (stat("/redwood/lib/Extensions/reims-graphics.bundle", &st) == 0 &&
+	    mount("bindfs", "/System/Library/Extensions", MNT_RDONLY | MNT_UNION,
+	    (void *)"/private/preboot/redwood/lib/Extensions") != 0) {
+		printf("disk-stage0: mounting Metal driver failed: %s\n", strerror(errno));
+		return 1;
+	}
 	printf("disk-stage0: mounted the iOS system disk\n");
 	execve(init_argv[0], init_argv, envp);
 	printf("disk-stage0: starting init failed: %s\n", strerror(errno));

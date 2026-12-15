@@ -473,7 +473,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 lines.filter { it.startsWith("reims: ") }.forEach { Log.i("HakiOSMetal", it) }
                 check(!stopped) { "自检已停止。" }
                 check(alive()) { "Vulkan 宿主或通信进程提前退出。" }
-                check(MetalMemory.verified(lines)) { "iOS 客体未完成计算和像素回读。" }
+                check(MetalMemory.verified(lines)) { "iOS 客体未通过默认 Metal 设备、计算和像素回读验证。" }
             } catch (error: Exception) {
                 Log.e("HakiOSMetal", errorTail(errors, serial), error)
                 throw error

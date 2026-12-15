@@ -50,7 +50,8 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
         fun verified(lines: List<String>) =
             lines.any { it.startsWith("cmdline: ") && "hk_reims=2" in it.split(' ') } &&
                 lines.any { it.startsWith("reims: device=RgfxMetalDevice ") } &&
-                listOf("queue created", "blit verified", "1024 compute results verified",
+                listOf("default=RgfxMetalDevice registry verified", "queue created",
+                    "blit verified", "1024 compute results verified",
                     "1024 pixels and 2048 guard words verified", "probe finished").all { "reims: $it" in lines }
     }
 }

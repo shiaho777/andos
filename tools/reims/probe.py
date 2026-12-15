@@ -83,6 +83,12 @@ def build_host(idroid, reims, ndk, out):
 
 
 def build_guest(idroid, reims, sdk16, bootstrap, work):
+    userland = ROOT / "userland"
+    mini = userland / "libmini"
+    run("xcrun", "clang", *TARGET, "-isysroot", sdk16, "-static", "-Os", "-nostdlib",
+        "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-I", mini, "-Wl,-e,_start",
+        "-Wl,-pagezero_size,0x100000000", "-o", bootstrap / "sbin/launchd",
+        userland / "src/disk_stage0.c", mini / "mini.c", mini / "start.S")
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
     source = reims / "guest/bundle/src"
     flags = ["xcrun", "clang++", *TARGET, "-isysroot", sdk, "-std=c++17", "-Os",
@@ -99,7 +105,7 @@ def build_guest(idroid, reims, sdk16, bootstrap, work):
     files = sorted(source.glob("*.cpp")) + sorted(source.glob("*.mm"))
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         objects = list(pool.map(compile_source, files))
-    bundle = bootstrap / "redwood/lib" / BUNDLE
+    bundle = bootstrap / "redwood/lib/Extensions" / BUNDLE
     bundle.mkdir(parents=True)
     binary = bundle / "reims-graphics"
     frameworks = ["-framework", "Foundation", "-framework", "Metal", "-framework", "IOKit"]
@@ -128,12 +134,12 @@ def unpack_bootstrap(apk, bootstrap, work):
     print("XNU SHA-256", hashlib.sha256(kernel).hexdigest())
     (work / "kernel").write_bytes(kernel)
     (work / "boot.apfs").write_bytes(ramdisk)
-    for name in ("dev", "private", "system"):
+    for name in ("dev", "private", "system", "sbin"):
         (bootstrap / name).mkdir(parents=True)
     container = apfs.Container(work / "boot.apfs")
     try:
         volume = container.volumes()[0]
-        for name in ("sbin/launchd", "redwood/sbin/init", "redwood/etc/var.skel",
+        for name in ("redwood/sbin/init", "redwood/etc/var.skel",
                      "redwood/bin/hello_dyn", "redwood/bin/child"):
             entry = volume.lookup(name)
             if not entry:
@@ -223,11 +229,12 @@ done
     if len({c[0] for c in completions}) != 3 or [c[1:] for c in completions] != [
             (str(i), "0", "0") for i in (1, 2, 3)]:
         raise RuntimeError(f"Unexpected command completions {completions}, see {log}")
-    expected = ["reims: blit verified", "reims: 1024 compute results verified",
+    expected = ["reims: default=RgfxMetalDevice registry verified",
+                "reims: blit verified", "reims: 1024 compute results verified",
                 "reims: 1024 pixels and 2048 guard words verified"]
     if not all(line in guest.splitlines() for line in expected):
-        raise RuntimeError(f"Missing iOS GPU readback, see {args.out}")
-    print("Verified iOS texture lifecycle, three Vulkan completions and guest readback")
+        raise RuntimeError(f"Missing iOS default device or GPU readback, see {args.out}")
+    print("Verified iOS default device, texture lifecycle, three Vulkan completions and guest readback")
 
 
 def run_guest(work, bootstrap, disk, out, link, kernel):

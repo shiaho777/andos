@@ -26,7 +26,7 @@ cd apk/com.hakios.vm
 
 ## 构建 Android 本机的客体自检
 
-需要带有当前 [XNU 客户端](../xnu/files/iokit/Kernel/MiniReims.h)的内核、一个包含 `assets/qemu/ios.bin` 的本地 HakiOS APK，以及按原有方式准备的 Android QEMU 运行时。构建脚本从已有 APK 提取启动程序和最小环境，为测试单独编译客体驱动，打包 `assets/reims/guest.bin`。脚本不会将 iOS 系统盘打入包内。指定实际的运行时目录和源 APK 路径，从仓库根目录执行。
+需要带有当前 [XNU 客户端](../xnu/files/iokit/Kernel/MiniReims.h)的内核、一个包含 `assets/qemu/ios.bin` 的本地 HakiOS APK，以及按原有方式准备的 Android QEMU 运行时。构建脚本从已有 APK 提取 init 和最小环境，为测试单独编译启动程序、客体驱动和探针，打包 `assets/reims/guest.bin`。脚本不会将 iOS 系统盘打入包内。指定实际的运行时目录和源 APK 路径，从仓库根目录执行。
 
 ```sh
 kernel="$PWD/xnu-src/xnu-8796.121.2/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837"
@@ -53,7 +53,7 @@ cd apk/com.hakios.vm
 | 控制消息 | `0x2f0000000` | 2 MiB |
 | GPU 数据 | `0x300400000` | 宿主报告的区域大小减 4 MiB |
 
-目前这条路径验证单个 RGFX 会话和显式初始化的 Metal 设备。系统默认设备、SpringBoard 合成及应用显示仍需接入。API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连续启动、异步通知、缓冲区填充、计算和离屏绘制。尚未在提供 KVM 的 Android 真机上验证。
+客体自检通过 [iOS 默认设备发现流程](reims-vgpu.md#ios-如何发现默认设备)加载 Metal 驱动。它要求两次调用 `MTLCreateSystemDefaultDevice()` 返回同一设备，并核对加速器注册表 ID。测试仅覆盖单个 RGFX 会话。常规启动、SpringBoard 合成和应用显示仍需接入。API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连续启动、异步通知、缓冲区填充、计算和离屏绘制。尚未在提供 KVM 的 Android 真机上验证。
 
 ## 验证
 
@@ -66,7 +66,7 @@ adb shell am instrument -w -r -e metal true com.hakios.vm.test/com.hakios.vm.Lay
 adb logcat -d -s HakiOSMetal:I
 ```
 
-安装本机客体测试构建并导入 iOS 系统盘后，可以在高级选项中启动客体自检。下面的命令会连续启动两次，检查启动参数、队列创建和唤醒，以及 iOS 程序报告的计算结果、像素和保护值。日志会记录本次使用的 CPU 加速方式。
+安装本机客体测试构建并导入 iOS 系统盘后，可以在高级选项中启动客体自检。下面的命令会连续启动两次，检查启动参数、默认设备、队列创建和唤醒，以及 iOS 程序报告的计算结果、像素和保护值。日志会记录本次使用的 CPU 加速方式。
 
 ```sh
 adb shell am instrument -w -r -e metal guest com.hakios.vm.test/com.hakios.vm.LayerReplayTest

@@ -5,10 +5,6 @@
 #include <stdio.h>
 #include "RgfxUserClientABI.hpp"
 
-@interface NSObject (ReimsDevice)
-- (instancetype)initWithAcceleratorPort:(mach_port_t)port;
-@end
-
 static BOOL finish(id<MTLCommandBuffer> command)
 {
     [command commit];
@@ -108,11 +104,43 @@ int main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     @autoreleasepool {
         printf("reims: begin\n");
-        NSBundle *bundle = [NSBundle bundleWithPath:@"/redwood/lib/reims-graphics.bundle"];
-        NSError *error = nil;
-        if (![bundle loadAndReturnError:&error]) {
-            printf("reims: load failed %s\n", error.description.UTF8String ?: "missing bundle");
-            return 1;
+        if (NSClassFromString(@"RgfxMetalDevice")) return 2;
+        id<MTLDevice> metal = MTLCreateSystemDefaultDevice();
+        io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOAcceleratorES"));
+        if (!service) {
+            printf("reims: no IOAcceleratorES\n");
+            return 3;
+        }
+        id plugin = CFBridgingRelease(IORegistryEntryCreateCFProperty(service, CFSTR("MetalPluginName"), NULL, 0));
+        id principal = CFBridgingRelease(IORegistryEntryCreateCFProperty(service, CFSTR("MetalPluginClassName"), NULL, 0));
+        id control = CFBridgingRelease(IORegistryEntryCreateCFProperty(service, CFSTR("HakiOSReimsControl"), NULL, 0));
+        io_connect_t client = MACH_PORT_NULL;
+        kern_return_t result = IOServiceOpen(service, mach_task_self(), 1, &client);
+        printf("reims: plugin=%s IOGPU=0x%08x\n", plugin ? "present" : "absent", result);
+        if (result == KERN_SUCCESS) IOServiceClose(client);
+        NSBundle *bundle = [NSBundle bundleWithPath:@"/System/Library/Extensions/reims-graphics.bundle"];
+        if (control) {
+            printf("reims: device=%s name=%s\n", metal ? object_getClassName(metal) : "nil",
+                   metal.name.UTF8String ?: "nil");
+            uint64_t registryID = 0;
+            if (![plugin isEqual:@"reims-graphics"] || ![principal isEqual:@"RgfxMetalDevice"] ||
+                !bundle.loaded || !metal.name.length || result != KERN_SUCCESS ||
+                object_getClass(metal) != NSClassFromString(@"RgfxMetalDevice") ||
+                IORegistryEntryGetRegistryEntryID(service, &registryID) != KERN_SUCCESS ||
+                !registryID || metal.registryID != registryID || MTLCreateSystemDefaultDevice() != metal) return 4;
+            printf("reims: default=RgfxMetalDevice registry verified\n");
+        } else {
+            printf("reims: default=%s\n", metal ? object_getClassName(metal) : "nil");
+            if (metal || plugin || principal || result != kIOReturnUnsupported || bundle.loaded) return 4;
+            result = IOServiceOpen(service, mach_task_self(), kRgfxAccelUserClientType, &client);
+            printf("reims: RGFX=0x%08x\n", result);
+            if (result == KERN_SUCCESS) IOServiceClose(client);
+            if (result != kIOReturnUnsupported) return 7;
+            NSError *error = nil;
+            if (![bundle loadAndReturnError:&error]) {
+                printf("reims: load failed %s\n", error.description.UTF8String ?: "missing bundle");
+                return 1;
+            }
         }
         Class driver = bundle.principalClass;
         Class base = NSClassFromString(@"_MTLDevice");
@@ -125,24 +153,7 @@ int main(void)
             printf("reims: invalid driver hierarchy or entry point\n");
             return 2;
         }
-        io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOAcceleratorES"));
-        if (!service) {
-            printf("reims: no IOAcceleratorES\n");
-            return 3;
-        }
-        CFTypeRef plugin = IORegistryEntryCreateCFProperty(service, CFSTR("MetalPluginName"), NULL, 0);
-        io_connect_t client = MACH_PORT_NULL;
-        kern_return_t result = IOServiceOpen(service, mach_task_self(), 1, &client);
-        printf("reims: plugin=%s IOGPU=0x%08x\n", plugin ? "present" : "absent", result);
-        if (result == KERN_SUCCESS) IOServiceClose(client);
-        CFTypeRef control = IORegistryEntryCreateCFProperty(service, CFSTR("HakiOSReimsControl"), NULL, 0);
-        if (control) {
-            CFRelease(control);
-            printf("reims: opening device\n");
-            id<MTLDevice> metal = [[driver alloc] initWithAcceleratorPort:service];
-            printf("reims: device=%s name=%s\n", metal ? object_getClassName(metal) : "nil",
-                   metal.name.UTF8String ?: "nil");
-            if (!metal || result != KERN_SUCCESS) return 4;
+        if (metal) {
             io_connect_t duplicate = MACH_PORT_NULL;
             result = IOServiceOpen(service, mach_task_self(), kRgfxAccelUserClientType, &duplicate);
             if (result == KERN_SUCCESS) IOServiceClose(duplicate);
@@ -162,22 +173,8 @@ int main(void)
             printf("reims: private texture 64x16 RGBA8\n");
             if (!checkQueue(metal, texture)) return 8;
             texture = nil;
-        } else {
-            result = IOServiceOpen(service, mach_task_self(), kRgfxAccelUserClientType, &client);
-            printf("reims: RGFX=0x%08x\n", result);
-            if (result == KERN_SUCCESS) {
-                uint64_t features[3] = {0};
-                uint32_t count = 3;
-                result = IOConnectCallScalarMethod(client, kRgfxAccelMethodFeatures, NULL, 0, features, &count);
-                printf("reims: features=0x%08x words=%u map=%llu expected=%u\n",
-                       result, count, features[2], kRgfxSelectorMap);
-                IOServiceClose(client);
-            }
         }
-        if (plugin) CFRelease(plugin);
         IOObjectRelease(service);
-        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-        printf("reims: default=%s\n", device ? object_getClassName(device) : "nil");
         printf("reims: probe finished\n");
     }
     return 0;

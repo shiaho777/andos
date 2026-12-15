@@ -74,6 +74,8 @@ IOAcceleratorES::connectReims()
 	regionSize = box->hello.regionSize;
 	if (regionSize < 0x100000 || regionSize > (1ull << 32) || (regionSize & (regionSize - 1))) return;
 	mailbox = box;
+	setProperty("MetalPluginName", "reims-graphics");
+	setProperty("MetalPluginClassName", "RgfxMetalDevice");
 	setProperty("HakiOSReimsControl", kOSBooleanTrue);
 }
 

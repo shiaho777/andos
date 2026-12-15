@@ -24,10 +24,12 @@ class MetalMemoryTest {
 
     @Test fun requiresNativeBootAndAllGuestResults() {
         val records = listOf("cmdline: rd=md0 hk_reims=2", "reims: device=RgfxMetalDevice name=GPU",
-            "reims: queue created", "reims: blit verified", "reims: 1024 compute results verified",
+            "reims: default=RgfxMetalDevice registry verified", "reims: queue created",
+            "reims: blit verified", "reims: 1024 compute results verified",
             "reims: 1024 pixels and 2048 guard words verified", "reims: probe finished")
         assertTrue(MetalMemory.verified(records))
         for (record in records) assertFalse(MetalMemory.verified(records - record))
         assertFalse(MetalMemory.verified(records.drop(1) + "cmdline: hk_reims=1"))
+        assertFalse(MetalMemory.verified(records.filterNot { "default=" in it } + "reims: default=nil"))
     }
 }
