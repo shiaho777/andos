@@ -66,6 +66,7 @@ def prepare(work, archives, vulkan=False):
     run("git", "apply", HERE / "pipeline-label.patch", cwd=idroid)
     run("git", "apply", HERE / "host-shutdown.patch", cwd=idroid)
     run("git", "apply", HERE / "host-cache.patch", cwd=idroid)
+    run("git", "apply", HERE / "host-context-close.patch", cwd=idroid)
     return idroid, reims
 
 
@@ -442,6 +443,31 @@ def verify_panels(out, results):
     print("Verified RGBA scanout and BGRA overlay across both 1125x2436 frames")
 
 
+def verify_deferred_close(host, abrupt, normal):
+    def record(pattern):
+        matches = list(re.finditer(pattern, host, re.MULTILINE))
+        if len(matches) != 1:
+            raise RuntimeError(f"Expected one host record for {pattern}, found {len(matches)}")
+        return matches[0]
+
+    def allocation(client):
+        return record(rf"^gpu-host: client {client}: context (\d+) at unit (\d+) \(([1-9]\d*) units\)$")
+
+    old = allocation(abrupt)
+    new = allocation(normal)
+    if (old[1] == new[1] or
+            max(int(old[2]), int(new[2])) < min(int(old[2]) + int(old[3]), int(new[2]) + int(new[3]))):
+        raise RuntimeError("Reused a GPU context or address range before its wait ended")
+    context = old[1]
+    held = record(rf"^gpu-host: context {context}: deferring close client={abrupt} queues=2 blocks=([1-9]\d*)$")
+    done = record(rf"^gpu-host: context {context}: deferred close completed client={abrupt}$")
+    closed = record(rf"^gpu-host: context {context} closed \(2 queues, {held[1]} blocks\)$")
+    if not old.start() < held.start() < new.start() < done.start() < closed.start():
+        raise RuntimeError("Exporter resources did not survive until the next client opened")
+    if "close notification failed" in host or "its close was answered" in host:
+        raise RuntimeError("Host failed to close a GPU context")
+
+
 def verify_android(out, pipelines=False):
     log = out / "android.log"
     host = log.read_text(errors="replace")
@@ -517,10 +543,10 @@ def verify_android(out, pipelines=False):
                                             "reims: cross-process GPU event notification at 19 verified",
                                             "reims: invalid event requests rejected"]):
         raise RuntimeError(f"Missing guest event verification, see {out}")
-    if "its close was answered" in host:
-        raise RuntimeError(f"Host failed to close context, see {log}")
-    frames = [line for line in results if line.startswith(("reims: IOSurface ", "reims: child "))]
+    verify_deferred_close(host, abrupt, normal)
+    frames = [line for line in results if line.startswith(("reims: IOSurface ", "reims: child ", "reims: exporter exiting "))]
     if frames != ["reims: IOSurface GPU frame 0 verified"] * 2 + [
+            "reims: exporter exiting while waiting for 19 at 7",
             "reims: child abrupt exited", "reims: IOSurface CPU frame 1 and padding verified",
             "reims: IOSurface GPU frame 1 verified", "reims: child normal exited",
             "reims: IOSurface CPU frame 2 and padding verified", "reims: IOSurface GPU frame 2 verified"]:
@@ -544,6 +570,10 @@ def verify_android(out, pipelines=False):
     if (actual[:-3] != sequences or host.count("reims host completed ") != len(completions) or
             len({c[0] for c in completions}) != len(completions) or any(c[2:4] != ("0", "0") for c in completions)):
         raise RuntimeError(f"Unexpected command completions {completions}, see {log}")
+    start = host.index(f"reims host completed id={completions[3][0]} ")
+    end = host.index(f"reims relay closed slot=1 client={abrupt}\n")
+    if f"reims host deferred queue={completions[3][4]} pending=1" not in host[start:end].splitlines():
+        raise RuntimeError(f"Exporter did not leave a pending command, see {log}")
     queue = completions[0][4]
     wait = f"reims host deferred queue={queue} pending=2"
     start = host.index(f"reims host completed id={completions[-4][0]} ")
@@ -559,7 +589,7 @@ def verify_android(out, pipelines=False):
                 "reims: 1024 compute results verified", "reims: 1024 pixels and 2048 guard words verified"]
     if not all(results.count(line) == 3 for line in expected) or "reims: parent buffer preserved" not in results:
         raise RuntimeError(f"Missing iOS default device or GPU readback, see {out}")
-    print(f"Verified IOSurface sharing, cross-queue GPU events, three Metal clients, {len(completions)} Vulkan completions "
+    print(f"Verified IOSurface sharing, deferred context close, cross-queue GPU events, three Metal clients, {len(completions)} Vulkan completions "
           f"and the {capacity}-session limit")
 
 

@@ -85,6 +85,12 @@ Android 本机的通信进程依次转交请求。若释放内存块的请求（
 
 可在完整的宿主日志中查找 `deferred release at` 和 `deferred release completed`。注入一秒回报延迟的测试确认了等待期间不能复用、收到成功回报后可以复用且内容已清零。另一次测试让存活的 GPU 缓冲区继续引用该块，设备拒绝释放，后续分配没有复用它。
 
+### 进程退出时仍有命令等待
+
+[跨进程自检](reims-vgpu.md#进程在等待共享事件时退出)让第一个子进程带着等待值 19 的命令退出，第二个子进程负责发出信号。通信程序可以关闭原会话，宿主继续保留 GPU 资源。APK 同时检查客体输出、会话记录和宿主日志。日志中应先有 `deferring close`，后有同一客户端和上下文的 `deferred close completed`。缺少成功回报或出现 `its close was answered` 时自检失败。
+
+API 35 ARM64 模拟器在 TCG 下连续两次完成该测试。两次关闭都涉及两个队列和六个内存块。设备确认之前始终保留原上下文，若共享事件长期没有进展，这些资源会继续占用。宿主退出时的等待上限仍按下文执行。
+
 ### 验证显示输出
 
 自检将两张 IOSurface 提交给 [iOS 显示驱动](reims-vgpu.md#双图层显示)，先显示底图，再叠加第二个图层。QEMU 和常规启动一样，把客体内存开头的 128 MiB 映射到应用私有的临时文件，启动前删除文件名。Android 从加载器报告的地址映射帧缓冲，用现有的 [SharedScanout](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/SharedScanout.kt) 读取画面。

@@ -444,7 +444,19 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     if (!mode && (!checkRGB444(queue, library) || !checkXRFetch(queue, library))) return NO;
 #endif
     if (!mode && !checkQueueWait(queue)) return NO;
-    if (mode && !strcmp(mode, "abrupt")) _exit(0);
+    if (exporting) {
+        id<MTLCommandBuffer> blocked = [queue commandBuffer];
+        [blocked encodeWaitForEvent:event value:19];
+        blit = [blocked blitCommandEncoder];
+        [blit fillBuffer:buffer range:NSMakeRange(0, 4096) value:0x45];
+        [blit endEncoding];
+        [blocked commit];
+        usleep(100000);
+        if (blocked.status < MTLCommandBufferStatusCommitted ||
+            blocked.status >= MTLCommandBufferStatusCompleted || event.signaledValue != 7) return NO;
+        printf("reims: exporter exiting while waiting for 19 at 7\n");
+        _exit(0);
+    }
     return YES;
 }
 

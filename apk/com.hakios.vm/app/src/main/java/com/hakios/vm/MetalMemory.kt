@@ -64,20 +64,31 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
 
         private fun verifiedFrames(lines: List<String>) =
             lines.filter { it.startsWith("reims: IOSurface ") || it.startsWith("reims: child ") ||
+                it.startsWith("reims: exporter exiting ") ||
                 it.startsWith("reims: panel ") } == listOf(
                 "reims: IOSurface GPU frame 0 verified", "reims: IOSurface GPU frame 0 verified",
+                "reims: exporter exiting while waiting for 19 at 7",
                 "reims: child abrupt exited", "reims: IOSurface CPU frame 1 and padding verified",
                 "reims: IOSurface GPU frame 1 verified", "reims: child normal exited",
                 "reims: IOSurface CPU frame 2 and padding verified", "reims: IOSurface GPU frame 2 verified",
                 "reims: panel swap 1 layers=1 display=1125x2436 completed",
                 "reims: panel swap 2 layers=2 display=1125x2436 completed")
 
-        fun verifiedSessions(lines: List<String>): Boolean {
+        fun verifiedDeferredClose(host: List<String>, abrupt: String): Boolean {
+            if (host.any { "its close was answered" in it || "close notification failed" in it }) return false
+            val deferred = Regex("""gpu-host: context ([1-9]\d*): deferring close client=$abrupt queues=2 blocks=[1-9]\d*""")
+            val context = host.mapNotNull { deferred.matchEntire(it)?.groupValues?.get(1) }.singleOrNull() ?: return false
+            val completed = "gpu-host: context $context: deferred close completed client=$abrupt"
+            return host.count { it == completed } == 1 && host.indexOf(completed) > host.indexOfFirst(deferred::matches)
+        }
+
+        fun verifiedSessions(lines: List<String>, host: List<String>): Boolean {
             val event = Regex("""reims vm (opened|closed) slot=(\d+) client=(\d+)""")
             val sessions = lines.mapNotNull { event.matchEntire(it)?.groupValues }
             val clients = sessions.filter { it[1] == "opened" }.map { it[3] }
             if (clients.size != 3 || clients.distinct().size != 3) return false
             val (parent, abrupt, normal) = clients
+            if (!verifiedDeferredClose(host, abrupt)) return false
             val events = lines.filter { it.startsWith("reims event ") }
             val name = events.firstOrNull()?.let {
                 Regex("""reims event export name=([1-9]\d*) client=$abrupt value=0""").matchEntire(it)

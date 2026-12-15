@@ -148,7 +148,7 @@ internal class MetalHost private constructor(private val directory: File, privat
                     val result = action(MetalVm(directory, memory, ::failure))
                     failure()?.let { error(it) }
                     if (verifySessions) {
-                        check(MetalMemory.verifiedSessions(trace.readLines())) {
+                        check(MetalMemory.verifiedSessions(trace.readLines(), log.readLines())) {
                             "Metal 多进程队列、共享事件或资源回收验证失败。"
                         }
                     }

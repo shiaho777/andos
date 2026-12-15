@@ -1,0 +1,53 @@
+diff --git a/gpu/host/gpu-host.cpp b/gpu/host/gpu-host.cpp
+index 320bfc0..25b202a 100644
+--- a/gpu/host/gpu-host.cpp
++++ b/gpu/host/gpu-host.cpp
+@@ -727,3 +727,3 @@ class Host {
+     }
+-    if (client) detach(client);
++    if (client) detach(client, fd);
+     std::lock_guard<std::mutex> hold(shutdown_lock_);
+@@ -1364,3 +1364,3 @@ class Host {
+   // end at the last.
+-  void detach(Client* c) {
++  void detach(Client* c, int fd) {
+     bool closer = false;
+@@ -1377,5 +1377,5 @@ class Host {
+     }
+-    if (closer) close_context(*c);
++    if (closer) close_context(*c, fd);
+     std::lock_guard<std::mutex> hold(lock_);
+-    if (--c->connections == 0) {
++    if (--c->connections == 0 && !c->has_context) {
+       VERBOSE("client %llu gone (%s)", (unsigned long long)c->id, c->name.c_str());
+@@ -1387,3 +1387,3 @@ class Host {
+   // destroyed, its CONTEXT_CLOSE answered, then its id chunks and blocks free again.
+-  void close_context(Client& c) {
++  void close_context(Client& c, int fd) {
+     std::vector<Queue> queues;
+@@ -1410,6 +1410,18 @@ class Host {
+     std::vector<uint8_t> reply;
+-    post(bytes_of(close), RGFX_EVT_COMPLETE, &reply);
++    bool deferred = false;
++    post(bytes_of(close), RGFX_EVT_COMPLETE, &reply, nullptr, [&] {
++      if (!deferred) {
++        deferred = true;
++        say("context %u: deferring close client=%llu queues=%zu blocks=%zu", c.context,
++            (unsigned long long)c.id, queues.size(), blocks.size());
++        if (shutdown(fd, SHUT_WR) && errno != ENOTCONN)
++          say("context %u: close notification failed: %s", c.context, strerror(errno));
++      }
++      return false;
++    });
+     const uint32_t status = status_of(reply);
+-    if (status != RGFX_STATUS_OK)
+-      say("context %u: its close was answered %u", c.context, status);
++    if (status != RGFX_STATUS_OK) {
++      say("context %u: its close was answered %u; resources retained", c.context, status);
++      return;
++    }
+     // Before its slot is another's: the releases name the context.
+@@ -1428,2 +1440,3 @@ class Host {
+     }
++    if (deferred) say("context %u: deferred close completed client=%llu", c.context, (unsigned long long)c.id);
+     VERBOSE("context %u closed (%zu queues, %zu blocks)", c.context, queues.size(), blocks.size());
