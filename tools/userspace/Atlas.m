@@ -1,5 +1,7 @@
 #import <Foundation/Foundation.h>
 
+int showAtlas(NSDictionary *report, NSUInteger count);
+
 @interface AtlasRoute : NSObject
 - (NSDictionary *)reportForStops:(NSArray *)stops request:(NSString *)request;
 @end
@@ -52,6 +54,6 @@ int main(void)
         if (![json writeToURL:file options:NSDataWritingAtomic error:NULL]) return 8;
         if (![[NSData dataWithContentsOfURL:file] isEqualToData:json]) return 9;
         printf("Foundation report OK %s\n", [report[@"request"] UTF8String]);
-        return 0;
+        return showAtlas(report, stops.count);
     }
 }

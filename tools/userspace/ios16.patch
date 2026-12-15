@@ -100,3 +100,25 @@ index 023f7e9..c52d789 100644
 +        out[4] = 1;
 +      }
        return cap < 5 ? cap : 5;
+diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
+index 6c9fcc0..7d6cf23 100644
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -938,3 +938,3 @@ void load() {
+   if (fd < 0) {
+-    logf("ikernel: no IOKit registry at %s", hp);
++    logf("ikernel: using the HakiOS IOSurface registry");
+     g_nodes.emplace_back();
+@@ -943,2 +943,12 @@ void load() {
+     g_nodes[0].planes = 3;
++    g_nodes[0].children.push_back(1);
++    Node surface;
++    surface.name = "IOCoreSurfaceRoot";
++    surface.cls = "IOSurfaceRoot";
++    surface.chain = {"IOSurfaceRoot", "IOService", "IORegistryEntry", "OSObject"};
++    surface.id = 0x100000001ull;
++    surface.parent = 0;
++    surface.planes = 1;
++    surface.props.t = Value::kDict;
++    g_nodes.push_back(std::move(surface));
+     return;

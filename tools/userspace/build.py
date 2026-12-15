@@ -20,6 +20,8 @@ import apfs
 
 CACHE = "System/Cryptexes/OS/System/Library/Caches/com.apple.dyld"
 MAIN = "dyld_shared_cache_arm64"
+FONTS = ("System/Library/Fonts/CoreUI/SFUI.ttf", "System/Library/Fonts/Core/Helvetica.ttc",
+         "System/Library/Fonts/LanguageSupport/PingFang.ttc")
 REV, DIGEST = runpy.run_path(str(REPO / "tools/reims/probe.py"))["SOURCES"]["tiann/iDroid"]
 
 
@@ -46,7 +48,8 @@ def build_atlas(sdk, work, output):
     shutil.copyfile(HERE / "route.json", app / "route.json")
     run("xcrun", "clang", "-target", "arm64-apple-ios16.5", "-isysroot", sdk,
         "-Wall", "-Wextra", "-Werror", "-O2", "-fobjc-arc", "-framework", "Foundation",
-        HERE / "Atlas.m", "-o", app / "Atlas")
+        "-framework", "UIKit", "-framework", "QuartzCore", "-framework", "CoreGraphics",
+        HERE / "Atlas.m", HERE / "AtlasView.m", "-o", app / "Atlas")
     run("codesign", "--force", "--sign", "-", "--timestamp=none", app)
     run("codesign", "--verify", "--strict", app)
     with ZipFile(output, "x") as ipa:
@@ -155,6 +158,7 @@ def index_image(path):
         main = inode(f"{CACHE}/{MAIN}").contents()
         names = {"usr/lib/dyld": None, f"{CACHE}/{MAIN}": None}
         names.update({f"{CACHE}/{MAIN}{suffix}": uuid for suffix, uuid in subcaches(main).items()})
+        names.update(dict.fromkeys(FONTS))
         files = []
         for name, uuid in names.items():
             node = inode(name)
@@ -162,7 +166,7 @@ def index_image(path):
             data = node.contents()
             if len(data) != node.size or not 0 < len(data) < 1 << 31:
                 raise ValueError(f"Invalid length for {name}")
-            reads, slides = ([], []) if name == "usr/lib/dyld" else cache_layout(data, uuid)
+            reads, slides = cache_layout(data, uuid) if name.startswith(CACHE + "/") else ([], [])
             files.append(dict(name=name, offset=offset, length=length, size=len(data),
                               sha256=hashlib.sha256(data).hexdigest(), reads=reads, slides=slides))
             del data

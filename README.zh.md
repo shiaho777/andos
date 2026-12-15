@@ -50,7 +50,7 @@ HakiOS 在搭载高通 SoC 的 Android 手机上运行开源的 XNU 内核（xnu
 
 ## Android APK
 
-没有 KVM 的 ARM64 设备可尝试[用户空间自检](docs/android-userspace.md)。实验构建能运行动态链接的 iOS 16.5 程序，验证文件读写和跨线程 Mach 通信，并运行内置的 Objective-C 应用 Atlas，用 Foundation 处理路线数据。这条路径尚不支持打开桌面或自行导入的 IPA。
+没有 KVM 的 ARM64 设备可尝试[用户空间自检](docs/android-userspace.md)。实验构建能运行动态链接的 iOS 16.5 程序，验证文件读写和跨线程 Mach 通信，并运行内置的 Objective-C 应用 Atlas，用 Foundation 计算路线距离，用 UIKit 绘制可点按的路线卡片。这条路径尚不支持打开桌面或自行导入的 IPA。
 
 首次打开时，按[手机安装向导](docs/android-install.md)选择 `userland/system.apfs` 或它的 ZIP、GZIP 压缩包。应用会检查可用空间，在手机上解压并校验写入结果。
 
