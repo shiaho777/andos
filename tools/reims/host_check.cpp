@@ -302,21 +302,33 @@ static void execute(Link &link, Block &submit, Block &complete, uint64_t queue, 
     require(false, "completion timeout");
 }
 
+#include "relay_queue.hpp"
+
 static int relay(Link &link)
 {
     HkReimsHello hello{HK_REIMS_MAGIC, HK_REIMS_VERSION, link.regionSize};
     require(fwrite(&hello, sizeof(hello), 1, stdout) == 1, "hello");
+    RelayMemory memory(link.regionSize);
     uint64_t texture = 0;
     HkReimsMessage m{};
-    while (fread(&m, sizeof(m), 1, stdin) == 1) {
+    while (hk_transfer(STDIN_FILENO, &m, sizeof(m), 0)) {
         require(m.inputs <= linkabi::kScalars && m.outputs <= linkabi::kScalars &&
                 m.bytes <= sizeof(m.data) && m.capacity <= sizeof(m.data), "relay bounds");
+        bool sync = false;
         switch (m.selector) {
         case kRgfxAccelMethodFeatures:
         case kRgfxAccelMethodDeviceInfo:
         case kRgfxAccelMethodOpenContext:
         case kRgfxAccelMethodResourceIds:
+        case kRgfxAccelMethodAlloc:
+        case kRgfxAccelMethodFree:
+        case kRgfxAccelMethodQueueDestroy:
+            break;
+        case kRgfxAccelMethodDoorbell:
+        case kRgfxAccelMethodQueueCreate:
         case kRgfxAccelMethodSubmit:
+            sync = true;
+            require(hk_receive_changes(STDIN_FILENO, &memory.mirror), "guest updates");
             break;
         default:
             return 1;
@@ -332,7 +344,10 @@ static int relay(Link &link)
         std::copy_n(m.words, m.inputs, request.in);
         auto reply = link.transact(request, Bytes(m.data, m.data + m.bytes));
         require(reply.scalars_out <= m.outputs && link.answer.size() <= m.capacity &&
-                !reply.map_size, "relay reply");
+                (!reply.map_size || m.selector == kRgfxAccelMethodAlloc), "relay reply");
+        uint64_t producer = memory.update(link, request, reply);
+        m.mapOffset = reply.map_offset;
+        m.mapSize = reply.map_size;
         fprintf(stderr, "reims relay selector=%#x result=%#x input=%u output=%zu\n",
                 m.selector, reply.result, m.bytes, link.answer.size());
         if (!reply.result && m.selector == kRgfxAccelMethodSubmit && m.bytes >= sizeof(RgfxMsgHeader)) {
@@ -359,7 +374,9 @@ static int relay(Link &link)
         m.bytes = reply.struct_out_size;
         std::copy_n(reply.out, m.outputs, m.words);
         std::copy(link.answer.begin(), link.answer.end(), m.data);
-        require(fwrite(&m, sizeof(m), 1, stdout) == 1, "relay response");
+        require(hk_transfer(STDOUT_FILENO, &m, sizeof(m), 1), "relay response");
+        if (!m.result && sync)
+            require(hk_send_changes(STDOUT_FILENO, &memory.mirror, producer), "host updates");
     }
     return ferror(stdin) ? 1 : 0;
 }

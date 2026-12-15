@@ -160,6 +160,10 @@ def android_link(args, work, idroid, reims):
         for repo, (commit, _) in SOURCES.items():
             if manifest["sources"][repo] != commit:
                 raise ValueError(f"Unexpected Metal runtime version for {repo}")
+        shader = package.read("assets/reims/check.metallib")
+        if hashlib.sha256(shader).hexdigest() != manifest["sha256"]["check.metallib"]:
+            raise ValueError("Unexpected Metal shader digest")
+        (work / "bootstrap/redwood/lib/check.metallib").write_bytes(shader)
         for name in ("libhakios_metal_host.so", "libreims_vgpu.so", "libreims_vgpu_compile.so"):
             data = package.read("lib/arm64-v8a/" + name)
             if hashlib.sha256(data).hexdigest() != manifest["sha256"][name]:
@@ -215,7 +219,15 @@ done
     if not (layout and f"reims: texture {layout[1]}" in guest.splitlines() and "reims: device=RgfxMetalDevice" in guest
             and "reims: private texture 64x16 RGBA8" in guest and "reims host texture lifecycle verified" in host):
         raise RuntimeError(f"Missing guest or host texture confirmation, see {args.out}")
-    print("Verified matching iOS and Vulkan texture layout, creation and destruction")
+    completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+)", host)
+    if len({c[0] for c in completions}) != 3 or [c[1:] for c in completions] != [
+            (str(i), "0", "0") for i in (1, 2, 3)]:
+        raise RuntimeError(f"Unexpected command completions {completions}, see {log}")
+    expected = ["reims: blit verified", "reims: 1024 compute results verified",
+                "reims: 1024 pixels and 2048 guard words verified"]
+    if not all(line in guest.splitlines() for line in expected):
+        raise RuntimeError(f"Missing iOS GPU readback, see {args.out}")
+    print("Verified iOS texture lifecycle, three Vulkan completions and guest readback")
 
 
 def run_guest(work, bootstrap, disk, out, link, kernel):
@@ -248,7 +260,7 @@ def run_guest(work, bootstrap, disk, out, link, kernel):
 
 def main():
     parser = argparse.ArgumentParser(description="Test loading the reims Metal bundle in HakiOS on Apple Silicon")
-    parser.add_argument("--android", metavar="SERIAL", help="Test the Metal control link via adb")
+    parser.add_argument("--android", metavar="SERIAL", help="Run Metal commands and verify Vulkan readback via adb")
     parser.add_argument("--kernel", type=Path, help="Boot a local XNU kernel in place of the APK kernel")
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--system-disk", type=Path, default=ROOT / "userland/system.apfs")

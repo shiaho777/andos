@@ -3,8 +3,27 @@
 
 #define HK_REIMS_PA 0x4d000000ull
 #define HK_REIMS_SIZE 0x8000
-#define HK_REIMS_VERSION 1
+#define HK_REIMS_VERSION 2
+#define HK_REIMS_DATA_PA 0x300000000ull
+#define HK_REIMS_FIRST_BLOCK 0x400000ull
+#define HK_REIMS_PAGE 0x4000u
+#define HK_REIMS_MAX_BLOCKS 128
+#define HK_REIMS_MAX_BYTES (128u << 20)
 #define HK_REIMS_MAGIC 0x58464752u
+
+enum {
+	kReimsDoorbell = 0,
+	kReimsFeatures = 3,
+	kReimsContext = 0x100,
+	kReimsAlloc = 0x101,
+	kReimsFree = 0x102,
+	kReimsQueueCreate = 0x103,
+	kReimsQueueDestroy = 0x104,
+	kReimsSubmit = 0x105,
+	kReimsResourceIds = 0x106,
+	kReimsWait = 0x107,
+	kReimsDeviceInfo = 0x10b
+};
 
 struct HkReimsHello {
 	uint32_t magic;
@@ -19,6 +38,8 @@ struct HkReimsMessage {
 	uint32_t bytes;
 	uint32_t capacity;
 	int32_t result;
+	uint64_t mapOffset;
+	uint64_t mapSize;
 	uint64_t words[16];
 	uint8_t data[16384];
 };

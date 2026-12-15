@@ -18,7 +18,7 @@
 #include <signal.h>
 #include <pthread.h>
 #include <sys/socket.h>
-#include "../../xnu/files/bsd/sys/hakios.reims.h"
+#include "../reims/mirror.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
@@ -165,6 +165,8 @@ die(const char *what, hv_return_t err)
 }
 
 static int reims_fd;
+static uint8_t *reims_data;
+static struct HkMirror reims_mirror;
 
 static void *
 reims_worker(void *memory)
@@ -177,11 +179,27 @@ reims_worker(void *memory)
 			usleep(500);
 			continue;
 		}
-		struct HkReimsMessage *m = &box->message;
-		if (send(reims_fd, m, sizeof(*m), 0) != sizeof(*m) ||
-		    recv(reims_fd, m, sizeof(*m), MSG_WAITALL) != sizeof(*m)) {
+		struct HkReimsMessage message = box->message;
+		uint32_t selector = message.selector;
+		uint64_t arg = message.words[0];
+		int sync = selector == kReimsDoorbell || selector == kReimsQueueCreate || selector == kReimsSubmit;
+		uint64_t producer = selector == kReimsDoorbell ? (arg & ~1ull) : 0;
+		if (!hk_transfer(reims_fd, &message, sizeof(message), 1) ||
+		    (sync && !hk_send_changes(reims_fd, &reims_mirror, producer)) ||
+		    !hk_transfer(reims_fd, &message, sizeof(message), 0) || message.selector != selector)
 			die("reims control link", -1);
+		if (!message.result && selector == kReimsAlloc) {
+			if (message.mapOffset >= reims_mirror.limit ||
+			    !hk_add(&reims_mirror, message.mapOffset, message.mapSize, reims_data + message.mapOffset))
+				die("reims block grant", -1);
+		} else if (!message.result && selector == kReimsFree) {
+			struct HkMirrorBlock *block = hk_find(&reims_mirror, arg, 1);
+			if (!block || block->offset != arg) die("reims free", -1);
+			hk_drop(&reims_mirror, block);
+		} else if (!message.result && sync) {
+			if (!hk_receive_changes(reims_fd, &reims_mirror)) die("reims readback", -1);
 		}
+		box->message = message;
 		seq = next;
 		__atomic_store_n(&box->reply, seq, __ATOMIC_RELEASE);
 	}
@@ -204,6 +222,13 @@ reims_start(const char *value)
 	    box->hello.magic != HK_REIMS_MAGIC || box->hello.version != HK_REIMS_VERSION) die("reims hello", -1);
 	hv_return_t err = hv_vm_map(box, HK_REIMS_PA, HK_REIMS_SIZE, HV_MEMORY_READ | HV_MEMORY_WRITE);
 	if (err) die("map reims", err);
+	reims_mirror.limit = box->hello.regionSize;
+	if (reims_mirror.limit <= HK_REIMS_FIRST_BLOCK || reims_mirror.limit > (1ull << 32) ||
+	    (reims_mirror.limit & (reims_mirror.limit - 1))) die("reims region size", -1);
+	reims_data = mmap(NULL, reims_mirror.limit, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (reims_data == MAP_FAILED) die("reims region allocation", -1);
+	err = hv_vm_map(reims_data, HK_REIMS_DATA_PA, reims_mirror.limit, HV_MEMORY_READ | HV_MEMORY_WRITE);
+	if (err) die("map reims data", err);
 	pthread_t worker;
 	if (pthread_create(&worker, NULL, reims_worker, box)) die("start reims", -1);
 	pthread_detach(worker);

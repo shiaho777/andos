@@ -1,8 +1,8 @@
 # reims-vgpu 接入实验
 
-**iOS 16.5 客体现在可以显式创建 Metal 设备并向 Android Vulkan 宿主提交纹理命令。** 这项测试在 Apple Silicon 的 Hypervisor.framework 中启动 XNU，通过 ADB 连接 Android。它只验证设备和资源管理，系统默认 Metal 设备仍为 `nil`，APK 的启动渲染路径保持原样。
+**iOS 16.5 客体已通过 Metal 命令队列完成计算和离屏绘制，并从 Android Vulkan 宿主回读结果。** 实验在 Apple Silicon 的 Hypervisor.framework 中启动 XNU，通过 ADB 连接 Android。系统默认 Metal 设备仍为 `nil`，测试程序显式初始化驱动。APK 虚拟机的默认渲染路径保持原样。
 
-## 连接 Android 验证纹理命令
+## 连接 Android 验证命令队列和回读
 
 准备一个含启动镜像和 [Metal 宿主](android-metal.md)的调试 APK、启用硬件 Vulkan 的 arm64 Android 设备或模拟器，以及包含 [MiniReims](../xnu/files/iokit/Kernel/MiniReims.h) 的 XNU 内核。用 `adb devices` 查看序列号。内核按 [XNU 构建说明](../xnu/README.md)编译，已有旧源码树时可用 `xnu/apply.sh 新目录` 和 `XNU_SRC=新目录` 在独立目录构建。以下示例指定本地内核，若 APK 已包含相同内核可省略 `--kernel`。
 
@@ -16,7 +16,7 @@ python3 -B tools/reims/probe.py \
   --out "$work/connected"
 ```
 
-脚本核对 APK 内三项上游版本和宿主文件摘要，通过 ADB 把宿主和本次编译的转发程序放入设备临时目录，测试结束后清理。Android 端打开 Vulkan 设备，检查协议和共享区描述符。启动器收到握手后映射 [32 KiB 控制区](../xnu/files/bsd/sys/hakios.reims.h)，并给本次启动加上 `hk_reims=1`。每次请求最多传 16 个标量和 16 KiB 结构数据，超时 10 秒后客户端停止接受请求。
+脚本核对 APK 内三项上游版本、宿主文件和着色器摘要，通过 ADB 把宿主和本次编译的转发程序放入设备临时目录，测试结束后清理。Android 端打开 Vulkan 设备，检查协议和共享区描述符。启动器收到握手后映射 [32 KiB 控制区](../xnu/files/bsd/sys/hakios.reims.h)，并给本次启动加上 `hk_reims=1`。每次请求最多传 16 个标量和 16 KiB 结构数据，超时 10 秒后客户端停止接受请求。
 
 [探针](../tools/reims/probe.m)显式调用驱动的 `initWithAcceleratorPort:`，验证第二次打开 RGFX 被拒绝，查询私有 RGBA8 纹理的大小和对齐，创建并释放纹理。脚本比对 `guest.log` 和 `android.log` 中的布局值，并检查 Android 端收到的创建与销毁命令使用同一个纹理 ID。API 35 模拟器在 Apple M4 Pro 上的实测输出如下，其他 GPU 的布局值可以不同。
 
@@ -24,11 +24,38 @@ python3 -B tools/reims/probe.py \
 reims: device=RgfxMetalDevice name=Apple M4 Pro
 reims: texture size=4096 alignment=128
 reims: private texture 64x16 RGBA8
+reims: queue created
+reims: shared buffer written
+reims: blit verified
+reims: 1024 compute results verified
+reims: 1024 pixels and 2048 guard words verified
 reims: default=nil
-Verified matching iOS and Vulkan texture layout, creation and destruction
+Verified iOS texture lifecycle, three Vulkan completions and guest readback
 ```
 
-每次启动只允许一个 RGFX 会话。XNU 仅预留不可读写的虚拟地址范围，尚未映射任何宿主资源页。命令队列、完成通知、渲染像素回读及系统插件发现尚未接入这条链路。不要在未映射控制区的引导器上手动添加该启动参数。
+同一队列连续执行三个命令缓冲区。探针从 APK 读取已编译的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。脚本要求三个独立的 ID、连续的序号和成功状态，并核对 iOS 的回读结果。
+
+| 提交 | iOS 端校验 |
+| --- | --- |
+| 填充 | 在 16 KiB 共享缓冲区中把前 4 KiB 从 `0x5a` 改为 `0xa7`，其他字节保持原值 |
+| 计算 | CPU 每隔三个位置改写一个输入，GPU 执行 32 组、每组 32 个线程，1,024 个整数与 CPU 参考结果逐一相同 |
+| 绘制及复制 | 全屏三角形覆盖 64 × 16 的 RGBA8 纹理，左半红、右半绿。复制到共享缓冲区的第二个 4 KiB 范围，后续 2,048 个保护值不变 |
+
+运行时对 SIMD 组访问顺序、浮点非正规数和颜色转换给出兼容性提示。上述整数和纯色图案通过，其他着色器的精度仍需单独验证。
+
+## 实验中的内存与同步
+
+每次启动只允许一个 RGFX 会话。[XNU 客户端](../xnu/files/iokit/Kernel/MiniReims.h)预留不可读写的虚拟地址窗口，收到授权后才把相应的 16 KiB 对齐页映射给打开客户端的任务。释放时恢复不可读写状态。当前实验最多同时映射 128 个块、共计 128 MiB。启动器为数据区预留单独的客体物理地址范围。只应由准备好控制区和数据区的启动器设置 `hk_reims=1`。
+
+Android 转发程序通过宿主描述符映射对应区间。HVF 与 Android 位于不同系统，[同步代码](../tools/reims/mirror.h)在提交时传输变化的缓存行，最后发布队列写入位置。转发程序等待本次命令完成后再返回数据，XNU 随后唤醒等待线程。这条同步路径用于功能验证，无法代表 Android 本机共享内存的性能，也未验证多队列并发。
+
+可以单独检查内存范围、跨页更新、重叠授权、截断消息和释放后重新授权时的清零。
+
+```sh
+work=$(mktemp -d)
+clang -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=undefined tools/reims/mirror_test.c -o "$work/mirror_test"
+"$work/mirror_test"
+```
 
 ## 单独验证驱动加载
 
@@ -72,14 +99,14 @@ reims: probe finished
 ## 为什么不能直接装入 APK
 
 1. **系统版本与 CPU 架构。** [iDroid 的构建脚本](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/scripts/build-gpu.sh#L58-L114) 默认使用 arm64e 和 iOS 27.0。实验改用 arm64 和 16.5，并调整插件的最低版本和平台。16.5 缺少 `MTLTensorDomain` 与 `MTLLogStateErrorDomain`。这两处只用于已明确拒绝的接口，[兼容头](../tools/reims/domains.h)为其提供本地错误域字符串。新 GPU 的特性声明仍需按 iPhone X 和实际后端逐项核对。
-2. **内核接口。** [HakiOS 的显示驱动](../xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp) 默认发布名为 `sgx` 的空服务。[reims 的初始化路径](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/bundle/src/RgfxMetalDevice.mm) 先调用 IOGPU 父类，再打开 RGFX。实验路径已处理基础配置、设备信息、功能协商、上下文及资源命令，仍需接入队列。只设置插件名会让系统尝试初始化一个尚不可用的设备。
+2. **内核接口。** [HakiOS 的显示驱动](../xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp) 默认发布名为 `sgx` 的空服务。[reims 的初始化路径](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/bundle/src/RgfxMetalDevice.mm) 先调用 IOGPU 父类，再打开 RGFX。实验路径已处理设备、上下文、资源与命令队列，仍需接入 Android 本机传输。只设置插件名会让系统尝试初始化一个尚不可用的设备。
 3. **地址空间。** [iDroid 的协议](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/kernel/gpu_link.h) 在 Android 进程之间传递 Unix 套接字消息和文件描述符。完整虚拟机中的 XNU 无法直接使用这些宿主描述符。需要在宿主侧持有它们，在客体侧只暴露已授权的共享页和偏移量。[HakiOS 的 GLES 环形队列](../xnuloader/bootstub/hkgpu.h) 有 6 个槽，共 960 KiB。[现有解码器](../apk/com.hakios.vm/app/src/main/cpp/guest_gpu.c) 不识别 RGFX 命令。iDroid 自带的 Adreno 840 记录中，协议版本为 3，共享区域为 1 GiB。这是样本的地址窗口，不能据此推定所有设备都要预分配 1 GiB 物理内存。
 4. **显示和同步。** [iDroid 的宿主](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/host/gpu-host.cpp) 还管理 IOSurface、共享事件和显示缓冲区。现有 GLES 自检无法验证 Vulkan 的扩展、特性、队列和内存要求。应以 [iDroid 锁定的源码和补丁](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/sources.lock) 构建并实际创建设备，记录拒绝原因。未通过时保留现有 GLES 和软件渲染路径。
 
 ## 后续接入的验收顺序
 
-1. 在 Android 虚拟机启动路径中连通控制区，按客户端映射已授权的资源页。保留独立宿主和双端纹理测试。
-2. 补齐多会话、提交队列和完成通知相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属，处理断线、进程退出和等待超时。握手成功后才发布插件信息，并在系统扩展目录提供对应驱动。
+1. 在 Android 虚拟机启动路径中连通控制区，按客户端映射已授权的资源页。保留独立宿主测试和双端命令队列测试。
+2. 补齐多会话、异步提交和完成通知相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属，处理断线、进程退出和等待超时。握手成功后才发布插件信息，并在系统扩展目录提供对应驱动。
 3. 在客体中让 `MTLCreateSystemDefaultDevice()` 返回真实设备。先验证计算结果及离屏渲染像素，再测试跨进程纹理、共享事件、IOSurface 和显示。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
 
 默认构建不向 APK 添加第三方驱动。集成时要分别核对 [HakiOS 的目录许可](../LICENSE)、[reims-vgpu 的许可](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/LICENSE) 和 [iDroid 的 GPU 实现](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/README.md)，保留组件边界和相应的源码及构建说明。

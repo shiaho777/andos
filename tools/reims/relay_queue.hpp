@@ -1,0 +1,136 @@
+#pragma once
+#include "mirror.h"
+#include <map>
+
+struct RelayQueue {
+    uint64_t id, submit, complete;
+    uint32_t txSize, rxSize;
+    uint64_t posted = 0, received = 0;
+
+    static RgfxRingHeader *ring(HkMirror &mirror, uint64_t offset, uint32_t size)
+    {
+        auto *b = hk_find(&mirror, offset, sizeof(RgfxRingHeader) + uint64_t{size});
+        require(b && !(offset & 63) && size >= sizeof(RgfxMsgHeader) && !(size & (size - 1)), "ring bounds");
+        return reinterpret_cast<RgfxRingHeader *>(b->live + (offset - b->offset));
+    }
+
+    template <typename Fn>
+    static void scan(RgfxRingHeader *ring, uint64_t &position, uint32_t size, Fn visit)
+    {
+        uint64_t end = __atomic_load_n(&ring->producer, __ATOMIC_ACQUIRE);
+        require(end - position <= size && !(end & 7), "ring producer");
+        while (position != end) {
+            size_t offset = position % size;
+            auto *record = reinterpret_cast<uint8_t *>(ring + 1) + offset;
+            uint32_t type = readValue<uint32_t>(record);
+            uint32_t bytes = readValue<uint32_t>(record + 4);
+            require(bytes >= 8 && bytes <= size - offset && bytes <= end - position && !(bytes & 7), "ring record");
+            if (type != RGFX_MSG_PAD) {
+                require(bytes >= sizeof(RgfxMsgHeader), "ring header");
+                visit(record, type, bytes);
+            }
+            position += bytes;
+        }
+    }
+
+    void finish(HkMirror &mirror)
+    {
+        auto *tx = ring(mirror, submit, txSize);
+        auto *rx = ring(mirror, complete, rxSize);
+        std::map<uint64_t, uint64_t> pending;
+        scan(tx, posted, txSize, [&](const uint8_t *data, uint32_t type, uint32_t length) {
+            if (type != RGFX_CMD_COMMAND_BUFFER) return;
+            require(length >= sizeof(RgfxCommandBuffer), "command buffer size");
+            auto cb = readValue<RgfxCommandBuffer>(data);
+            require(cb.queue_obj_id == id && pending.emplace(cb.cb_obj_id, cb.header.seqno).second,
+                    "queue command identity");
+        });
+        for (unsigned i = 0; i < 6500; ++i) {
+            scan(rx, received, rxSize, [&](const uint8_t *data, uint32_t type, uint32_t length) {
+                if (type != RGFX_EVT_CB_COMPLETE) return;
+                require(length >= sizeof(RgfxCbComplete), "completion length");
+                auto event = readValue<RgfxCbComplete>(data);
+                auto entry = pending.find(event.cb_obj_id);
+                require(entry != pending.end() && entry->second == event.header.seqno, "completion identity");
+                pending.erase(entry);
+                fprintf(stderr, "reims host completed id=%llu seq=%llu status=%u error=%u\n",
+                        static_cast<unsigned long long>(event.cb_obj_id),
+                        static_cast<unsigned long long>(event.header.seqno), event.status, event.error_code);
+            });
+            if (pending.empty() && __atomic_load_n(&tx->consumer, __ATOMIC_ACQUIRE) == posted &&
+                __atomic_load_n(&tx->consumer_idle, __ATOMIC_ACQUIRE) == RGFX_CONSUMER_ASLEEP)
+                return;
+            usleep(1000);
+        }
+        require(false, "queue progress timeout");
+    }
+};
+
+struct RelayMemory {
+    HkMirror mirror{};
+    std::vector<RelayQueue> queues;
+
+    explicit RelayMemory(uint64_t limit) { mirror.limit = limit; }
+
+    ~RelayMemory()
+    {
+        for (auto &b : mirror.blocks) {
+            if (!b.live) continue;
+            munmap(b.live, b.size);
+            hk_drop(&mirror, &b);
+        }
+    }
+
+    void release(uint64_t offset)
+    {
+        auto *b = hk_find(&mirror, offset, 1);
+        require(b && b->offset == offset, "free block");
+        queues.erase(std::remove_if(queues.begin(), queues.end(), [&](const RelayQueue &q) {
+            return hk_find(&mirror, q.submit, 1) == b || hk_find(&mirror, q.complete, 1) == b;
+        }), queues.end());
+        munmap(b->live, b->size);
+        hk_drop(&mirror, b);
+    }
+
+    uint64_t update(Link &link, const linkabi::Request &rq, const linkabi::Reply &rp)
+    {
+        if (rp.result) return 0;
+        const auto &in = rq.in;
+        switch (rq.selector) {
+        case kRgfxAccelMethodAlloc: {
+            require(rp.map_offset == rp.out[0] && rp.map_size && rp.map_size <= HK_REIMS_MAX_BYTES &&
+                    rp.map_size <= mirror.limit && rp.map_offset <= mirror.limit - rp.map_size, "grant range");
+            auto *data = static_cast<uint8_t *>(mmap(nullptr, rp.map_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                                                     link.regionFd, rp.map_offset));
+            require(data != MAP_FAILED && hk_add(&mirror, rp.map_offset, rp.map_size, data), "map grant");
+            fprintf(stderr, "reims host mapped offset=%llu bytes=%llu\n",
+                    static_cast<unsigned long long>(rp.map_offset), static_cast<unsigned long long>(rp.map_size));
+            break;
+        }
+        case kRgfxAccelMethodFree:
+            release(in[0]);
+            break;
+        case kRgfxAccelMethodQueueCreate:
+            if (rp.out[0] == RGFX_STATUS_OK) {
+                require(in[3] <= UINT32_MAX && in[4] <= UINT32_MAX, "queue sizes");
+                queues.push_back({in[0], in[1], in[2], static_cast<uint32_t>(in[3]), static_cast<uint32_t>(in[4])});
+                queues.back().finish(mirror);
+            }
+            break;
+        case kRgfxAccelMethodQueueDestroy:
+            queues.erase(std::remove_if(queues.begin(), queues.end(),
+                                        [&](const RelayQueue &q) { return q.id == in[0]; }), queues.end());
+            break;
+        case kRgfxAccelMethodDoorbell:
+            for (auto &queue : queues) {
+                if (queue.submit == (in[0] & ~uint64_t{RGFX_DOORBELL_ASKS})) {
+                    queue.finish(mirror);
+                    return queue.complete;
+                }
+            }
+            require(false, "unknown queue doorbell");
+            break;
+        }
+        return 0;
+    }
+};

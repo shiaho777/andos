@@ -8,11 +8,6 @@ static_assert(sizeof(HkReimsMailbox) <= HK_REIMS_SIZE, "mailbox");
 
 enum : uint32_t {
 	kReimsClient = 0x52474658,
-	kReimsFeatures = 3,
-	kReimsContext = 0x100,
-	kReimsSubmit = 0x105,
-	kReimsResourceIds = 0x106,
-	kReimsDeviceInfo = 0x10b,
 	kReimsContextSpan = 1u << 5,
 };
 
@@ -27,6 +22,20 @@ public:
 	mach_vm_address_t window;
 	IOLock *lock;
 	bool closed;
+	uint64_t completions;
+	struct Grant {
+		uint64_t offset;
+		uint64_t size;
+		IOMemoryMap *mapping;
+	};
+	Grant grants[HK_REIMS_MAX_BLOCKS];
+	uint64_t mappedBytes;
+	unsigned mappedCount;
+	bool contains(uint64_t, uint64_t) const;
+
+	IOReturn grant(uint64_t, uint64_t);
+	IOReturn revoke(uint64_t);
+	IOReturn waitForCompletion(IOExternalMethodArguments *);
 
 	IOReturn clientClose() override;
 	void free() override;
@@ -99,6 +108,7 @@ MiniReimsClient::clientClose()
 {
 	IOLockLock(lock);
 	closed = true;
+	IOLockWakeup(lock, &completions, false);
 	IOLockUnlock(lock);
 	if (!isInactive()) terminate();
 	return kIOReturnSuccess;
@@ -107,10 +117,77 @@ MiniReimsClient::clientClose()
 void
 MiniReimsClient::free()
 {
+	for (auto &g : grants) OSSafeReleaseNULL(g.mapping);
 	if (window) mach_vm_deallocate(owner, window, regionSize);
 	if (owner) vm_map_deallocate(owner);
 	if (lock) IOLockFree(lock);
 	IOUserClient::free();
+}
+
+bool
+MiniReimsClient::contains(uint64_t offset, uint64_t size) const
+{
+	for (const auto &g : grants) {
+		if (g.mapping && offset >= g.offset && size <= g.size && offset - g.offset <= g.size - size)
+			return true;
+	}
+	return false;
+}
+
+IOReturn
+MiniReimsClient::grant(uint64_t offset, uint64_t size)
+{
+	if (!size || offset < HK_REIMS_FIRST_BLOCK || size > regionSize || offset > regionSize - size ||
+	    ((offset | size) & (HK_REIMS_PAGE - 1)) || size > HK_REIMS_MAX_BYTES - mappedBytes)
+		return kIOReturnBadArgument;
+	Grant *slot = nullptr;
+	for (auto &g : grants) {
+		if (!g.mapping) slot = &g;
+		else if (offset < g.offset + g.size && g.offset < offset + size) return kIOReturnBadArgument;
+	}
+	if (!slot) return kIOReturnNoResources;
+	auto memory = IOMemoryDescriptor::withAddressRange(HK_REIMS_DATA_PA + offset, size, kIODirectionOutIn, nullptr);
+	if (!memory) return kIOReturnNoMemory;
+	auto mapping = memory->createMappingInTask(current_task(), window + offset, kIOMapOverwrite | kIOMapCopybackCache);
+	memory->release();
+	if (!mapping) return kIOReturnVMError;
+	*slot = {offset, size, mapping};
+	mappedBytes += size;
+	mappedCount++;
+	return kIOReturnSuccess;
+}
+
+IOReturn
+MiniReimsClient::revoke(uint64_t offset)
+{
+	for (auto &g : grants) {
+		if (!g.mapping || g.offset != offset) continue;
+		mach_vm_address_t address = window + offset;
+		if (mach_vm_map(owner, &address, g.size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, IPC_PORT_NULL,
+		    0, FALSE, VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_NONE) != KERN_SUCCESS) return kIOReturnVMError;
+		OSSafeReleaseNULL(g.mapping);
+		mappedBytes -= g.size;
+		mappedCount--;
+		return kIOReturnSuccess;
+	}
+	return kIOReturnBadArgument;
+}
+
+IOReturn
+MiniReimsClient::waitForCompletion(IOExternalMethodArguments *args)
+{
+	if (args->scalarInputCount != 1 || args->scalarOutputCount != 1 || args->structureInputSize ||
+	    args->structureOutputSize || args->structureInputDescriptor || args->structureOutputDescriptor)
+		return kIOReturnBadArgument;
+	if (args->scalarInput[0] == completions) {
+		uint64_t deadline;
+		clock_interval_to_deadline(100, NSEC_PER_MSEC, &deadline);
+		IOLockSleepDeadline(lock, &completions, deadline, THREAD_ABORTSAFE);
+	}
+	if (closed) return kIOReturnNotOpen;
+	if (args->scalarInput[0] == completions) return kIOReturnAborted;
+	args->scalarOutput[0] = completions;
+	return kIOReturnSuccess;
 }
 
 IOReturn
@@ -141,10 +218,40 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 		if (!selector) memcpy((uint8_t *)args->structureOutput + 0x20, &regionSize, sizeof(regionSize));
 		return kIOReturnSuccess;
 	}
+	if (selector != kReimsSubmit && (size || (capacity && selector != kReimsDeviceInfo)))
+		return kIOReturnBadArgument;
+	const uint64_t *in = args->scalarInput;
 	switch (selector) {
 	case kReimsFeatures:
 	case kReimsDeviceInfo:
 	case kReimsContext:
+		break;
+	case kReimsWait:
+		return waitForCompletion(args);
+	case kReimsAlloc:
+		if (mappedCount == HK_REIMS_MAX_BLOCKS) return kIOReturnNoResources;
+		if (!window || args->scalarInputCount != 2 || args->scalarOutputCount != 1 ||
+		    !args->scalarInput[0] || args->scalarInput[0] > HK_REIMS_MAX_BYTES - mappedBytes)
+			return kIOReturnBadArgument;
+		break;
+	case kReimsFree:
+		if (!window || args->scalarInputCount != 1 || args->scalarOutputCount) return kIOReturnBadArgument;
+		if (auto result = revoke(args->scalarInput[0])) return result;
+		break;
+	case kReimsQueueCreate:
+		if (args->scalarInputCount != 6 || args->scalarOutputCount != 1 || !in[0] ||
+		    ((in[1] | in[2]) & 63) || in[3] < 16 || in[4] < 16 || in[3] > UINT32_MAX || in[4] > UINT32_MAX ||
+		    (in[3] & (in[3] - 1)) || (in[4] & (in[4] - 1)) ||
+		    !contains(in[1], 256 + in[3]) || !contains(in[2], 256 + in[4]) ||
+		    (in[1] < in[2] + 256 + in[4] && in[2] < in[1] + 256 + in[3]))
+			return kIOReturnBadArgument;
+		break;
+	case kReimsQueueDestroy:
+		if (args->scalarInputCount != 1 || args->scalarOutputCount || !window) return kIOReturnBadArgument;
+		break;
+	case kReimsDoorbell:
+		if (args->scalarInputCount != 1 || args->scalarOutputCount || (in[0] & 62) ||
+		    !contains(in[0] & ~1ull, 256)) return kIOReturnBadArgument;
 		break;
 	case kReimsSubmit:
 	case kReimsResourceIds:
@@ -177,6 +284,7 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 	while (__atomic_load_n(&mailbox->reply, __ATOMIC_ACQUIRE) != seq) {
 		if (mach_absolute_time() >= deadline) {
 			closed = true;
+			IOLockWakeup(lock, &completions, false);
 			return kIOReturnTimeout;
 		}
 		IOSleep(1);
@@ -184,7 +292,14 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 	if (m.result) return m.result;
 	uint32_t bytes = m.bytes;
 	if (m.selector != selector || m.outputs != args->scalarOutputCount || bytes > capacity) return kIOReturnBadMessageID;
-	if (selector == kReimsFeatures) {
+	if (selector == kReimsAlloc) {
+		uint64_t size = (args->scalarInput[0] + HK_REIMS_PAGE - 1) & ~(uint64_t)(HK_REIMS_PAGE - 1);
+		if (m.mapOffset != m.words[0] || m.mapSize != size) return kIOReturnBadArgument;
+		if (auto result = grant(m.mapOffset, size)) return result;
+	} else if (selector == kReimsDoorbell) {
+		completions++;
+		IOLockWakeup(lock, &completions, false);
+	} else if (selector == kReimsFeatures) {
 		if (m.outputs != 3 || m.words[2] != 1) return kIOReturnUnsupported;
 		m.words[1] &= kReimsContextSpan;
 	} else if (selector == kReimsContext) {

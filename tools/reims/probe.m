@@ -9,6 +9,100 @@
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port;
 @end
 
+static BOOL finish(id<MTLCommandBuffer> command)
+{
+    [command commit];
+    [command waitUntilCompleted];
+    if (command.status == MTLCommandBufferStatusCompleted) return YES;
+    printf("reims: command status=%lu error=%s\n", (unsigned long)command.status,
+           command.error.description.UTF8String ?: "unknown");
+    return NO;
+}
+
+static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture)
+{
+    id<MTLCommandQueue> queue = [metal newCommandQueue];
+    if (!queue) return NO;
+    printf("reims: queue created\n");
+    id<MTLBuffer> buffer = [metal newBufferWithLength:16384 options:MTLResourceStorageModeShared];
+    if (!buffer || !buffer.contents) return NO;
+    uint32_t *values = buffer.contents;
+    for (unsigned i = 0; i < 4096; i++) values[i] = 0x5a5a5a5au;
+    printf("reims: shared buffer written\n");
+    id<MTLCommandBuffer> command = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+    [blit fillBuffer:buffer range:NSMakeRange(0, 4096) value:0xa7];
+    [blit endEncoding];
+    if (!finish(command)) return NO;
+    for (unsigned i = 0; i < 4096; i++)
+        if (values[i] != (i < 1024 ? 0xa7a7a7a7u : 0x5a5a5a5au)) return NO;
+    printf("reims: blit verified\n");
+    NSError *error = nil;
+    NSURL *url = [NSURL fileURLWithPath:@"/redwood/lib/check.metallib"];
+    id<MTLLibrary> library = [metal newLibraryWithURL:url error:&error];
+    if (!library) {
+        printf("reims: library failed %s\n", error.description.UTF8String ?: "unknown");
+        return NO;
+    }
+    id<MTLFunction> function = [library newFunctionWithName:@"hakios_check"];
+    if (!function) return NO;
+    id<MTLComputePipelineState> kernel = [metal newComputePipelineStateWithFunction:function error:&error];
+    if (!kernel) {
+        printf("reims: compute pipeline failed %s\n", error.description.UTF8String ?: "unknown");
+        return NO;
+    }
+    for (unsigned i = 0; i < 1024; i += 3) values[i] = 17u * i;
+    command = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> compute = [command computeCommandEncoder];
+    [compute setComputePipelineState:kernel];
+    [compute setBuffer:buffer offset:0 atIndex:0];
+    [compute dispatchThreadgroups:MTLSizeMake(32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    [compute endEncoding];
+    if (!finish(command)) return NO;
+    for (unsigned i = 0; i < 1024; i++) {
+        uint32_t source = i % 3 ? 0xa7a7a7a7u : 17u * i;
+        uint32_t expected = (source ^ (i * 0x9e3779b9u)) + 0x484b4750u;
+        if (values[i] != expected) {
+            printf("reims: compute word %u expected %08x got %08x\n", i, expected, values[i]);
+            return NO;
+        }
+    }
+    printf("reims: 1024 compute results verified\n");
+    MTLRenderPipelineDescriptor *pipeline = [MTLRenderPipelineDescriptor new];
+    pipeline.vertexFunction = [library newFunctionWithName:@"hakios_vertex"];
+    pipeline.fragmentFunction = [library newFunctionWithName:@"hakios_fragment"];
+    pipeline.colorAttachments[0].pixelFormat = texture.pixelFormat;
+    id<MTLRenderPipelineState> render = [metal newRenderPipelineStateWithDescriptor:pipeline error:&error];
+    if (!render) {
+        printf("reims: render pipeline failed %s\n", error.description.UTF8String ?: "unknown");
+        return NO;
+    }
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    command = [queue commandBuffer];
+    id<MTLRenderCommandEncoder> draw = [command renderCommandEncoderWithDescriptor:pass];
+    [draw setRenderPipelineState:render];
+    [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [draw endEncoding];
+    blit = [command blitCommandEncoder];
+    [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(64, 16, 1) toBuffer:buffer destinationOffset:4096
+   destinationBytesPerRow:256 destinationBytesPerImage:4096];
+    [blit endEncoding];
+    if (!finish(command)) return NO;
+    for (unsigned i = 1024; i < 4096; i++) {
+        uint32_t expected = i >= 2048 ? 0x5a5a5a5au : (i % 64 < 32 ? 0xff0000ffu : 0xff00ff00u);
+        if (values[i] != expected) {
+            printf("reims: render word %u expected %08x got %08x\n", i, expected, values[i]);
+            return NO;
+        }
+    }
+    printf("reims: 1024 pixels and 2048 guard words verified\n");
+    return YES;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -66,6 +160,7 @@ int main(void)
             id<MTLTexture> texture = [metal newTextureWithDescriptor:desc];
             if (texture.width != 64 || texture.height != 16 || texture.pixelFormat != desc.pixelFormat) return 5;
             printf("reims: private texture 64x16 RGBA8\n");
+            if (!checkQueue(metal, texture)) return 8;
             texture = nil;
         } else {
             result = IOServiceOpen(service, mach_task_self(), kRgfxAccelUserClientType, &client);
