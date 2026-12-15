@@ -2,6 +2,7 @@ package com.hakios.vm
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class WindowAppTest {
@@ -34,10 +35,32 @@ class WindowAppTest {
     }
 
     @Test fun bindsBothBuiltInAppsToDistinctIdentities() {
-        assertEquals(setOf("org.hakios.atlas", "org.hakios.orbit"), WindowApp.values().map { it.bundle }.toSet())
+        assertEquals(setOf("org.hakios.atlas", "org.hakios.orbit"), WindowApp.samples.map { it.bundle }.toSet())
         assertEquals("336x392", WindowApp.ATLAS.viewport)
-        for (app in WindowApp.values()) {
-            assertEquals(app.button, app.mapTap(app.width, app.height, app.button.x.toFloat(), app.button.y.toFloat()))
+        for (app in WindowApp.samples) {
+            val button = checkNotNull(app.button)
+            assertEquals(button, app.mapTap(app.width, app.height, button.x.toFloat(), button.y.toFloat()))
+        }
+    }
+
+    @Test fun developerWindowHasNoAutomaticButton() {
+        val app = WindowApp.developer("dev.example.test", "练习", 360, 580, "a".repeat(64))
+        assertEquals("360x580", app.viewport)
+        assertNull(app.button)
+        assertEquals(WindowTap(540, 800), app.mapTap(360, 580, 270f, 400f))
+        assertNull(app.mapTap(500, 580, 62f, 340f))
+    }
+
+    @Test fun invalidRegistrationsCannotReplaceExamples() {
+        val hash = "a".repeat(64)
+        for (id in listOf("org.hakios.ATLAS", "org.hakios.orbit", "COM.Apple.test", "dev..app", "../app")) {
+            assertThrows(IllegalArgumentException::class.java) { WindowApp.developer(id, "A", 380, 640, hash) }
+        }
+        for (bad in listOf("b".repeat(63), "x".repeat(64), "")) {
+            assertThrows(IllegalArgumentException::class.java) { WindowApp.developer("dev.app", "A", 380, 640, bad) }
+        }
+        for (size in listOf(0, -1, 1025, Int.MAX_VALUE)) {
+            assertThrows(IllegalArgumentException::class.java) { WindowApp.developer("dev.app", "A", size, 640, hash) }
         }
     }
 }

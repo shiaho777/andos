@@ -41,7 +41,7 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
             }
         })
         image.scaleType = ImageView.ScaleType.FIT_CENTER
-        image.setOnClickListener { taps.offer(app.button) }
+        app.button?.let { button -> image.setOnClickListener { taps.offer(button) } }
         image.setOnTouchListener { _, event ->
             gesture.onTouchEvent(event)
             true
@@ -80,6 +80,7 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
                     "Atlas 路线，徒步中。结束徒步" else "Atlas 路线，待出发。开始徒步"
                 WindowApp.ORBIT -> if (bitmap.getPixel(40, 40) and 0xffffff == 0x05756b)
                     "Orbit，已入轨。返回发射台" else "Orbit，准备就绪。发射"
+                else -> "${app.title} 应用窗口"
             }
             if (!dialog.isShowing) dialog.show()
         } else close()
@@ -88,7 +89,7 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
     fun close() {
         if (closed) return
         closed = true
-        taps.offer(app.button)
+        taps.offer(WindowTap(-1, -1))
         dialog.dismiss()
         image.setImageDrawable(null)
     }

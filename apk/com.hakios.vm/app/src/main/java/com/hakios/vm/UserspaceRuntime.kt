@@ -23,8 +23,19 @@ internal object UserspaceRuntime {
     fun verify(context: Context, disk: File, panel: WindowPanel?, selected: IpaSelection?,
                progress: (String) -> Unit): Map<WindowApp, String> {
         check(BuildConfig.USERSPACE) { "此构建未包含用户空间运行时。" }
-        val apps = if (panel == null) WindowApp.entries else listOf(panel.app)
-        require(selected == null || apps.any { it.bundle == selected.id }) { "该应用尚未通过无 KVM 兼容性验证。" }
+        val catalog = WindowCatalog.load(context)
+        val imported = selected?.let { choice ->
+            requireNotNull(catalog.singleOrNull { it.bundle == choice.id }) { "当前构建未登记该应用。" }
+        }
+        if (selected != null && imported != null && !imported.sample) imported.verifyDeveloper(selected)
+        val apps = when {
+            panel != null -> {
+                require(panel.app in catalog && (panel.app == imported || imported == null && panel.app.sample))
+                listOf(panel.app)
+            }
+            imported != null && !imported.sample -> listOf(imported)
+            else -> WindowApp.samples
+        }
         val kernel = File(context.applicationInfo.nativeLibraryDir, "libhakios_userspace.so")
         check(kernel.canExecute()) { "需要 ARM64 用户空间运行时。" }
         val work = context.noBackupFilesDir.resolve("userspace-probe")
@@ -54,21 +65,26 @@ internal object UserspaceRuntime {
                 "UIKit 窗口运行库与构建记录不匹配。"
             }
             val library = IpaLibrary(work.resolve("packages"))
+            val store = IpaLibrary(context.noBackupFilesDir.resolve("ipa"))
             val executables = apps.associateWith { app ->
-                context.assets.open("userspace/${app.title}.ipa").use { input ->
-                    library.prepare(input, InstallRequest()).use { pending ->
-                        val digest = index.getString(app.key)
-                        if (selected == null || app.bundle != selected.id) {
-                            pending.unpackForUserspace(root, app.bundle, digest)
-                        } else {
-                            progress("正在核对导入的 ${app.title} 和示例版本…")
-                            val store = IpaLibrary(context.noBackupFilesDir.resolve("ipa"))
-                            pending.unpackImported(root, store, selected, digest).also {
-                                Log.i(TAG, "Imported ${selected.id} verified ${selected.sha256}")
-                            }
+                val choice = selected?.takeIf { it.id == app.bundle }
+                if (choice != null) progress("正在核对导入的 ${app.title}…")
+                val executable = if (!app.sample) {
+                    library.unpackDeveloper(root, store, requireNotNull(choice), app)
+                } else {
+                    val digest = index.getString(app.title.lowercase())
+                    context.assets.open("userspace/${app.title}.ipa").use { input ->
+                        library.prepare(input, InstallRequest()).use { pending ->
+                            if (choice == null) pending.unpackForUserspace(root, app.bundle, digest)
+                            else pending.unpackImported(root, store, choice, digest)
                         }
                     }
                 }
+                if (choice != null) Log.i(TAG, "Imported ${choice.id} verified ${choice.sha256}")
+                executable
+            }
+            check(context.noBackupFilesDir.usableSpace >= bytes + (128L shl 20)) {
+                "解压应用后空间不足，请再留出约 2.7 GiB。"
             }
             RandomAccessFile(disk, "r").use { source ->
                 UserspaceCache(source).use { cache ->
@@ -99,7 +115,7 @@ internal object UserspaceRuntime {
             execute(kernel, work, root, "/usr/bin/probe", token,
                 listOf("dyld + libSystem OK", "BSD file roundtrip OK", "pthread + Mach IPC OK $token"))
             return executables.mapValues { (app, executable) ->
-                progress("正在运行 ${app.title}，验证 UIKit 窗口和按钮响应…")
+                progress("正在启动 ${app.title} 的 UIKit 窗口…")
                 val request = UUID.randomUUID().toString()
                 val expected = buildList {
                     if (app == WindowApp.ATLAS) {
@@ -108,7 +124,7 @@ internal object UserspaceRuntime {
                         add("Foundation report OK $request")
                     }
                     add("UIKit window ${app.bundle} ${app.viewport} OK $request")
-                    repeat(4) { add("UIKit frame $it OK") }
+                    repeat(if (app.sample) 4 else 1) { add("UIKit frame $it OK") }
                     add("UIKit shutdown OK $request")
                 }
                 execute(kernel, work, root, executable, request, expected, app.viewport) { process ->
@@ -118,6 +134,7 @@ internal object UserspaceRuntime {
                 when (app) {
                     WindowApp.ATLAS -> atlasReport(root, request)
                     WindowApp.ORBIT -> "${app.width / 2} × ${app.height / 2} 点 · 已验证入轨和返回"
+                    else -> "${app.width / 2} × ${app.height / 2} 点 · 已验证首帧和退出"
                 }
             }
         } finally {

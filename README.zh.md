@@ -50,7 +50,7 @@ HakiOS 在搭载高通 SoC 的 Android 手机上运行开源的 XNU 内核（xnu
 
 ## Android APK
 
-没有 KVM 的 ARM64 设备可尝试[用户空间自检](docs/android-userspace.md)。实验构建能运行动态链接的 iOS 16.5 程序，验证文件读写和跨线程 Mach 通信。Atlas 和 Orbit 通过独立的窗口运行库创建 UIKit 窗口。可以从 IPA 应用包列表运行与示例内容一致的导入包，同一份 Orbit IPA 也能用于虚拟机。当前尚不支持任意第三方 IPA 或完整桌面。
+没有 KVM 的 ARM64 设备可尝试[用户空间自检](docs/android-userspace.md)。实验构建能运行动态链接的 iOS 16.5 程序，验证文件读写和跨线程 Mach 通信。Atlas 和 Orbit 通过独立的窗口运行库创建 UIKit 窗口。同一份 Orbit IPA 也能用于虚拟机。开发者还可以在构建 APK 前[登记自己的 UIKit 应用](docs/android-userspace.md#登记开发应用)，从手机上的 IPA 应用包列表启动。当前限于受信任的单窗口应用，尚不支持任意第三方 IPA 或完整桌面。
 
 首次打开时，按[手机安装向导](docs/android-install.md)选择 `userland/system.apfs` 或它的 ZIP、GZIP 压缩包。应用会检查可用空间，在手机上解压并校验写入结果。
 

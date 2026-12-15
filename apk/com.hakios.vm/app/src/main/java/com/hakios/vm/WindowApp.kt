@@ -2,13 +2,34 @@ package com.hakios.vm
 
 internal data class WindowTap(val x: Int, val y: Int)
 
-internal enum class WindowApp(val title: String, val label: String, val width: Int, val height: Int, val button: WindowTap) {
-    ATLAS("Atlas", "中文徒步路线", 672, 784, WindowTap(336, 694)),
-    ORBIT("Orbit", "轨道切换", 750, 1624, WindowTap(375, 884));
-
-    val key = title.lowercase()
-    val bundle = "org.hakios.$key"
+internal data class WindowApp private constructor(
+    val bundle: String, val title: String, val label: String, val width: Int, val height: Int,
+    val button: WindowTap?, val digest: String?
+) {
     val viewport = "${width / 2}x${height / 2}"
+    val sample get() = digest == null
+
+    fun verifyDeveloper(selected: IpaSelection): String {
+        val pin = requireNotNull(digest)
+        require(!selected.install && selected.id == bundle && selected.sha256 == pin) {
+            "应用包与登记的开发版本不同，请核对 SHA-256。"
+        }
+        return pin
+    }
+
+    companion object {
+        val ATLAS = WindowApp("org.hakios.atlas", "Atlas", "中文徒步路线", 672, 784, WindowTap(336, 694), null)
+        val ORBIT = WindowApp("org.hakios.orbit", "Orbit", "轨道切换", 750, 1624, WindowTap(375, 884), null)
+        val samples = listOf(ATLAS, ORBIT)
+
+        fun developer(bundle: String, title: String, width: Int, height: Int, digest: String): WindowApp {
+            require(bundle.length <= 200 && bundle.split('.').all { it.matches(Regex("[A-Za-z0-9-]+")) })
+            require(!bundle.startsWith("com.apple.", true) && samples.none { it.bundle.equals(bundle, true) })
+            require(title.isNotBlank() && title.length <= 200 && title.none { it.isISOControl() })
+            require(width in 1..1024 && height in 1..1024 && digest.matches(Regex("[a-f0-9]{64}")))
+            return WindowApp(bundle, title, "开发应用", width * 2, height * 2, null, digest)
+        }
+    }
 
     fun mapTap(panelWidth: Int, panelHeight: Int, x: Float, y: Float): WindowTap? {
         if (panelWidth <= 0 || panelHeight <= 0) return null

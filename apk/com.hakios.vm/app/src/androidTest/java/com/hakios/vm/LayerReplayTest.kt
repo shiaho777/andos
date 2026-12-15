@@ -64,7 +64,7 @@ class LayerReplayTest : Instrumentation() {
         wifiBridge = arguments?.getString("wifiBridge")?.also { require(it == "true" || it == "relay") }
         userspaceChecks = arguments?.getString("userspace") == "true"
         userspaceIpa = arguments?.getString("userspaceIpa")?.also { id ->
-            require(userspaceChecks && WindowApp.entries.any { it.bundle == id })
+            require(userspaceChecks && id.isNotBlank())
         }
         launcherChecks = arguments?.getString("launcher") == "true"
         immersiveChecks = arguments?.getString("immersive") == "true"
@@ -140,8 +140,13 @@ class LayerReplayTest : Instrumentation() {
                         android.util.Log.i("HakiOSUserspace", it)
                     }
                     if (imported != null) assertEquals("Preserved IPA", imported, selected(imported.id))
-                    assertEquals("Atlas report", "江湾 → 竹林 → 山顶 · 4150 米", results.getValue(WindowApp.ATLAS))
-                    assertEquals("Orbit window", "375 × 812 点 · 已验证入轨和返回", results.getValue(WindowApp.ORBIT))
+                    val registered = WindowCatalog.load(targetContext).singleOrNull { it.bundle == userspaceIpa }
+                    if (registered != null && !registered.sample) {
+                        assertEquals("Only the selected development build ran", setOf(registered), results.keys)
+                    } else {
+                        assertEquals("Atlas report", "江湾 → 竹林 → 山顶 · 4150 米", results.getValue(WindowApp.ATLAS))
+                        assertEquals("Orbit window", "375 × 812 点 · 已验证入轨和返回", results.getValue(WindowApp.ORBIT))
+                    }
                     results.forEach { (app, summary) -> android.util.Log.i("HakiOSUserspace", "${app.title} · $summary") }
                     check(!targetContext.noBackupFilesDir.resolve("userspace-probe").exists())
                 }

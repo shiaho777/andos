@@ -116,6 +116,35 @@ class IpaLibraryTest {
         assertTrue(guest.listFiles()!!.isEmpty())
     }
 
+    @Test fun developerLaunchRequiresAnExactDigestAndPreservesTheOriginal() {
+        val data = ipa(info = xml.replace("org.hakios.orbit", "dev.example.reader").toByteArray())
+        val selected = savedCopy(data)
+        val app = WindowApp.developer(selected.id, "Reader", 410, 720, selected.sha256)
+        val guest = folder.newFolder("guest")
+        val scratch = IpaLibrary(folder.newFolder("work"))
+        val path = scratch.unpackDeveloper(guest, store, selected, app)
+        assertEquals("/Applications/Orbit.app/Orbit", path)
+        assertArrayEquals(arm, guest.resolve(path.removePrefix("/")).readBytes())
+        assertArrayEquals(data, store.items().single().file.readBytes())
+        assertTrue(scratch.items().isEmpty())
+    }
+
+    @Test fun developerLaunchRejectsMismatchesAndAReplacedArchive() {
+        val data = xml.replace("org.hakios.orbit", "dev.example.reader").toByteArray()
+        val selected = savedCopy(ipa(info = data))
+        val app = WindowApp.developer(selected.id, "Reader", 410, 720, selected.sha256)
+        val guest = folder.newFolder("guest")
+        val scratch = IpaLibrary(folder.newFolder("work"))
+        for (bad in listOf(selected.copy(id = "other.id"), selected.copy(sha256 = "f".repeat(64)),
+                selected.copy(installBytes = 512L))) {
+            assertThrows(IllegalArgumentException::class.java) { scratch.unpackDeveloper(guest, store, bad, app) }
+        }
+        savedCopy(ipa(info = data, comment = "new build"))
+        assertThrows(IllegalArgumentException::class.java) { scratch.unpackDeveloper(guest, store, selected, app) }
+        assertTrue(guest.listFiles()!!.isEmpty())
+        assertTrue(scratch.items().isEmpty())
+    }
+
     @Test fun userspaceUnpacksOnlyTheCheckedBundleAndPreservesExistingFiles() {
         val bytes = ipa(extra = "iTunesArtwork")
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes).hex()

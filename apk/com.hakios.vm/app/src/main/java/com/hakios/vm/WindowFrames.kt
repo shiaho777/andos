@@ -18,7 +18,7 @@ internal class WindowFrames(private val app: WindowApp, private val process: Pro
             Thread.sleep(12)
         }
         try {
-            require(file.length() in 1..2_000_000) { "${app.title} 图像大小无效。" }
+            require(file.length() in 1..(app.width * app.height * 4L + 131072)) { "${app.title} 图像大小无效。" }
             val bytes = file.readBytes()
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -40,8 +40,7 @@ internal class WindowFrames(private val app: WindowApp, private val process: Pro
         return receive()
     }
 
-    private fun verifyFrames(): Bitmap {
-        val initial = receive()
+    private fun verifySample(initial: Bitmap, button: WindowTap): Bitmap {
         when (app) {
             WindowApp.ATLAS -> check(rgb(initial, 82, 694) == 0x86f5cb && rgb(initial, 340, 498) == 0x102335 &&
                 pixels(initial, 42, 96, 438, 59).count { it == -1 } > 1200) { "Atlas 首帧缺少路线标题或按钮。" }
@@ -50,7 +49,7 @@ internal class WindowFrames(private val app: WindowApp, private val process: Pro
                 buttonInk(initial) > 1200) { "Orbit 首帧缺少标题或按钮。" }
         }
         check(send(WindowTap(48, 410)).sameAs(initial)) { "点按空白区域意外改变了应用状态。" }
-        val active = send(app.button)
+        val active = send(button)
         when (app) {
             WindowApp.ATLAS -> {
                 val before = pixels(initial, 525, 32, 107, 48)
@@ -62,14 +61,15 @@ internal class WindowFrames(private val app: WindowApp, private val process: Pro
                 "Orbit 没有切换背景和按钮文字。"
             }
         }
-        val restored = send(app.button)
+        val restored = send(button)
         check(restored.sameAs(initial)) { "${app.title} 未恢复初始状态。" }
         Log.i("HakiOSUserspace", "${app.title} UIKit ${app.width}x${app.height} verified")
         return restored
     }
 
     fun run(panel: WindowPanel?) {
-        val first = verifyFrames()
+        val initial = receive()
+        val first = app.button?.let { verifySample(initial, it) } ?: initial
         if (panel == null) return
         panel.show(first)
         while (true) {

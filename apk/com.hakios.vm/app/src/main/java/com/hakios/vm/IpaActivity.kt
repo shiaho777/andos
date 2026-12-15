@@ -202,7 +202,7 @@ class IpaActivity : Activity() {
     }
 
     private fun refresh(after: () -> Unit = {}) {
-        runJob(null, false, { store.items() }) { files ->
+        runJob(null, false, { store.items() to WindowCatalog.load(this) }) { (files, catalog) ->
             showingInstalled = false
             switchList.text = "查看 iOS 已安装应用"
             choose.visibility = View.VISIBLE
@@ -233,13 +233,17 @@ class IpaActivity : Activity() {
                 card.addView(label(info?.id ?: file.file.name, 14f))
                 card.addView(label(description(info, file.bytes), 14f, primary), row(6))
                 if (allowTransfer && info != null) {
-                    val hasExample = BuildConfig.USERSPACE && WindowApp.entries.any { it.bundle == info.id }
-                    if (hasExample) {
+                    val window = catalog.singleOrNull { it.bundle == info.id }
+                    if (window != null) {
                         card.addView(action("核对并运行 · 无 KVM（实验）", true) {
-                            select(file, install = false, userspace = true)
+                            if (window.sample) select(file, install = false, userspace = true)
+                            else show(AlertDialog.Builder(this).setTitle("运行已登记的开发应用？")
+                                .setMessage("${window.title}\n${window.bundle}\n\n此应用与 HakiOS 共享 Android 权限，可以访问应用内数据。请仅运行自己构建并信任的版本。")
+                                .setNegativeButton("取消", null)
+                                .setPositiveButton("核对并运行") { _, _ -> select(file, install = false, userspace = true) })
                         }, row(12))
                     }
-                    card.addView(action("下次启动时安装", !hasExample) {
+                    card.addView(action("下次启动时安装", window == null) {
                         show(AlertDialog.Builder(this).setTitle("安装到当前 iOS？")
                             .setMessage("${info.name}\n${info.id}\n\n可能替换同标识的已安装应用。请仅安装可信来源的应用包，安装后选择“保存并退出”以保留应用。")
                             .setNegativeButton("取消", null)

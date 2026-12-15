@@ -49,15 +49,7 @@ internal class IpaLibrary(private val folder: File) {
 
         fun unpackImported(root: File, store: IpaLibrary, selected: IpaSelection, trustedDigest: String): String {
             checkStaged(selected.id, trustedDigest)
-            require(!selected.install)
-            val source = synchronized(lock) {
-                val saved = store.target(info.id)
-                check(saved.isFile) { "未找到匹配的无 KVM 示例应用包。" }
-                saved.inputStream()
-            }
-            val staged = source.use { prepare(it, InstallRequest()) }
-            return staged.use { candidate ->
-                require(candidate.sha256 == selected.sha256) { "所选 IPA 已变更，请重新选择。" }
+            return stageSelected(store, selected).use { candidate ->
                 require(matchesContents(candidate)) { "该 IPA 的文件与已验证的示例版本不同，无法在无 KVM 模式下运行。" }
                 candidate.unpackForUserspace(root, info.id, selected.sha256)
             }
@@ -162,6 +154,26 @@ internal class IpaLibrary(private val folder: File) {
         val file = target(selection.id)
         check(file.parentFile == folder && file.isFile) { "所选 IPA 已删除，请重新选择。" }
         return IpaTransfer.open(disk, file, selection.sha256, selection.takeIf { it.install }, cancelled)
+    }
+
+    private fun stageSelected(store: IpaLibrary, selected: IpaSelection): Pending {
+        require(!selected.install)
+        val source = synchronized(lock) {
+            val saved = store.target(selected.id)
+            check(saved.parentFile == store.folder && saved.isFile) { "所选 IPA 已删除，请重新选择。" }
+            saved.inputStream()
+        }
+        val staged = source.use { prepare(it, InstallRequest()) }
+        if (staged.sha256 != selected.sha256 || staged.info.id != selected.id) {
+            staged.close()
+            throw IllegalArgumentException("所选 IPA 已变更，请重新选择。")
+        }
+        return staged
+    }
+
+    fun unpackDeveloper(root: File, store: IpaLibrary, selected: IpaSelection, app: WindowApp): String {
+        val digest = app.verifyDeveloper(selected)
+        return stageSelected(store, selected).use { it.unpackForUserspace(root, app.bundle, digest) }
     }
 
     fun prepare(input: InputStream, request: InstallRequest, progress: (Long) -> Unit = {}): Pending {

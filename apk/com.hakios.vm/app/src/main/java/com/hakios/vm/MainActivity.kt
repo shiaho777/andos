@@ -209,7 +209,7 @@ class MainActivity : Activity() {
             }
             val digest = data.getStringExtra("ipaDigest") ?: return
             if (BuildConfig.USERSPACE && data.getBooleanExtra("userspace", false)) {
-                val app = WindowApp.entries.singleOrNull { it.bundle == id } ?: return
+                val app = WindowCatalog.load(this).singleOrNull { it.bundle == id } ?: return
                 runUserspace(app, IpaSelection(id, digest))
                 return
             }
@@ -367,7 +367,7 @@ class MainActivity : Activity() {
     }
 
     private fun probeUserspace() {
-        val apps = WindowApp.values()
+        val apps = WindowApp.samples
         AlertDialog.Builder(this)
             .setTitle("选择无 KVM 示例应用")
             .setItems(apps.map { "${it.title} · ${it.label}" }.toTypedArray()) { _, index ->
@@ -395,7 +395,8 @@ class MainActivity : Activity() {
                 checking = false
                 result.onSuccess { summary ->
                     val title = if (selected == null) app.title else "导入的 ${app.title}"
-                    setup.status("无 KVM 自检通过。$title 已完成 UIKit 窗口绘制、按钮交互和退出。\n$summary")
+                    if (app.sample) setup.status("无 KVM 自检通过。$title 已完成 UIKit 窗口绘制、按钮交互和退出。\n$summary")
+                    else setup.status("$title 已退出。\n$summary")
                 }.onFailure {
                     Log.w("HakiOSUserspace", "Probe failed", it)
                     setup.status("用户空间自检失败 · ${it.message ?: it.javaClass.simpleName}", true)
