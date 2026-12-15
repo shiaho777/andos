@@ -42,7 +42,8 @@ def build_window(sdk, output):
         "-Wall", "-Wextra", "-Werror", "-O2", "-fobjc-arc", "-dynamiclib",
         "-framework", "Foundation", "-framework", "UIKit", "-framework", "CoreGraphics",
         "-framework", "CoreFoundation", "-framework", "QuartzCore",
-        "-install_name", "/Library/HakiOS/HakiOSWindow.dylib", HERE / "UIKitMain.m", "-o", output)
+        "-install_name", "/Library/HakiOS/HakiOSWindow.dylib", HERE / "UIKitMain.m",
+        HERE / "UIKitEditor.m", "-o", output)
     run("codesign", "--force", "--sign", "-", "--timestamp=none", output)
     run("codesign", "--verify", "--strict", output)
 
@@ -218,8 +219,8 @@ def main():
         index = index_image(args.image)
         index["kernel"] = digest(kernel)
         index["window"] = digest(window)
-        index["windowFormat"] = "rgba-v1"
-        index["windowInput"] = "drag-v2"
+        index["windowFormat"] = "rgba-v2"
+        index["windowInput"] = "input-v3"
         index["atlas"] = digest(assets / "Atlas.ipa")
         index["orbit"] = digest(assets / "Orbit.ipa")
         (assets / "index.json").write_text(json.dumps(index, separators=(",", ":")) + "\n")

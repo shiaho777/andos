@@ -89,6 +89,40 @@ class WindowInputTest {
         assertEquals("cancel", generateSequence { inputs.poll(0) }.last().command(app))
     }
 
+    @Test fun textIsBoundedAndEncodedAsOneCommand() {
+        val message = "杭州 🌿 / 42"
+        val edit = WindowEdit(3, message)
+        val command = edit.command(app)
+        assertEquals("edit 3", command.substringBeforeLast(' '))
+        assertEquals(message, java.util.Base64.getDecoder().decode(command.substringAfterLast(' ')).decodeToString())
+        assertEquals("edit 2 ", WindowEdit(2, "").command(app))
+        assertEquals(false, edit.toString().contains(message))
+        assertEquals(false, WindowField(3, message).toString().contains(message))
+        assertEquals(4096, WindowEdit(1, "旅".repeat(1024)).command(app).substringAfterLast(' ').length)
+        for (value in listOf("旅".repeat(1025), "\n", "\u0000", "A\rB", "\ud800")) {
+            assertThrows(IllegalArgumentException::class.java) { WindowEdit(2, value).command(app) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { WindowDone(0).command(app) }
+        assertThrows(IllegalArgumentException::class.java) { WindowEdit(-1, "abc").command(app) }
+    }
+
+    @Test fun onlyAdjacentEditsForTheSameSessionAreMerged() {
+        val inputs = WindowInputs()
+        repeat(70) { inputs.offer(WindowEdit(1, "draft$it")) }
+        val last = WindowEdit(1, "final")
+        inputs.offer(last)
+        val other = WindowEdit(2, "other")
+        inputs.offer(other)
+        inputs.offer(WindowDone(2))
+        val next = WindowEdit(2, "next")
+        inputs.offer(next)
+        assertEquals(last, inputs.poll(0))
+        assertEquals(other, inputs.poll(0))
+        assertEquals("done 2", inputs.poll(0)?.command(app))
+        assertEquals(next, inputs.poll(0))
+        assertNull(inputs.poll(0))
+    }
+
     @Test fun invalidCoordinatesAndIdentifiersAreNotSent() {
         val start = WindowTap(0, 0)
         for (input in listOf(WindowDrag(0, start, start), WindowDrag(1, WindowTap(-1, 0), start),

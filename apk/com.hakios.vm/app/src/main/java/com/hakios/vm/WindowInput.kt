@@ -1,10 +1,37 @@
 package com.hakios.vm
 
+import java.util.Base64
 import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.TimeUnit
 
 internal sealed interface WindowInput {
     fun command(app: WindowApp): String
+}
+
+internal data class WindowField(val session: Int, val value: String) {
+    override fun toString() = "WindowField($session)"
+}
+
+internal class WindowEdit(val session: Int, private val value: String) : WindowInput {
+    companion object {
+        const val MAX_BYTES = 3072
+
+        fun valid(value: String): Boolean = value.length <= MAX_BYTES &&
+            value.none { it == '\r' || it == '\n' || it == '\u0000' } &&
+            value.toByteArray().let { it.size <= MAX_BYTES && it.decodeToString() == value }
+    }
+
+    override fun command(app: WindowApp): String {
+        require(session > 0 && valid(value))
+        return "edit $session ${Base64.getEncoder().encodeToString(value.toByteArray())}"
+    }
+}
+
+internal class WindowDone(private val session: Int) : WindowInput {
+    override fun command(app: WindowApp): String {
+        require(session > 0)
+        return "done $session"
+    }
 }
 
 internal data class WindowTap(val x: Int, val y: Int) : WindowInput {
@@ -73,8 +100,11 @@ internal class WindowInputs {
     private val queue = LinkedBlockingDeque<WindowInput>(8)
 
     fun offer(event: WindowInput) {
+        val last = queue.peekLast()
+        if (event is WindowEdit && last is WindowEdit && event.session == last.session) {
+            queue.removeLastOccurrence(last)
+        }
         if (event is WindowDrag) {
-            val last = queue.peekLast()
             if (last is WindowDrag && last.id == event.id && last.release == null) queue.removeLastOccurrence(last)
         }
         if (!queue.offerLast(event)) {

@@ -16,7 +16,7 @@ class WindowStreamTest {
     private val app = WindowApp.developer("dev.example.frame", "Test", 2, 1, "a".repeat(64))
 
     private fun frame(sequence: Int, revision: Int, value: Int = 1): ByteArray =
-        ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN).apply {
+        ByteBuffer.allocate(64 + WindowEdit.MAX_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
             putInt(sequence)
             putInt(0x484b5731)
             putInt(4)
@@ -48,6 +48,45 @@ class WindowStreamTest {
         }
     }
 
+    @Test fun fieldsCanChangeWithoutAnImageRevision() {
+        val file = folder.newFile()
+        WindowStream(file, app).use { stream ->
+            file.writeBytes(frame(1, 1))
+            assertEquals(true, stream.poll())
+            assertNull(stream.field)
+            val bytes = "湖边 🌿".toByteArray()
+            val editing = frame(2, 1)
+            ByteBuffer.wrap(editing).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(24, 23)
+                putInt(28, bytes.size)
+                position(64)
+                put(bytes)
+            }
+            file.writeBytes(editing)
+            assertEquals(false, stream.poll())
+            assertEquals(WindowField(23, "湖边 🌿"), stream.field)
+            file.writeBytes(frame(3, 1).apply { this[24] = 24 })
+            assertEquals(false, stream.poll())
+            assertEquals(WindowField(24, ""), stream.field)
+            file.writeBytes(frame(4, 1))
+            assertEquals(false, stream.poll())
+            assertNull(stream.field)
+        }
+    }
+
+    @Test fun rejectsInvalidEditorMetadata() {
+        val file = folder.newFile()
+        WindowStream(file, app).use { stream ->
+            for ((id, size) in listOf(0 to 1, -1 to 3, 3 to -1, 5 to 3073, 6 to 1)) {
+                val buffer = ByteBuffer.wrap(frame(1, 1)).order(ByteOrder.LITTLE_ENDIAN)
+                buffer.putInt(24, id).putInt(28, size)
+                file.writeBytes(buffer.array())
+                assertThrows(IllegalStateException::class.java) { stream.poll() }
+            }
+            assertEquals(0, stream.sequence)
+        }
+    }
+
     @Test fun rejectsInvalidHeadersAndSizes() {
         val file = folder.newFile()
         WindowStream(file, app).use { stream ->
@@ -55,7 +94,7 @@ class WindowStreamTest {
                 file.writeBytes(frame(1, 1).also { it[offset] = 7 })
                 assertThrows(IllegalStateException::class.java) { stream.poll() }
             }
-            for (size in listOf(63, 65)) {
+            for (size in listOf(63 + WindowEdit.MAX_BYTES, 65 + WindowEdit.MAX_BYTES)) {
                 file.writeBytes(frame(1, 1).copyOf(size))
                 assertThrows(IllegalStateException::class.java) { stream.poll() }
             }

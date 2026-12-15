@@ -24,9 +24,9 @@ Orbit 与虚拟机安装测试使用同一个[构建脚本](../tools/android/fix
 
 ## 显示和输入
 
-窗口运行库在主线程驱动 CFRunLoop，让 NSTimer 等事件在没有点按时也能更新界面。每次收到刷新请求，它用 CALayer 把窗口绘制到可复用的位图，比较像素，只在变化时更新共享文件 `window.rgba`。该文件包含 32 字节的头部和一张 2 倍分辨率的预乘 RGBA 图像。360 × 580 点的窗口共占 3,340,832 字节。
+窗口运行库在主线程驱动 CFRunLoop，让 NSTimer 等事件在没有点按时也能更新界面。每次收到刷新请求，它用 CALayer 把窗口绘制到可复用的位图，比较像素，只在变化时更新共享文件 `window.rgba` 中的图像。该文件包含 32 字节的头部、一张 2 倍分辨率的预乘 RGBA 图像和 3,072 字节的编辑缓冲区。360 × 580 点的窗口共占 3,343,904 字节。
 
-[Android 端](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/WindowStream.kt)每次只发送一个请求，核对帧序号、格式、宽高、行跨度、文件长度和画面版本。版本变化时才读取像素，在主线程更新同一张 Bitmap。默认刷新请求间隔为 33 毫秒，连续 6 次和 20 次没有变化后分别延长至 100 和 250 毫秒。收到点按、拖动或检测到画面变化后恢复原间隔。静止时仍有离屏绘制开销，实际帧率取决于应用和设备。
+[Android 端](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/WindowStream.kt)每次只发送一个请求，核对帧序号、格式、宽高、行跨度、文件长度和画面版本。版本变化时才读取像素，在主线程更新同一张 Bitmap。默认刷新请求间隔为 33 毫秒，连续 6 次和 20 次没有变化后分别延长至 100 和 250 毫秒。收到点按、拖动、编辑输入或检测到画面变化后恢复原间隔。静止时仍有离屏绘制开销，实际帧率取决于应用和设备。
 
 Android 把点按位置映射回图像像素，通过标准输入传给同一进程。UIKit 使用窗口的 `hitTest:withEvent:` 找到控件，触发 `UIControlEventTouchUpInside`，分别覆盖 Atlas 的 UIAction 和 Orbit 的 target-action 回调。普通刷新不会触发控件，也不会重置 120 秒的空闲计时。
 
@@ -38,7 +38,15 @@ iOS 窗口运行库从起点命中的视图向上查找，选取沿初始移动�
 
 这些运动由窗口运行库模拟。它直接更新内容偏移，尚未完整模拟 UIKit 手势识别、滚动委托的拖动和减速生命周期、分页吸附或多点触控。
 
-两个示例各检查首帧、点按空白、点按按钮和再次点按这四个状态，最后额外请求一次无输入刷新，确认画面未变。手动入口随后显示该窗口。开发应用直接显示首帧，程序不会模拟点按。当前支持单窗口、点按和单指滚动，尚未实现系统窗口服务、场景管理、Core Animation 系统合成或完整的触摸事件分发。
+两个示例各检查首帧、点按空白、点按按钮和再次点按这四个状态，最后额外请求一次无输入刷新，确认画面未变。手动入口随后显示该窗口。开发应用直接显示首帧，程序不会模拟点按。当前支持单窗口、点按、单指滚动和单行文本编辑，尚未实现系统窗口服务、场景管理、Core Animation 系统合成或完整的触摸事件分发。
+
+### 单行文本编辑
+
+点按普通的 `UITextField` 时，[iOS 窗口运行库](../tools/userspace/UIKitEditor.m)开启编辑会话，把该字段的初始值和会话编号送到 [Android 编辑栏](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/WindowEditor.kt)。Android 显示系统输入法并缩放窗口，编辑栏负责光标、选区和输入法候选。键盘打开时，点按另一个输入框可以切换。按 Android 返回键只收起键盘，点按输入框可以重新打开。点按空白处或按键盘完成键可结束编辑，应用委托可以拒绝结束。
+
+编辑栏通过标准输入发送带会话编号的 UTF-8 文本，按 Base64 编码以保持每条命令占一行。仅合并同一会话相邻的文本更新。运行库忽略失效会话，按新旧文本的差异计算替换范围，调用 `UITextFieldDelegate` 的编辑校验，更新字段并触发相应的 UIControl 事件和通知。委托拒绝修改时，编辑栏恢复为应用接受的值。窗口图像没有变化时也会同步编辑状态。
+
+当前每个字段最多 3,072 个 UTF-8 字节，不支持换行、NUL、`UITextView`、iOS 原生光标和完整的第一响应者机制。运行库排除启用了 `secureTextEntry` 的字段，以及声明为密码、新密码或一次性验证码的字段。普通字段文本在会话期间对 Android 进程、输入法和应用可见。请使用测试数据，避免输入个人信息或凭据。
 
 ## 本机构建
 
@@ -50,7 +58,7 @@ cd apk/com.hakios.vm
 ./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。`assets/userspace/index.json` 应包含 `windowFormat` 为 `rgba-v1`、`windowInput` 为 `drag-v2` 的两项记录。若缺少任意一项或版本不符，请在新目录重新生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
+[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。`assets/userspace/index.json` 应包含 `windowFormat` 为 `rgba-v2`、`windowInput` 为 `input-v3` 的两项记录。若缺少任意一项或版本不符，请在新目录重新生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
 
 ## 登记开发应用
 
@@ -71,7 +79,7 @@ cd apk/com.hakios.vm
 
 ## 在手机上验证
 
-安装 `app/build/outputs/apk/debug/app-debug.apk`。从文件选择器导入**构建时使用的同一份** `system.apfs`，再点「无 KVM · 运行示例应用（实验）」并选择 Atlas 或 Orbit。手机需在已安装系统镜像之外留出约 2.7 GiB 临时空间。无需 root。在窗口内点按按钮切换状态，点「返回 HakiOS」查看自检结果。切到后台或连续 120 秒没有点按或拖动时，窗口也会关闭。
+安装 `app/build/outputs/apk/debug/app-debug.apk`。从文件选择器导入**构建时使用的同一份** `system.apfs`，再点「无 KVM · 运行示例应用（实验）」并选择 Atlas 或 Orbit。手机需在已安装系统镜像之外留出约 2.7 GiB 临时空间。无需 root。在窗口内点按按钮切换状态，点「返回 HakiOS」查看自检结果。切到后台或连续 120 秒没有输入时，窗口也会关闭。
 
 ### 从 IPA 应用包列表启动
 
@@ -149,6 +157,27 @@ mkdir -p out/userspace
 cc -std=c11 -Wall -Wextra -Werror tools/userspace/test_scroll_motion.c -lm -o out/userspace/check-motion
 out/userspace/check-motion
 ```
+
+### 检查软键盘与输入框
+
+[Postcard 旅行明信片](../tools/android/fixtures/Postcard.m)使用两个独立的单行输入框。先生成新版运行时，再在仓库根目录执行以下命令。要保留其他开发应用，登记时一并传入它们的 IPA。
+
+```sh
+python3 tools/android/fixtures/build_orbit.py --app Postcard out/userspace/Postcard.ipa
+python3 tools/userspace/catalog.py out/userspace/runtime out/userspace/Postcard.ipa --viewport 360x580
+cd apk/com.hakios.vm
+./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug
+```
+
+安装 APK 并导入登记的 `Postcard.ipa`，从应用包列表启动。点按「旅行地点」，编辑栏应显示「杭州」。修改地点后切换到「一句话」，预览应随文字更新。该示例拒绝井号、超过 24 个 UTF-16 代码单元的内容和空白字段的回车提交。键盘完成键结束编辑，点「完成明信片」后状态变为「已完成」。示例不发送内容。
+
+在启用了屏幕键盘的 Android 测试设备上，保持刚打开的 Postcard 窗口在前台。在装有 Pillow 的主机上，从仓库根目录运行[自动检查](../tools/userspace/check_keyboard.py)。
+
+```sh
+python3 tools/userspace/check_keyboard.py
+```
+
+测试使用 ADB 发送按键和点按，读取 Android 界面树、键盘状态和截图，检查中文初始值、删除和中间编辑、切换字段后的内容、输入校验、收起与重开键盘、视口恢复、预览和完成按钮。测试期间请勿切换应用。
 
 ## 镜像和兼容性边界
 

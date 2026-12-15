@@ -61,7 +61,7 @@ internal class WindowFrames(private val app: WindowApp, private val process: Pro
         check(receive())
         app.button?.let { verifySample(it) }
         if (panel == null && !verifyMotion) return
-        panel?.show(stream.frame())
+        panel?.show(stream.frame(), stream.field, null)
         val start = SystemClock.elapsedRealtime()
         val pacer = WindowPacer(start)
         val hashes = mutableSetOf<Long>()
@@ -80,11 +80,13 @@ internal class WindowFrames(private val app: WindowApp, private val process: Pro
             if (panel?.closed == true || pacer.delay(at) == null) break
             if (input is WindowTap) taps++
             if (input is WindowDrag) moves++
+            val previous = stream.field
             val changed = request(input)
             pacer.requested(at, input != null, changed)
-            if (changed) {
-                if (verifyMotion) hashes.add(checksum())
-                panel?.show(stream.frame())
+            if (changed && verifyMotion) hashes.add(checksum())
+            if (changed || previous != stream.field || input is WindowEdit || input is WindowDone ||
+                input is WindowTap && stream.field != null) {
+                panel?.show(if (changed) stream.frame() else null, stream.field, input)
             }
         }
         val elapsed = SystemClock.elapsedRealtime() - start

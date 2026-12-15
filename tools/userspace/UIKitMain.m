@@ -1,4 +1,4 @@
-#import <UIKit/UIKit.h>
+#import "UIKitEditor.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include <errno.h>
@@ -47,11 +47,12 @@ typedef struct {
     uint32_t height;
     uint32_t stride;
     uint32_t revision;
-    uint32_t reserved[2];
+    uint32_t session;
+    uint32_t textLength;
     uint8_t pixels[];
 } WindowBuffer;
 
-static BOOL publish(UIWindow *window, CGContextRef context, WindowBuffer *buffer, uint32_t frame)
+static BOOL publish(UIWindow *window, CGContextRef context, WindowBuffer *buffer, uint32_t frame, HakiOSEditor *editor)
 {
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.003, false);
     if (window.hidden || !window.rootViewController ||
@@ -70,6 +71,7 @@ static BOOL publish(UIWindow *window, CGContextRef context, WindowBuffer *buffer
         memcpy(buffer->pixels, bytes, size);
         buffer->revision++;
     }
+    buffer->session = [editor publish:buffer->pixels + size length:&buffer->textLength];
     __atomic_store_n(&buffer->sequence, frame + 1, __ATOMIC_RELEASE);
     if (frame < 4) {
         printf("UIKit frame %u OK\n", frame);
@@ -183,12 +185,13 @@ static UIScrollView *scrollTarget(UIWindow *window, CGPoint start, CGPoint point
 static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buffer)
 {
     struct pollfd input = {STDIN_FILENO, POLLIN, 0};
+    HakiOSEditor *editor = [HakiOSEditor new];
     HakiOSScroll *scroll = [HakiOSScroll new];
     BOOL suppressTap = NO;
     setvbuf(stdin, NULL, _IONBF, 0);
     for (unsigned frame = 0; ; frame++) {
         @autoreleasepool {
-            if (!publish(window, context, buffer, frame)) return 21;
+            if (!publish(window, context, buffer, frame, editor)) return 21;
         }
         for (;;) {
             int result = poll(&input, 1, 0);
@@ -199,7 +202,7 @@ static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buf
             }
         }
         @autoreleasepool {
-            char line[64];
+            char line[4160];
             if (!fgets(line, sizeof(line), stdin)) return feof(stdin) ? 0 : 23;
             if (strcmp(line, "refresh\n") == 0) {
                 [scroll advance];
@@ -212,6 +215,10 @@ static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buf
             if (strcmp(line, "cancel\n") == 0) {
                 [scroll releaseWithVelocity:CGPointZero];
                 suppressTap = NO;
+                continue;
+            }
+            if (strncmp(line, "edit ", 5) == 0 || strncmp(line, "done ", 5) == 0) {
+                if (![editor handle:line]) return 23;
                 continue;
             }
             int x, y, sx, sy, vx = 0, vy = 0;
@@ -238,6 +245,17 @@ static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buf
             CGPoint point = CGPointMake(x * 0.5, y * 0.5);
             if (!CGRectContainsPoint(window.bounds, point)) return 24;
             UIView *hit = [window hitTest:point withEvent:nil];
+            for (UIView *view = hit; view; view = view.superview) {
+                if ([view isKindOfClass:UITextField.class]) {
+                    hit = view;
+                    break;
+                }
+            }
+            if ([hit isKindOfClass:UITextField.class]) {
+                [editor focus:(UITextField *)hit];
+                continue;
+            }
+            if (![editor focus:nil]) continue;
             while (hit && ![hit isKindOfClass:UIControl.class]) hit = hit.superview;
             UIControl *control = (UIControl *)hit;
             if (control.enabled) [control sendActionsForControlEvents:UIControlEventTouchUpInside];
@@ -248,7 +266,7 @@ static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buf
 static int runWindow(UIWindow *window)
 {
     size_t width = viewport.width * 2, height = viewport.height * 2;
-    size_t length = sizeof(WindowBuffer) + width * height * 4;
+    size_t length = sizeof(WindowBuffer) + width * height * 4 + HakiOSEditCapacity;
     int fd = open("/private/var/tmp/window.rgba", O_RDWR);
     if (fd < 0) return 30;
     struct stat info;

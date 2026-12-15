@@ -9,7 +9,10 @@ import java.nio.ByteOrder
 internal class WindowStream(file: File, private val app: WindowApp) : AutoCloseable {
     private val header = ByteBuffer.allocateDirect(32).order(ByteOrder.LITTLE_ENDIAN)
     private val pixels = ByteBuffer.allocateDirect(app.width * app.height * 4)
-    private val length = header.capacity() + pixels.capacity().toLong()
+    private val offset = header.capacity() + pixels.capacity().toLong()
+    private val length = offset + WindowEdit.MAX_BYTES
+    var field: WindowField? = null
+        private set
     private val source = RandomAccessFile(file, "rw")
     var sequence = 0
         private set
@@ -45,6 +48,18 @@ internal class WindowStream(file: File, private val app: WindowApp) : AutoClosea
         }
         val version = header.int
         check(version > 0 && (version == revision || version == revision + 1)) { "UIKit 画面版本无效。" }
+        val session = header.int
+        val size = header.int
+        check(session >= 0 && size in 0..WindowEdit.MAX_BYTES && (session != 0 || size == 0)) {
+            "UIKit 输入框数据无效。"
+        }
+        field = if (session == 0) null else {
+            val bytes = ByteBuffer.allocate(size)
+            read(bytes, offset)
+            val value = bytes.array().decodeToString(throwOnInvalidSequence = true)
+            check(WindowEdit.valid(value)) { "UIKit 输入框内容无效。" }
+            WindowField(session, value)
+        }
         val changed = revision != version
         if (changed) read(pixels, header.capacity().toLong())
         sequence = next

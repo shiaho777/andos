@@ -9,6 +9,7 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import android.view.Window
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -20,6 +21,7 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
     private val velocity = VelocityTracker.obtain()
     private val inputs = WindowInputs()
     private val dialog = Dialog(activity)
+    private val editor = WindowEditor(activity, inputs)
     private val image = ImageView(activity)
     private val bitmap by lazy { Bitmap.createBitmap(app.width, app.height, Bitmap.Config.ARGB_8888) }
     @Volatile var closed = false
@@ -63,7 +65,8 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
             input?.let(inputs::offer)
             true
         }
-        content.addView(image, width, height)
+        content.addView(image, LinearLayout.LayoutParams(width, height, 1f))
+        content.addView(editor, width, (50 * metrics.density).toInt())
         content.addView(Button(activity).apply {
             text = "返回 HakiOS"
             isAllCaps = false
@@ -75,12 +78,13 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setContentView(content)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         dialog.setOnDismissListener { close() }
     }
 
     fun nextInput(delay: Long): WindowInput? = if (closed) null else inputs.poll(delay)
 
-    fun show(frame: ByteBuffer) {
+    fun show(frame: ByteBuffer?, field: WindowField?, input: WindowInput?) {
         if (closed) return
         val copied = CountDownLatch(1)
         activity.runOnUiThread {
@@ -89,21 +93,26 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
                     close()
                     return@runOnUiThread
                 }
-                bitmap.copyPixelsFromBuffer(frame)
-                if (image.drawable == null) image.setImageBitmap(bitmap) else image.invalidate()
-                image.contentDescription = when (app) {
-                    WindowApp.ATLAS -> if (bitmap.getPixel(82, 694) and 0xffffff == 0xffbd86)
-                        "Atlas 路线，徒步中。结束徒步" else "Atlas 路线，待出发。开始徒步"
-                    WindowApp.ORBIT -> if (bitmap.getPixel(40, 40) and 0xffffff == 0x05756b)
-                        "Orbit，已入轨。返回发射台" else "Orbit，准备就绪。发射"
-                    else -> "${app.title} 应用窗口"
-                }
+                if (frame != null) display(frame)
                 if (!dialog.isShowing) dialog.show()
+                editor.sync(field, input)
             } finally {
                 copied.countDown()
             }
         }
         check(copied.await(5, TimeUnit.SECONDS)) { "等待窗口显示超时。" }
+    }
+
+    private fun display(frame: ByteBuffer) {
+        bitmap.copyPixelsFromBuffer(frame)
+        if (image.drawable == null) image.setImageBitmap(bitmap) else image.invalidate()
+        image.contentDescription = when (app) {
+            WindowApp.ATLAS -> if (bitmap.getPixel(82, 694) and 0xffffff == 0xffbd86)
+                "Atlas 路线，徒步中。结束徒步" else "Atlas 路线，待出发。开始徒步"
+            WindowApp.ORBIT -> if (bitmap.getPixel(40, 40) and 0xffffff == 0x05756b)
+                "Orbit，已入轨。返回发射台" else "Orbit，准备就绪。发射"
+            else -> "${app.title} 应用窗口"
+        }
     }
 
     fun close() {
@@ -112,6 +121,7 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
         inputs.offer(WindowContact.CANCEL)
         image.setOnTouchListener(null)
         velocity.recycle()
+        editor.sync(null, null)
         dialog.dismiss()
         image.setImageDrawable(null)
     }
