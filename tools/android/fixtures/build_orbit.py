@@ -28,23 +28,24 @@ def icon(size):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
 
 
-def build_orbit(output, sdk):
+def build_fixture(output, sdk, name):
     here = Path(__file__).resolve().parent
     with TemporaryDirectory() as work:
-        bundle = Path(work) / "Payload/Orbit.app"
+        bundle = Path(work) / f"Payload/{name}.app"
         bundle.mkdir(parents=True)
-        for scale in (2, 3):
-            (bundle / f"Orbit60@{scale}x.png").write_bytes(icon(60 * scale))
-        info = dict(CFBundleDisplayName="Orbit", CFBundleExecutable="Orbit",
-                    CFBundleIcons=dict(CFBundlePrimaryIcon=dict(CFBundleIconFiles=["Orbit60"])),
-                    CFBundleIdentifier="org.hakios.orbit", CFBundleName="Orbit",
+        info = dict(CFBundleDisplayName=name, CFBundleExecutable=name,
+                    CFBundleIdentifier=f"org.hakios.{name.lower()}", CFBundleName=name,
                     CFBundlePackageType="APPL", CFBundleShortVersionString="2.1",
                     CFBundleSupportedPlatforms=["iPhoneOS"], CFBundleVersion="3",
                     LSRequiresIPhoneOS=True, MinimumOSVersion="16.0", UIDeviceFamily=[1], UILaunchScreen={})
+        if name == "Orbit":
+            for scale in (2, 3):
+                (bundle / f"Orbit60@{scale}x.png").write_bytes(icon(60 * scale))
+            info["CFBundleIcons"] = dict(CFBundlePrimaryIcon=dict(CFBundleIconFiles=["Orbit60"]))
         (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
         subprocess.run(["xcrun", "clang", "-target", "arm64-apple-ios16.0", "-isysroot", sdk,
                         "-fobjc-arc", "-framework", "Foundation", "-framework", "UIKit", "-framework", "CoreGraphics",
-                        "-o", bundle / "Orbit", here / "Orbit.m"], check=True)
+                        "-o", bundle / name, here / f"{name}.m"], check=True)
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", bundle], check=True)
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", bundle], check=True)
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -54,14 +55,19 @@ def build_orbit(output, sdk):
                     ipa.write(file, file.relative_to(work))
 
 
+def build_orbit(output, sdk):
+    build_fixture(output, sdk, "Orbit")
+
+
 def main():
     here = Path(__file__).resolve().parent
     theos = Path(os.environ.get("THEOS", here.parents[2] / "xnu-deps/theos-mac"))
-    parser = argparse.ArgumentParser(description="Build the Orbit IPA for the HakiOS installation test on macOS.")
+    parser = argparse.ArgumentParser(description="Build a HakiOS test IPA on macOS.")
     parser.add_argument("output", type=Path)
     parser.add_argument("--sdk", type=Path, default=theos / "sdks/iPhoneOS16.5.sdk")
+    parser.add_argument("--app", choices=("Orbit", "Pulse"), default="Orbit")
     args = parser.parse_args()
-    build_orbit(args.output, args.sdk)
+    build_fixture(args.output, args.sdk, args.app)
 
 
 if __name__ == "__main__":

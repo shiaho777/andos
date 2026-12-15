@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit
 class LayerReplayTest : Instrumentation() {
     private var wifiBridge: String? = null
     private var userspaceChecks = false
+    private var userspaceMotion = false
     private var userspaceIpa: String? = null
     private var launcherChecks = false
     private var immersiveChecks = false
@@ -66,6 +67,8 @@ class LayerReplayTest : Instrumentation() {
         userspaceIpa = arguments?.getString("userspaceIpa")?.also { id ->
             require(userspaceChecks && id.isNotBlank())
         }
+        userspaceMotion = arguments?.getString("userspaceMotion") == "true"
+        if (userspaceMotion) require(userspaceIpa != null)
         launcherChecks = arguments?.getString("launcher") == "true"
         immersiveChecks = arguments?.getString("immersive") == "true"
         softwareChecks = arguments?.getString("software") == "true"
@@ -136,7 +139,7 @@ class LayerReplayTest : Instrumentation() {
                         return store.select(saved) { false }
                     }
                     val imported = userspaceIpa?.let(::selected)
-                    val results = QemuLauncher(targetContext).verifyUserspace(selected = imported) {
+                    val results = QemuLauncher(targetContext).verifyUserspace(selected = imported, verifyMotion = userspaceMotion) {
                         android.util.Log.i("HakiOSUserspace", it)
                     }
                     if (imported != null) assertEquals("Preserved IPA", imported, selected(imported.id))
@@ -172,6 +175,7 @@ class LayerReplayTest : Instrumentation() {
             }
             result.putString("stream", when {
                 wifiBridge != null -> "Wi-Fi state and Android settings request passed"
+                userspaceMotion -> "Imported $userspaceIpa produced distinct UIKit frames without taps"
                 userspaceIpa != null -> "Imported $userspaceIpa passed UIKit window checks without KVM and stayed unchanged"
                 userspaceChecks -> "ARM64 iOS dyld, BSD, Mach IPC, Foundation, Atlas and Orbit UIKit windows passed without KVM"
                 launcherChecks -> "Launch readiness and atomic APFS import checks passed"

@@ -3,6 +3,10 @@
 #import <objc/runtime.h>
 #include <errno.h>
 #include <poll.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 extern void UIApplicationInstantiateSingleton(Class principal);
 
@@ -35,42 +39,66 @@ static BOOL configureScreen(void)
     return CGSizeEqualToSize(screen.bounds.size, viewport);
 }
 
-static BOOL publish(UIWindow *window, unsigned frame)
+typedef struct {
+    uint32_t sequence;
+    uint32_t magic;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t revision;
+    uint32_t reserved[2];
+    uint8_t pixels[];
+} WindowBuffer;
+
+static BOOL publish(UIWindow *window, CGContextRef context, WindowBuffer *buffer, uint32_t frame)
 {
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.003, false);
     if (window.hidden || !window.rootViewController ||
         !CGSizeEqualToSize(window.bounds.size, viewport)) return NO;
     [window layoutIfNeeded];
-    UIGraphicsBeginImageContextWithOptions(viewport, YES, 2);
-    [window.layer renderInContext:UIGraphicsGetCurrentContext()];
-    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    NSString *path = [NSString stringWithFormat:@"/private/var/tmp/frame-%u.png", frame];
-    if (![UIImagePNGRepresentation(image) writeToFile:path atomically:YES]) return NO;
-    printf("UIKit frame %u OK\n", frame);
-    fflush(stdout);
+    CGContextSaveGState(context);
+    CGContextClearRect(context, window.bounds);
+    UIGraphicsPushContext(context);
+    [window.layer renderInContext:context];
+    UIGraphicsPopContext();
+    CGContextRestoreGState(context);
+    CGContextFlush(context);
+    size_t size = CGBitmapContextGetBytesPerRow(context) * CGBitmapContextGetHeight(context);
+    const void *bytes = CGBitmapContextGetData(context);
+    if (!frame || memcmp(buffer->pixels, bytes, size) != 0) {
+        memcpy(buffer->pixels, bytes, size);
+        buffer->revision++;
+    }
+    __atomic_store_n(&buffer->sequence, frame + 1, __ATOMIC_RELEASE);
+    if (frame < 4) {
+        printf("UIKit frame %u OK\n", frame);
+        fflush(stdout);
+    }
     return YES;
 }
 
-static int runWindow(UIWindow *window)
+static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buffer)
 {
     struct pollfd input = {STDIN_FILENO, POLLIN, 0};
     setvbuf(stdin, NULL, _IONBF, 0);
     for (unsigned frame = 0; ; frame++) {
         @autoreleasepool {
-            if (!publish(window, frame)) return 21;
+            if (!publish(window, context, buffer, frame)) return 21;
         }
         for (;;) {
             int result = poll(&input, 1, 0);
             if (result > 0) break;
             if (result < 0 && errno != EINTR) return 22;
             @autoreleasepool {
-                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.03, true);
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.008, true);
             }
         }
         @autoreleasepool {
+            char line[64];
+            if (!fgets(line, sizeof(line), stdin)) return feof(stdin) ? 0 : 23;
+            if (strcmp(line, "refresh\n") == 0) continue;
             int x, y;
-            if (scanf("%d %d", &x, &y) != 2) return feof(stdin) ? 0 : 23;
+            if (sscanf(line, "%d %d", &x, &y) != 2) return 23;
             CGPoint point = CGPointMake(x * 0.5, y * 0.5);
             if (!CGRectContainsPoint(window.bounds, point)) return 24;
             UIView *hit = [window hitTest:point withEvent:nil];
@@ -79,6 +107,41 @@ static int runWindow(UIWindow *window)
             if (control.enabled) [control sendActionsForControlEvents:UIControlEventTouchUpInside];
         }
     }
+}
+
+static int runWindow(UIWindow *window)
+{
+    size_t width = viewport.width * 2, height = viewport.height * 2;
+    size_t length = sizeof(WindowBuffer) + width * height * 4;
+    int fd = open("/private/var/tmp/window.rgba", O_RDWR);
+    if (fd < 0) return 30;
+    struct stat info;
+    if (fstat(fd, &info) || info.st_size != (off_t)length) {
+        close(fd);
+        return 31;
+    }
+    WindowBuffer *buffer = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (buffer == MAP_FAILED) return 32;
+    buffer->magic = 0x484b5731;
+    buffer->width = width;
+    buffer->height = height;
+    buffer->stride = width * 4;
+    buffer->revision = 0;
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(NULL, width, height, 8, width * 4, space,
+                                                kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    int result = 33;
+    if (context) {
+        CGContextTranslateCTM(context, 0, height);
+        CGContextScaleCTM(context, 2, -2);
+        result = driveWindow(window, context, buffer);
+        CGContextRelease(context);
+    }
+    printf("UIKit stream %u frames, %u changes\n", buffer->sequence, buffer->revision);
+    munmap(buffer, length);
+    return result;
 }
 
 static int HakiOSWindowMain(int argc, char **argv, NSString *principalName, NSString *delegateName)

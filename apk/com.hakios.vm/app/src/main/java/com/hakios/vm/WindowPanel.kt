@@ -11,14 +11,18 @@ import android.view.Window
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
+import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
     private val taps = ArrayBlockingQueue<WindowTap>(8)
     private val dialog = Dialog(activity)
     private val image = ImageView(activity)
-    @Volatile private var closed = false
+    private val bitmap by lazy { Bitmap.createBitmap(app.width, app.height, Bitmap.Config.ARGB_8888) }
+    @Volatile var closed = false
+        private set
 
     init {
         val metrics = activity.resources.displayMetrics
@@ -61,29 +65,32 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
         dialog.setOnDismissListener { close() }
     }
 
-    fun nextTap(alive: () -> Boolean): WindowTap? {
-        repeat(120) {
-            if (closed) return null
-            val tap = taps.poll(1, TimeUnit.SECONDS)
-            if (closed) return null
-            check(alive()) { "${app.title} 意外退出。" }
-            if (tap != null) return tap
-        }
-        return null
-    }
+    fun nextTap(delay: Long): WindowTap? = if (closed) null else taps.poll(delay, TimeUnit.MILLISECONDS)
 
-    fun show(bitmap: Bitmap) = activity.runOnUiThread {
-        if (!closed && !activity.isFinishing && !activity.isDestroyed) {
-            image.setImageBitmap(bitmap)
-            image.contentDescription = when (app) {
-                WindowApp.ATLAS -> if (bitmap.getPixel(82, 694) and 0xffffff == 0xffbd86)
-                    "Atlas 路线，徒步中。结束徒步" else "Atlas 路线，待出发。开始徒步"
-                WindowApp.ORBIT -> if (bitmap.getPixel(40, 40) and 0xffffff == 0x05756b)
-                    "Orbit，已入轨。返回发射台" else "Orbit，准备就绪。发射"
-                else -> "${app.title} 应用窗口"
+    fun show(frame: ByteBuffer) {
+        if (closed) return
+        val copied = CountDownLatch(1)
+        activity.runOnUiThread {
+            try {
+                if (closed || activity.isFinishing || activity.isDestroyed) {
+                    close()
+                    return@runOnUiThread
+                }
+                bitmap.copyPixelsFromBuffer(frame)
+                if (image.drawable == null) image.setImageBitmap(bitmap) else image.invalidate()
+                image.contentDescription = when (app) {
+                    WindowApp.ATLAS -> if (bitmap.getPixel(82, 694) and 0xffffff == 0xffbd86)
+                        "Atlas 路线，徒步中。结束徒步" else "Atlas 路线，待出发。开始徒步"
+                    WindowApp.ORBIT -> if (bitmap.getPixel(40, 40) and 0xffffff == 0x05756b)
+                        "Orbit，已入轨。返回发射台" else "Orbit，准备就绪。发射"
+                    else -> "${app.title} 应用窗口"
+                }
+                if (!dialog.isShowing) dialog.show()
+            } finally {
+                copied.countDown()
             }
-            if (!dialog.isShowing) dialog.show()
-        } else close()
+        }
+        check(copied.await(5, TimeUnit.SECONDS)) { "等待窗口显示超时。" }
     }
 
     fun close() {

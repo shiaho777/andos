@@ -83,9 +83,9 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             .firstOrNull { ImageInstaller.installedSize(it) != null }
 
     internal fun verifyUserspace(panel: WindowPanel? = null, selected: IpaSelection? = null,
-                                 progress: (String) -> Unit = {}) = synchronized(runtimeLock) {
+                                 verifyMotion: Boolean = false, progress: (String) -> Unit = {}) = synchronized(runtimeLock) {
         val disk = checkNotNull(findSystemImage()) { "请先安装系统镜像。" }
-        UserspaceRuntime.verify(context, disk, panel, selected, progress)
+        UserspaceRuntime.verify(context, disk, panel, selected, verifyMotion, progress)
     }
 
     internal fun installedApps(cancelled: () -> Boolean): List<SavedApp> = synchronized(runtimeLock) {

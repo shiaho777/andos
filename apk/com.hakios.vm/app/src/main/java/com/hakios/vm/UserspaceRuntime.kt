@@ -21,13 +21,16 @@ internal object UserspaceRuntime {
     )
 
     fun verify(context: Context, disk: File, panel: WindowPanel?, selected: IpaSelection?,
-               progress: (String) -> Unit): Map<WindowApp, String> {
+               verifyMotion: Boolean, progress: (String) -> Unit): Map<WindowApp, String> {
         check(BuildConfig.USERSPACE) { "此构建未包含用户空间运行时。" }
         val catalog = WindowCatalog.load(context)
         val imported = selected?.let { choice ->
             requireNotNull(catalog.singleOrNull { it.bundle == choice.id }) { "当前构建未登记该应用。" }
         }
         if (selected != null && imported != null && !imported.sample) imported.verifyDeveloper(selected)
+        require(!verifyMotion || panel == null && imported != null && !imported.sample) {
+            "动态画面测试需要指定一个已登记的开发应用。"
+        }
         val apps = when {
             panel != null -> {
                 require(panel.app in catalog && (panel.app == imported || imported == null && panel.app.sample))
@@ -41,6 +44,9 @@ internal object UserspaceRuntime {
         val work = context.noBackupFilesDir.resolve("userspace-probe")
         check(work.deleteRecursively()) { "无法清理上次自检文件。" }
         val index = context.assets.open("userspace/index.json").bufferedReader().use { JSONObject(it.readText()) }
+        check(index.optString("windowFormat") == "rgba-v1") {
+            "窗口运行库版本过旧，请使用 tools/userspace/build.py 重新构建。"
+        }
         progress("正在核对用户空间运行时与系统镜像…")
         val image = SystemImage(disk)
         check(image.sha256 == index.getString("image")) { "与构建时的镜像不匹配，请使用相同的 system.apfs。" }
@@ -127,9 +133,11 @@ internal object UserspaceRuntime {
                     repeat(if (app.sample) 4 else 1) { add("UIKit frame $it OK") }
                     add("UIKit shutdown OK $request")
                 }
-                execute(kernel, work, root, executable, request, expected, app.viewport) { process ->
-                    WindowFrames(app, process, root.resolve("private/var/tmp")).run(panel)
-                    progress("正在退出 ${app.title}…")
+                WindowStream(root.resolve("private/var/tmp/window.rgba"), app).use { stream ->
+                    execute(kernel, work, root, executable, request, expected, app.viewport) { process ->
+                        WindowFrames(app, process, stream).run(panel, verifyMotion)
+                        progress("正在退出 ${app.title}…")
+                    }
                 }
                 when (app) {
                     WindowApp.ATLAS -> atlasReport(root, request)

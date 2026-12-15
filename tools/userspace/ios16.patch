@@ -122,3 +122,11 @@ index 6c9fcc0..7d6cf23 100644
 +    surface.props.t = Value::kDict;
 +    g_nodes.push_back(std::move(surface));
      return;
+diff --git a/kernel/memobj.cpp b/kernel/memobj.cpp
+--- a/kernel/memobj.cpp
++++ b/kernel/memobj.cpp
+@@ -1365,2 +1365,3 @@ int vm_copy(uint64_t src, uint64_t size, uint64_t dst) {
+-  if (size < kCowMinSize || ((src | dst | size) & (vm::kPage - 1)) ||
++  constexpr uint64_t kMaxFrameBytes = 2048 * 2048 * 4;
++  if (size <= kMaxFrameBytes || ((src | dst | size) & (vm::kPage - 1)) ||
+       (src < dst + size && dst < src + size))

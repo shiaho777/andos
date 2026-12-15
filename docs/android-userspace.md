@@ -24,9 +24,13 @@ Orbit 与虚拟机安装测试使用同一个[构建脚本](../tools/android/fix
 
 ## 显示和输入
 
-进程在首帧和每次点按后用 CALayer 离屏绘制整个窗口，原子写入一张 PNG。Android 校验格式、尺寸和长度，读取后删除帧文件，按比例显示画面。点按位置映射回图像像素后通过标准输入传给同一进程。UIKit 使用窗口的 `hitTest:withEvent:` 找到控件，触发 `UIControlEventTouchUpInside`，分别覆盖 Atlas 的 UIAction 和 Orbit 的 target-action 回调。
+窗口运行库在主线程驱动 CFRunLoop，让 NSTimer 等事件在没有点按时也能更新界面。每次收到刷新请求，它用 CALayer 把窗口绘制到可复用的位图，比较像素，只在变化时更新共享文件 `window.rgba`。该文件包含 32 字节的头部和一张 2 倍分辨率的预乘 RGBA 图像。360 × 580 点的窗口共占 3,340,832 字节。
 
-两个示例各自动检查四帧。首帧必须包含标题和按钮，点按按钮外部后画面应保持不变，点按按钮后应出现对应的颜色与文字变化，再次点按后应逐像素恢复。手动入口随后显示该窗口。开发应用直接显示首帧，程序不会模拟点按。当前只支持单窗口和单击，尚未实现系统窗口服务、场景管理、连续动画显示或完整的触摸事件分发。
+[Android 端](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/WindowStream.kt)每次只发送一个请求，核对帧序号、格式、宽高、行跨度、文件长度和画面版本。版本变化时才读取像素，在主线程更新同一张 Bitmap。默认刷新请求间隔为 33 毫秒，连续 6 次和 20 次没有变化后分别延长至 100 和 250 毫秒。收到点按或检测到画面变化后恢复原间隔。静止时仍有离屏绘制开销，实际帧率取决于应用和设备。
+
+Android 把点按位置映射回图像像素，通过标准输入传给同一进程。UIKit 使用窗口的 `hitTest:withEvent:` 找到控件，触发 `UIControlEventTouchUpInside`，分别覆盖 Atlas 的 UIAction 和 Orbit 的 target-action 回调。普通刷新不会触发控件，也不会重置 120 秒的空闲计时。
+
+两个示例各检查首帧、点按空白、点按按钮和再次点按这四个状态，最后额外请求一次无输入刷新，确认画面未变。手动入口随后显示该窗口。开发应用直接显示首帧，程序不会模拟点按。当前只支持单窗口和单击，尚未实现系统窗口服务、场景管理、Core Animation 系统合成或完整的触摸事件分发。
 
 ## 本机构建
 
@@ -38,13 +42,13 @@ cd apk/com.hakios.vm
 ./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。旧版运行时目录缺少 `HakiOSWindow.dylib`，升级时请在新目录生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
+[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。如果 `assets/userspace/index.json` 中的 `windowFormat` 缺失或不等于 `rgba-v1`，请在新目录重新生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
 
 ## 登记开发应用
 
 **只登记你自己构建且信任的文件。** 用户空间进程和 HakiOS 共享 Android 权限，能访问 HakiOS 应用内数据。登记记录只能确认文件与构建者选中的版本一致，无法隔离应用。
 
-在仓库根目录生成运行时后、构建 APK 前运行[登记工具](../tools/userspace/catalog.py)。已有包含 `HakiOSWindow.dylib` 的运行时可以复用。以下命令使用单独构建的 IPA，应用代码无需链接 HakiOS。
+在仓库根目录生成运行时后、构建 APK 前运行[登记工具](../tools/userspace/catalog.py)。以下命令使用单独构建的 IPA，应用代码无需链接 HakiOS。
 
 ```sh
 python3 tools/userspace/catalog.py out/userspace/runtime /path/to/MyApp.ipa --viewport 390x844
@@ -87,14 +91,34 @@ adb shell am instrument -w -r -e userspace true -e userspaceIpa org.hakios.orbit
 
 将 `userspaceIpa` 设为已登记且已导入的开发应用标识时，只运行该应用。自动测试校验包标识、窗口尺寸、首帧、退出记录及原始 IPA 摘要。应用内的具体交互需要另行验证。
 
-示例测试要求两个应用各完成四帧校验并退出。日志应包含两组 `UIKit window` 和 `UIKit shutdown` 记录，每组随机值一致。测试结果须为 `INSTRUMENTATION_CODE: -1` 且临时工作目录已删除。测试读取已安装的 APFS 文件，在应用私有临时目录创建独立根目录，全程不挂载或修改 XNU 虚拟机的数据盘。每帧最多等待 15 秒，关闭输入后最多等待 30 秒让进程退出，镜像校验和解压时间另计。如果系统在运行中强行结束应用，下次自检会先删除残留目录。
+示例测试要求两个应用各完成四个状态及一次静态刷新校验并退出。日志应包含两组 `UIKit window` 和 `UIKit shutdown` 记录，每组随机值一致。测试结果须为 `INSTRUMENTATION_CODE: -1` 且临时工作目录已删除。测试读取已安装的 APFS 文件，在应用私有临时目录创建独立根目录，全程不挂载或修改 XNU 虚拟机的数据盘。每帧最多等待 15 秒，关闭输入后最多等待 30 秒让进程退出，镜像校验和解压时间另计。如果系统在运行中强行结束应用，下次自检会先删除残留目录。
+
+### 检查无触摸刷新
+
+[Pulse 秒表](../tools/android/fixtures/Pulse.m)是独立的 UIKit 开发样例，使用 50 毫秒周期的 NSTimer 更新读数和进度条。要复测，在仓库根目录生成运行时后执行以下命令。登记会替换之前的开发应用清单。
+
+```sh
+python3 tools/android/fixtures/build_orbit.py --app Pulse out/userspace/Pulse.ipa
+python3 tools/userspace/catalog.py out/userspace/runtime out/userspace/Pulse.ipa --viewport 360x580
+cd apk/com.hakios.vm
+./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug :app:assembleDebugAndroidTest
+```
+
+安装上述两个 APK，通过「管理 IPA 应用包」导入同一份 `Pulse.ipa`。手动运行时，读数应自动前进，点按「暂停」后停住，「归零」后显示 00:00.00，「继续」后恢复。也可以在导入后自动检查。
+
+```sh
+adb shell am instrument -w -r -e userspace true -e userspaceIpa org.hakios.pulse -e userspaceMotion true com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb logcat -d -s HakiOSUserspace
+```
+
+`userspaceMotion` 仅适用于已登记的开发应用。测试在首帧后继续采样约 10 秒，要求零点按且至少有三个不同的整帧 CRC32。日志中的 `frames` 统计刷新总数，`changes` 统计包括首帧在内的像素更新次数，`distinct` 统计不同校验值的数量。静态应用应在该模式下失败，验证它们时省略此参数。
 
 ## 镜像和兼容性边界
 
 - 构建时读取 iOS 16.5（20F66）的 dyld、ARM64 共享缓存和三份字体文件（SFUI、Helvetica、PingFang）。APK 仅携带文件索引、摘要和需要适配的指令位置，不携带 Apple 系统文件。当前索引要求 HakiOS 生成的连续 zlib 资源分支及 v2 重定位表。
 - 文件偏移随构建变化。即使系统版本相同，整盘 SHA-256 不一致也会拒绝运行。镜像变化后，用新目录重新生成索引和 APK。
 - [Android 端](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/UserspaceCache.kt)检查分块表、长度和每个原始文件的 SHA-256，在临时副本内将线程指针读取适配到运行时的 x18，并按零偏移解析 v2 指针链。原始 APFS 文件保持只读。
-- [运行时补丁](../tools/userspace/ios16.patch)选择 arm64 缓存和 dyld v0 动态配置，读取动态链接器的 `__all_image_info` 段信息，支持当前任务通过 `TASK_DYLD_INFO` 查询和 `proc_info` 更新它。缺少 IOKit 注册表时，补丁提供 UIKit 初始化所需的 `IOSurfaceRoot` 服务条目。此条目不提供 GPU 加速。运行时尚未完整模拟 iOS 16.5 的设备身份与所有系统调用。
+- [运行时补丁](../tools/userspace/ios16.patch)选择 arm64 缓存和 dyld v0 动态配置，读取动态链接器的 `__all_image_info` 段信息，支持当前任务通过 `TASK_DYLD_INFO` 查询和 `proc_info` 更新它。缺少 IOKit 注册表时，补丁提供 UIKit 初始化所需的 `IOSurfaceRoot` 服务条目。此条目不提供 GPU 加速。为避免连续重绘时临时快照占满存储空间，补丁让不超过 16 MiB 的 `vm_copy` 请求使用内存复制路径。该调整作用于此后端的所有此类请求。运行时尚未完整模拟 iOS 16.5 的设备身份与所有系统调用。
 - 已在没有 `/dev/kvm` 的 API 35 ARM64 Android 模拟器、4 KiB 宿主页上验证。尚未覆盖 Android 真机、16 KiB 宿主页或其他 iOS 版本。仅使用自己信任的镜像，用户空间进程与应用使用同一 Android UID。
 
 ## 源码和许可
