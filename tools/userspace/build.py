@@ -43,7 +43,7 @@ def build_window(sdk, output):
         "-framework", "Foundation", "-framework", "UIKit", "-framework", "CoreGraphics",
         "-framework", "CoreFoundation", "-framework", "QuartzCore",
         "-install_name", "/Library/HakiOS/HakiOSWindow.dylib", HERE / "UIKitMain.m",
-        HERE / "UIKitEditor.m", "-o", output)
+        HERE / "UIKitEditor.m", HERE / "UIKitDefaults.m", "-o", output)
     run("codesign", "--force", "--sign", "-", "--timestamp=none", output)
     run("codesign", "--verify", "--strict", output)
 
@@ -60,7 +60,7 @@ def build_atlas(sdk, work, output):
     run("xcrun", "clang", "-target", "arm64-apple-ios16.5", "-isysroot", sdk,
         "-Wall", "-Wextra", "-Werror", "-O2", "-fobjc-arc", "-framework", "Foundation",
         "-framework", "UIKit", "-framework", "CoreGraphics", "-framework", "QuartzCore",
-        HERE / "Atlas.m", HERE / "AtlasView.m", "-o", app / "Atlas")
+        HERE / "Atlas.m", HERE / "AtlasView.m", HERE / "AtlasDefaults.m", "-o", app / "Atlas")
     run("codesign", "--force", "--sign", "-", "--timestamp=none", app)
     run("codesign", "--verify", "--strict", app)
     with ZipFile(output, "x") as ipa:
@@ -221,6 +221,7 @@ def main():
         index["window"] = digest(window)
         index["windowFormat"] = "rgba-v2"
         index["windowInput"] = "input-v3"
+        index["windowDefaults"] = "plist-v1"
         index["atlas"] = digest(assets / "Atlas.ipa")
         index["orbit"] = digest(assets / "Orbit.ipa")
         (assets / "index.json").write_text(json.dumps(index, separators=(",", ":")) + "\n")

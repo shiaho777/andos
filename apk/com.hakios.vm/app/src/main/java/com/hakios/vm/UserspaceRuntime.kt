@@ -45,7 +45,8 @@ internal object UserspaceRuntime {
         val persistent = imported?.takeIf { panel != null && !it.sample }
         val work = storage.start(persistent)
         val index = context.assets.open("userspace/index.json").bufferedReader().use { JSONObject(it.readText()) }
-        check(index.optString("windowFormat") == "rgba-v2" && index.optString("windowInput") == "input-v3") {
+        check(index.optString("windowFormat") == "rgba-v2" && index.optString("windowInput") == "input-v3" &&
+            index.optString("windowDefaults") == "plist-v1") {
             "窗口运行库版本过旧，请使用 tools/userspace/build.py 重新构建。"
         }
         progress("正在核对用户空间运行时与系统镜像…")
@@ -135,6 +136,13 @@ internal object UserspaceRuntime {
                     add("UIKit shutdown OK $request")
                 }
                 storage.prepareHome(root)
+                if (app == WindowApp.ATLAS && panel == null) {
+                    progress("正在验证跨进程偏好设置…")
+                    for (step in listOf("write", "read", "reset")) {
+                        val argument = "defaults-$step:$request"
+                        execute(kernel, work, root, executable, argument, listOf("NSUserDefaults OK $argument"), app.viewport)
+                    }
+                }
                 WindowStream(root.resolve("private/var/tmp/window.rgba"), app).use { stream ->
                     execute(kernel, work, root, executable, request, expected, app.viewport) { process ->
                         WindowFrames(app, process, stream).run(panel, verifyMotion)
@@ -186,6 +194,9 @@ internal object UserspaceRuntime {
                 "$name 自检未通过（退出码 ${process.exitValue()}），请查看 $TAG 日志。"
             }
         } catch (error: Exception) {
+            if (log.isFile && log.useLines { lines -> lines.take(32).any { it == "HakiOS preferences unavailable" } }) {
+                throw IllegalStateException("无法读写应用偏好设置，请检查存储空间或文件是否损坏。", error)
+            }
             if (log.isFile) log.useLines { lines -> lines.take(32).forEach { Log.w(TAG, it.take(256)) } }
             throw error
         } finally {

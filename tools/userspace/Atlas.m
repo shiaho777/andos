@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 
 UIView *atlasCard(NSDictionary *report, NSUInteger count);
+int checkDefaults(NSString *request);
 
 @interface AtlasRoute : NSObject
 - (NSDictionary *)reportForStops:(NSArray *)stops request:(NSString *)request;
@@ -70,6 +71,8 @@ UIView *atlasCard(NSDictionary *report, NSUInteger count);
 int main(int argc, char **argv)
 {
     @autoreleasepool {
+        if (argc == 2 && !strncmp(argv[1], "defaults-", 9))
+            return checkDefaults([NSString stringWithUTF8String:argv[1]]);
         return UIApplicationMain(argc, argv, nil, NSStringFromClass(AtlasDelegate.class));
     }
 }

@@ -58,7 +58,7 @@ cd apk/com.hakios.vm
 ./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。`assets/userspace/index.json` 应包含 `windowFormat` 为 `rgba-v2`、`windowInput` 为 `input-v3` 的两项记录。若缺少任意一项或版本不符，请在新目录重新生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
+[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。`assets/userspace/index.json` 应包含 `windowFormat` 为 `rgba-v2`、`windowInput` 为 `input-v3`、`windowDefaults` 为 `plist-v1` 的三项记录。若缺少任意一项或版本不符，请在新目录重新生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
 
 ## 登记开发应用
 
@@ -97,7 +97,15 @@ cd apk/com.hakios.vm
 - 删除导入的 IPA 会保留主目录。重新导入原包，或登记并验证同一标识的新版本后，可继续使用已有文件。更换应用来源前请先核实开发者，应用标识本身不能证明开发者身份。
 - 在「管理 IPA 应用包」底部找到「无 KVM 应用数据」，选择对应应用并确认清除。此操作无法撤销，会保留 IPA、其他应用的文件和 XNU 虚拟机数据。清除 HakiOS 的 Android 应用存储或卸载 HakiOS 会同时移除所有主目录。
 
-这里仅保证主目录内的普通文件跨会话保留。尚未验证 `NSUserDefaults` 和钥匙串。应用仍与 HakiOS 共享 Android 权限，独立目录无法提供安全隔离。请仅运行自己构建并信任的开发应用。
+应用仍与 HakiOS 共享 Android 权限，独立目录无法提供安全隔离。请仅运行自己构建并信任的开发应用。
+
+### 保存偏好设置
+
+在已登记的开发应用中，使用 `NSUserDefaults.standardUserDefaults` 或 `initWithSuiteName:` 即可保存偏好。无需修改 IPA 来调用 HakiOS 接口。偏好设置和主目录一起保留或清除。
+
+当前环境没有运行 `cfprefsd`。[窗口运行库](../tools/userspace/UIKitDefaults.m)在应用进入 `main` 前将已保存的偏好域交给 Foundation。Foundation 继续负责键值查找、默认值注册、类型转换和变更通知。运行库跟踪应用域和命名域，收到变更通知时，将有变化的持久域原子写入 `Library/Preferences/<应用标识>.hakios.plist`。显式调用 `synchronize` 或退出窗口时会再次检查。仅通过 `registerDefaults:` 提供的值不会写入文件。
+
+偏好文件是本地二进制属性列表。无法读取或解析时，窗口启动会报错，原文件保留。该机制适用于单应用进程，不提供跨应用共享的 App Groups、iCloud 同步或钥匙串。即使两个应用使用相同的套件名称，其文件仍分开存放。
 
 ### 自动验证
 
@@ -116,6 +124,8 @@ adb shell am instrument -w -r -e userspace true -e userspaceIpa org.hakios.orbit
 ```
 
 将 `userspaceIpa` 设为已登记且已导入的开发应用标识时，只运行该应用。自动测试校验包标识、窗口尺寸、首帧、退出记录及原始 IPA 摘要。应用内的具体交互需要另行验证。
+
+默认自检还会在临时主目录中启动三个独立的 [Atlas 测试进程](../tools/userspace/AtlasDefaults.m)。第一步写入随机请求、数字、布尔值和包含中文与二进制数据的命名域。第二步检查读回结果、删除后的默认值、替换应用域和清除命名域。第三步确认上一步的变更在新进程中仍然生效。日志应有包含同一请求值的三条 `NSUserDefaults OK` 记录，依次为 `defaults-write`、`defaults-read`、`defaults-reset`。
 
 示例测试要求两个应用各完成四个状态及一次静态刷新校验并退出。日志应包含两组 `UIKit window` 和 `UIKit shutdown` 记录，每组随机值一致。测试结果须为 `INSTRUMENTATION_CODE: -1` 且临时工作目录已删除。测试读取已安装的 APFS 文件，在应用私有临时目录创建独立根目录，全程不挂载或修改 XNU 虚拟机的数据盘。每帧最多等待 15 秒，关闭输入后最多等待 30 秒让进程退出，镜像校验和解压时间另计。如果系统在运行中强行结束应用，下次自检会先删除残留目录。
 
@@ -150,15 +160,21 @@ cd apk/com.hakios.vm
 ./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug
 ```
 
-安装 APK 后，导入同一份 `Swatch.ipa` 并从应用包列表启动。横拖顶部色卡应只移动色卡，向上拖动同一区域应滚动外层列表。快速滑动后松手，内容应继续滑行。按住列表即可停止。在顶部下拉或底部上拉后松手，内容应回到边界。到达底部后点按「青黛」，固定标题栏应显示 `#34455A`。回到顶部时，色卡应保留横向位置。
+安装 APK 后，导入同一份 `Swatch.ipa` 并从应用包列表启动。横拖顶部色卡应只移动色卡，向上拖动同一区域应滚动外层列表。快速滑动后松手，内容应继续滑行。按住列表即可停止。在顶部下拉或底部上拉后松手，内容应回到边界。到达底部后点按「青黛」，固定标题栏应显示 `#34455A`。回到顶部时，色卡应保留横向位置。Swatch 使用 `NSUserDefaults` 保存选中的颜色。重新打开后标题栏应显示上次选择，两个滚动区回到起点。
 
-也可以使用[端到端测试](../tools/userspace/check_scroll.py)。选择一个已连接的 Android 测试设备，保持 Swatch 窗口在前台且处于刚打开的状态。在安装了 Pillow 的主机上，从仓库根目录执行以下命令。
+也可以使用[端到端测试](../tools/userspace/check_scroll.py)。在已连接的 Android 测试设备上，打开尚未保存过颜色的 Swatch 测试副本，保持窗口在前台。在安装了 Pillow 的主机上，从仓库根目录执行以下命令。
 
 ```sh
 python3 tools/userspace/check_scroll.py
 ```
 
 脚本通过 ADB 读取窗口位置，发送按下、移动、松手和快速滑动操作。它比较拖动中、松手后和静止时的截图，检查上下边界、横纵向惯性、按下中断、嵌套列表位置及点按结果。输出中的移动距离是松手后两次采样间的位移，受设备速度和截图耗时影响。测试期间请勿切换窗口。退出后可在 `HakiOSUserspace` 日志中查看 `taps` 和 `moves`，分别表示点按输入次数和合并后发送的移动事件数。中断滑行的那次点按也计入 `taps`。
+
+测试最后选中「松石」。退出并重新启动 Swatch，或在专用测试设备上执行 `adb shell am force-stop com.hakios.vm` 后从 HakiOS 再次启动 Swatch。保持窗口在前台，执行以下命令检查标题栏的 `#379880` 和两个滚动区的起点。重复首次运行测试前，可在应用包列表底部清除 Swatch 测试数据。
+
+```sh
+python3 tools/userspace/check_scroll.py --restored
+```
 
 可在仓库根目录单独验证减速率、不同刷新间隔下的位移、越界阻力和回弹收敛，无需 Android 或 iOS 镜像。
 

@@ -10,6 +10,7 @@
 #include "ScrollMotion.h"
 
 extern void UIApplicationInstantiateSingleton(Class principal);
+extern BOOL HakiOSSavePreferences(void);
 
 static CGSize viewport;
 
@@ -301,6 +302,10 @@ static int runWindow(UIWindow *window)
 static int HakiOSWindowMain(int argc, char **argv, NSString *principalName, NSString *delegateName)
 {
     @autoreleasepool {
+        if (!HakiOSSavePreferences()) {
+            fputs("HakiOS preferences unavailable\n", stderr);
+            return 34;
+        }
         Class principal = principalName ? NSClassFromString(principalName) : UIApplication.class;
         Class handler = NSClassFromString(delegateName);
         if (argc != 2 || ![principal isSubclassOfClass:UIApplication.class] ||
@@ -329,6 +334,10 @@ static int HakiOSWindowMain(int argc, char **argv, NSString *principalName, NSSt
         if ([delegate respondsToSelector:@selector(applicationWillTerminate:)])
             [delegate applicationWillTerminate:app];
         app.delegate = nil;
+        if (!HakiOSSavePreferences()) {
+            fputs("HakiOS preferences unavailable\n", stderr);
+            return 34;
+        }
         printf("UIKit shutdown OK %s\n", argv[1]);
         return result;
     }

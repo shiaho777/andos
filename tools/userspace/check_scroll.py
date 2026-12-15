@@ -1,3 +1,4 @@
+import argparse
 from io import BytesIO
 import re
 import subprocess
@@ -29,6 +30,9 @@ def swatch_bounds():
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--restored", action="store_true", help="Verify the previous selection after relaunch")
+    args = parser.parse_args()
     bounds = swatch_bounds()
     left, top, right, bottom = bounds
     width, height = right - left, bottom - top
@@ -103,9 +107,13 @@ def main():
         return (pixels[0] + pixels[-1]) / 2
 
     start = frame()
-    color(start, 324, 58, "e1dfd9")
     color(start, 58, 138, "e45f45")
     color(start, 51, 263, "e45f45")
+    if args.restored:
+        color(start, 324, 58, "379880")
+        print("Swatch passed restored selection with initial scroll positions")
+        return
+    color(start, 324, 58, "e1dfd9")
     stretched, returning, at_top = drag((145, 260), (145, 420), bounce=True)
     pull = center(stretched) - center(start)
     check(20 < pull < 160, "Top edge did not resist dragging")

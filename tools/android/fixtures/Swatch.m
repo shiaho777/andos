@@ -25,10 +25,15 @@ static UIColor *ink(unsigned rgb) {
     return label;
 }
 
-- (void)selectColor:(UIButton *)sender {
-    unsigned color = palette[sender.tag];
+- (void)displayColor:(NSInteger)index {
+    unsigned color = palette[index];
     self.sample.backgroundColor = ink(color);
     self.selection.text = [NSString stringWithFormat:@"#%06X", color];
+}
+
+- (void)selectColor:(UIButton *)sender {
+    [self displayColor:sender.tag];
+    [NSUserDefaults.standardUserDefaults setInteger:sender.tag forKey:@"SelectedColor"];
 }
 
 - (UIButton *)button:(NSInteger)index in:(UIView *)parent frame:(CGRect)frame color:(unsigned)color {
@@ -68,6 +73,10 @@ static UIColor *ink(unsigned rgb) {
     self.sample.layer.cornerRadius = 16;
     self.sample.backgroundColor = ink(0xe1dfd9);
     [root addSubview:self.sample];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults registerDefaults:@{@"SelectedColor": @(-1)}];
+    NSInteger selected = [defaults integerForKey:@"SelectedColor"];
+    if (selected >= 0 && (NSUInteger)selected < names.count) [self displayColor:selected];
     UIScrollView *list = [self scroll:root frame:CGRectMake(0, 94, width, self.window.bounds.size.height - 94)
                                 size:CGSizeMake(width, 136 + names.count * 76)];
     list.contentInset = UIEdgeInsetsMake(0, 0, 12, 0);
