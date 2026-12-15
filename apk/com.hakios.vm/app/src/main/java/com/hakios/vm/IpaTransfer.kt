@@ -13,10 +13,12 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import kotlin.concurrent.thread
 
-internal data class IpaSelection(val id: String, val sha256: String)
+internal data class IpaSelection(val id: String, val sha256: String, val installBytes: Long? = null) {
+    val install get() = installBytes != null
+}
 
 internal class IpaTransfer private constructor(private val disk: File, private val input: FileInputStream,
-                                              private val digest: ByteArray) : AutoCloseable {
+                                              private val digest: ByteArray, val installation: IpaSelection?) : AutoCloseable {
     private val secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
     private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
     @Volatile private var peer: Socket? = null
@@ -37,6 +39,13 @@ internal class IpaTransfer private constructor(private val disk: File, private v
             .put("HKIPA001".toByteArray()).putShort(server.localPort.toShort())
         header.position(16)
         header.putLong(input.channel.size()).put(secret).put(digest)
+        installation?.let {
+            require(it.id.length in 1..200 && it.id.matches(Regex("[A-Za-z0-9.-]+")))
+            require(checkNotNull(it.installBytes) in 1..(2L shl 30))
+            header.put("INST".toByteArray())
+            header.position(96)
+            header.putLong(it.installBytes).put(it.id.toByteArray())
+        }
         writeHeader(header.array())
         worker = thread(name = "HakiOS-IPA", isDaemon = true) {
             try {
@@ -71,22 +80,44 @@ internal class IpaTransfer private constructor(private val disk: File, private v
         }
     }
 
+    fun installResult(): String? {
+        val request = installation ?: return null
+        if (status != Status.RECEIVED) return null
+        val reply = ByteArray(512)
+        RandomAccessFile(disk, "r").use {
+            it.seek(2048)
+            it.readFully(reply)
+        }
+        if (String(reply, 0, 8) != "HKIRES01" || !MessageDigest.isEqual(secret, reply.copyOfRange(16, 48))) return null
+        return when (reply[8].toInt()) {
+            1 -> "已安装 ${request.id}，请保存并退出以保留应用。"
+            2 -> error("iOS 临时盘空间不足，无法展开并安装应用。")
+            3 -> error("iOS 安装服务不可用，请检查系统和启动镜像。")
+            4 -> error("iOS 拒绝安装应用，错误码 ${ByteBuffer.wrap(reply).getInt(12)}。")
+            5 -> error("iOS 未通过应用签名校验，请检查整个应用包的签名。")
+            6 -> error("iOS 未确认应用注册，未保存本次安装。")
+            7 -> error("不能覆盖系统应用。")
+            else -> error("iOS 返回了未知的安装结果。")
+        }
+    }
+
     override fun close() {
         server.close()
         peer?.close()
         input.close()
-        writeHeader(ByteArray(512))
+        writeHeader(ByteArray(if (installation != null) 1024 else 512))
         worker?.join(2000)
     }
 
     companion object {
-        fun open(disk: File, source: File, expected: String, cancelled: () -> Boolean): IpaTransfer {
+        fun open(disk: File, source: File, expected: String, installation: IpaSelection? = null,
+                 cancelled: () -> Boolean): IpaTransfer {
             val input = source.inputStream()
             try {
                 val digest = hash(input, cancelled)
                 check(digest.hex() == expected) { "所选 IPA 已变更，请重新选择。" }
                 input.channel.position(0)
-                val transfer = IpaTransfer(disk, input, digest)
+                val transfer = IpaTransfer(disk, input, digest, installation)
                 try {
                     transfer.start()
                     return transfer

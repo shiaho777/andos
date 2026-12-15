@@ -44,16 +44,33 @@ ZIP 根目录只能有一个文件，文件名为 `system.apfs`。GZIP 解压后
 
 导入的 IPA 保存在 HakiOS 私有目录中，更换系统镜像后仍会保留。「删除」只移除该副本。清除 HakiOS 数据或卸载 HakiOS 也会移除这些副本。
 
+### 安装到 iOS
+
+1. 在 HakiOS 主页安装系统镜像，打开「管理 IPA 应用包」。若刚从文件管理器分享了文件，请先回到主页。
+2. 选择可信应用包下的「下次启动时安装」。核对名称和标识符后点「安排安装」。这可能更新同一标识符的用户应用。系统应用不支持覆盖。
+3. 回到主页，检查「待安装」处的标识符，点「启动 iOS」。也可使用高级选项中的 Metal 启动。启动前可以点待安装项取消。每次只安排一个应用，更换镜像、结束启动或关闭页面后需要重新选择。
+4. 等待 iOS 安装和注册。进入桌面后，按 Android 返回键可以在会话面板查看安装结果。用「保存并退出」保留应用和数据。强制结束进程可能丢失本次安装。
+
+Android 上的 IPA 和 iOS 里的应用分别保存。应用和数据跟随当前系统镜像对应的用户数据盘。删除 Android 本地副本不会卸载应用。安装成功只表示 iOS 已注册该应用，应用运行还可能依赖系统版本、硬件或网络服务。
+
+请只使用有权使用的可信应用。HakiOS 使用自编译 XNU，不能依赖它提供真机的代码签名和数据保护。若系统拒绝签名，请检查整个 `.app` 包的签名和资源完整性。HakiOS 不会修改应用签名。若内存盘空间不足，请换用较小的应用包。收到压缩包后还需留出一份压缩包、展开内容和至少 64 MiB 的系统空间。
+
 ### 启动时传入 IPA
 
 1. 安装系统镜像后，从 HakiOS 主页打开「管理 IPA 应用包」。如果刚从文件管理器分享了文件，请先回到主页。
-2. 在要传入的应用包下点「下次启动时传入 iOS」。主页会显示待传入的应用标识符。一次只传一个包，点待传入的标识符可以取消。
+2. 在要传入的应用包下点「仅传入临时目录」。主页会显示待传入的应用标识符。一次只传一个包，点待传入的标识符可以取消。
 3. 选择「启动 iOS」，也可从高级选项选择实验性的 Metal 启动。启动前会重新核对文件摘要。文件已变化时请重新选择。选择只保留在当前页面会话中，更换系统镜像、完成一次启动或关闭页面后需要重新选择。
 4. 收到校验应答后，启动界面会提示「iOS 已接收并校验 IPA」。文件位于客体的 `/private/var/tmp/hakios-ipa/package.ipa`，只在本次运行期间保留。此步骤不会在桌面安装应用或创建图标。
 
 客体临时目录在内存盘上，容量小于 Android 端的导入上限。接收前会检查可用空间，并为系统启动预留 64 MiB。空间不足或校验失败时，可以取消传入后重新启动。旧版 Metal 启动镜像没有接收程序，需要重建包含 `springboard.bin` 的 Metal 运行时和 APK，原有系统盘可继续使用。
 
-### 验证传输
+### 验证传输和安装
+
+在 macOS 上，可以用项目的 iOS 16.5 SDK 从[示例源码](../tools/android/fixtures/Orbit.m)构建本地测试包。脚本会为整个应用做临时签名并校验，输出路径需尚未存在。该包用于 HakiOS 虚拟机测试。
+
+```sh
+python3 tools/android/fixtures/build_orbit.py out/Orbit.ipa
+```
 
 安装配套的调试 APK 和测试 APK，导入系统镜像及 IPA 后，用应用包的实际标识符替换示例中的 `org.hakios.orbit`。以下命令使用临时用户数据盘，检查客体回读的 SHA-256、桌面首帧和保存应答。将 `springboard` 改成 `widgets` 可一并检查小组件。
 
@@ -61,6 +78,16 @@ ZIP 根目录只能有一个文件，文件名为 `system.apfs`。GZIP 解压后
 adb shell am instrument -w -r -e metal springboard -e ipa org.hakios.orbit com.hakios.vm.test/com.hakios.vm.LayerReplayTest
 adb exec-out run-as com.hakios.vm cat cache/qemu/guest.log | grep -a 'apk-ipa:'
 ```
+
+加上 `-e installIpa true` 会在同一块临时用户数据盘上连续启动两次。首次核验传输、安装注册和保存，第二次不传包，向 LaunchServices 查询原应用并确认容器中的 `Info.plist` 仍然存在。测试结束后会删除临时数据盘，保留两次启动日志和截图。
+
+```sh
+adb shell am instrument -w -r -e metal springboard -e ipa org.hakios.orbit -e installIpa true com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb exec-out run-as com.hakios.vm cat cache/installed.log | grep -a 'apk-install:'
+adb exec-out run-as com.hakios.vm cat cache/qemu/guest.log | grep -a 'apk-install:'
+```
+
+[构建脚本](../userland/build-disk-boot.sh)在普通和 Metal 桌面启动镜像中加入系统安装服务配置，并用 macOS 的 `/usr/bin/codesign` 或 Linux 的 `ldid` 为[安装程序](../userland/src/apk_install.m)签名。更换旧版启动镜像时应一起重建 APK 和 Metal 的 `springboard.bin`。安装程序调用 iOS 16.5 的 LaunchServices 和 `installd`，在控制页偏移 2048 的扇区返回本次请求的结果。Android 只有在收到正确的传输摘要和本次安装的注册应答后才提示安装成功。
 
 [Android 发送端](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/IpaTransfer.kt)只监听本机回环地址，使用随机端口和一次性凭据。连接参数写在用户数据盘起始控制页内偏移 1536 的扇区，与保存请求和应答分开。没有选包时不启动监听。[iOS 接收端](../userland/src/apk_ipa.c)通过 QEMU 的宿主地址 `10.0.2.2` 取回文件，核对长度与 SHA-256 后重命名并向 Android 返回摘要。不需要连接外网。
 

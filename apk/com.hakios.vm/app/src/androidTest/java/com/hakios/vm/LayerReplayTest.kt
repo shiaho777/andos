@@ -32,6 +32,7 @@ class LayerReplayTest : Instrumentation() {
     private var softwareChecks = false
     private var metalChecks: String? = null
     private var ipaId: String? = null
+    private var installIpa = false
     private var benchmark = false
     private var collectSamples = false
     private val measurements = mutableListOf<String>()
@@ -62,6 +63,8 @@ class LayerReplayTest : Instrumentation() {
         softwareChecks = arguments?.getString("software") == "true"
         metalChecks = arguments?.getString("metal")?.also { require(it in listOf("true", "unsupported", "guest", "springboard", "widgets")) }
         ipaId = arguments?.getString("ipa")?.also { require(metalChecks == "springboard" || metalChecks == "widgets") }
+        installIpa = arguments?.getString("installIpa") == "true"
+        if (installIpa) require(ipaId != null)
         refreshCycle = arguments?.getString("refreshCycle")?.split(',')?.map {
             it.toInt().also { hz -> require(hz in 1..240) }
         }.orEmpty()
@@ -121,8 +124,8 @@ class LayerReplayTest : Instrumentation() {
                     check(failure is UnsupportedMetalDevice) { "Expected Vulkan device rejection, got $failure" }
                     verifySoftwareScanout()
                 }
-                metalChecks == "springboard" -> verifyMetalBoard(ipaId = ipaId)
-                metalChecks == "widgets" -> verifyMetalBoard(widgets = true, ipaId = ipaId)
+                metalChecks == "springboard" || metalChecks == "widgets" ->
+                    verifyMetalBoard(metalChecks == "widgets", ipaId, installIpa)
                 metalChecks == "guest" -> repeat(2) {
                     val mode = QemuLauncher(targetContext).verifyMetalGuest()
                     android.util.Log.i("HakiOSMetal", "iOS GPU readback passed with $mode")
@@ -139,6 +142,7 @@ class LayerReplayTest : Instrumentation() {
                 immersiveChecks -> "Immersive session and touch checks passed"
                 softwareChecks -> "Software scanout pixel checks passed"
                 metalChecks == "unsupported" -> "Vulkan device rejection and software scanout passed"
+                installIpa -> "IPA installation, save and registration after restart passed"
                 metalChecks == "springboard" -> "SpringBoard Metal display and save passed"
                 metalChecks == "widgets" -> "SpringBoard Weather, Calendar and save passed"
                 metalChecks == "guest" -> "iOS Metal queue, Vulkan readback and restart passed"

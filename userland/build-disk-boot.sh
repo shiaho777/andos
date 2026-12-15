@@ -45,6 +45,15 @@ compile_static var_store.c "$work/root/redwood/bin/var_store"
 
 dynamic_flags=(-arch arm64 -isysroot "$THEOS/sdks/iPhoneOS16.5.sdk" -Wl,-adhoc_codesign)
 xnu-clang "${dynamic_flags[@]}" -O2 -o "$work/root/redwood/bin/apk_ipa" "$repo/userland/src/apk_ipa.c"
+installer="$work/root/redwood/bin/apk_install"
+rights="$repo/userland/src/apk_install.entitlements"
+xnu-clang "${dynamic_flags[@]}" -O2 -fobjc-arc -framework Foundation -o "$installer" "$repo/userland/src/apk_install.m"
+if [ "$(uname)" = Darwin ]; then
+    /usr/bin/codesign -f -s - --entitlements "$rights" "$installer"
+    /usr/bin/codesign --verify --strict "$installer"
+else
+    "${LDID:-ldid}" -S"$rights" "$installer"
+fi
 if [ -f "$work/root/redwood/bin/hello_dyn" ]; then
     xnu-clang "${dynamic_flags[@]}" -O1 -o "$work/root/redwood/bin/hello_dyn" "$repo/userland/src/hello_dyn.c"
 fi
@@ -190,6 +199,26 @@ if not path.exists():
         "ProgramArguments": ["/usr/libexec/mobileassetd"],
         "StandardErrorPath": "/dev/console",
     }))
+
+path = jobs / "com.apple.mobile.installd.plist"
+if not path.exists():
+    path.write_bytes(plistlib.dumps({
+        "Label": "com.apple.mobile.installd",
+        "ProgramArguments": ["/usr/libexec/installd"],
+        "MachServices": {"com.apple.mobile.installd": True},
+        "UserName": "_installd",
+        "EnableTransactions": True,
+        "StandardErrorPath": "/dev/console",
+    }))
+
+(jobs / "com.hakios.installer.plist").write_bytes(plistlib.dumps({
+    "Label": "com.hakios.installer",
+    "ProgramArguments": ["/redwood/bin/apk_install"],
+    "RunAtLoad": True,
+    "POSIXSpawnType": "Interactive",
+    "StandardOutPath": "/dev/console",
+    "StandardErrorPath": "/dev/console",
+}))
 
 for label in ("com.apple.lsd", "com.apple.mobile.installd", "com.apple.trustd"):
     path = jobs / (label + ".plist")

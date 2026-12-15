@@ -57,6 +57,25 @@ class IpaLibraryTest {
         }.toByteArray()
 
     private fun stage(bytes: ByteArray) = store.prepare(bytes.inputStream(), InstallRequest())
+
+    @Test fun installRequiresExplicitSelectionAndIncludesUncompressedSize() {
+        stage(ipa()).use { it.save() }
+        val item = store.items().single()
+        val transfer = store.select(item) { false }
+        val install = store.select(item, install = true) { false }
+        assertFalse(transfer.install)
+        assertTrue(install.install)
+        assertEquals(transfer.sha256, install.sha256)
+        assertEquals(xml.toByteArray().size.toLong() + arm.size + binary.size, install.installBytes)
+    }
+
+    @Test fun appleBundleIdentifiersCannotBeScheduledForInstallation() {
+        stage(ipa(xml.replace("org.hakios.orbit", "Com.Apple.Preferences").toByteArray())).use { it.save() }
+        val item = store.items().single()
+        assertThrows(IllegalArgumentException::class.java) { store.select(item, install = true) { false } }
+        assertFalse(store.select(item) { false }.install)
+    }
+
     private fun reject(bytes: ByteArray) {
         assertThrows(IllegalArgumentException::class.java) { stage(bytes).close() }
         assertTrue(folder.root.listFiles()!!.isEmpty())

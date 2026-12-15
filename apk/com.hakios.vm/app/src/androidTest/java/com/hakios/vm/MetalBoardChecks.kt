@@ -6,15 +6,32 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.util.Log
 import android.widget.ImageView
+import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
-internal fun Instrumentation.verifyMetalBoard(widgets: Boolean = false, ipaId: String? = null) {
+internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, install: Boolean) {
     val ipa = ipaId?.let { id ->
         val library = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
-        library.select(library.items().single { it.info?.id == id }) { false }
+        library.select(library.items().single { it.info?.id == id }, install) { false }
     }
+    val scratch = Files.createTempDirectory(targetContext.cacheDir.toPath(), "test-board-").toFile()
+    try {
+        bootBoard(widgets, ipa, scratch, null)
+        if (install) {
+            val cache = targetContext.cacheDir
+            cache.resolve("springboard.png").copyTo(cache.resolve("installed.png"), overwrite = true)
+            cache.resolve("qemu/guest.log").copyTo(cache.resolve("installed.log"), overwrite = true)
+            bootBoard(widgets, null, scratch, checkNotNull(ipa).id)
+        }
+    } finally {
+        scratch.deleteRecursively()
+    }
+}
+
+private fun Instrumentation.bootBoard(widgets: Boolean, ipa: IpaSelection?, scratch: File, verify: String?) {
     val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val activity = startActivitySync(intent) as MainActivity
     val launcher = QemuLauncher(targetContext)
@@ -35,7 +52,7 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean = false, ipaId: S
         }
     }
     try {
-        val result = launcher.testMetalBoard(widgets, ipa, { status ->
+        val result = launcher.testMetalBoard(widgets, ipa, scratch, verify, { status ->
             Log.i("HakiOSMetal", status.text)
             if (status.phase == SessionPhase.READY) ready.set(true)
         }) { frame ->
@@ -69,11 +86,19 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean = false, ipaId: S
         capture.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         Log.i("HakiOSMetal", "SpringBoard ${image.width}x${image.height}, $frames frames, $result")
         check(result == "已保存 iOS 数据") { result }
+        val serial = targetContext.cacheDir.resolve("qemu/guest.log")
         if (ipa != null) {
-            val verified = targetContext.cacheDir.resolve("qemu/guest.log").useLines { lines ->
+            val verified = serial.useLines { lines ->
                 lines.any { it.startsWith("apk-ipa: received ") && it.endsWith("sha256=" + ipa.sha256) }
             }
             check(verified) { "iOS 接收的 IPA 摘要不匹配。" }
+            if (ipa.install) check(serial.useLines { lines ->
+                lines.any { it == "apk-install: registered ${ipa.id} result=1" }
+            }) { "未确认 iOS 应用安装。" }
+        }
+        if (verify != null) {
+            check(serial.useLines { it.any { line -> line == "apk-install: restored $verify" } })
+            check(serial.useLines { it.none { line -> line.startsWith("apk-ipa: received ") } })
         }
         if (widgets) {
             var createdSurface = false

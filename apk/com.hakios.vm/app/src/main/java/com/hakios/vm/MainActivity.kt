@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         }
         setup.cancelIpa.setOnClickListener {
             ipaToSend = null
-            setup.status("已取消传入，应用包仍在本地。")
+            setup.status("已取消本次操作，应用包仍在本地。")
             updateControls()
         }
         setup.secondary.setOnClickListener { if (selection != null) cancelInstall() else chooseImage() }
@@ -196,8 +196,10 @@ class MainActivity : Activity() {
         if (code == ipaRequest) {
             val id = data?.getStringExtra("ipaId") ?: return
             val digest = data.getStringExtra("ipaDigest") ?: return
-            ipaToSend = IpaSelection(id, digest)
-            setup.status("下次启动时会将 IPA 传入 iOS 临时目录，退出后清除。此操作不会安装应用。")
+            val bytes = data.getLongExtra("installBytes", 0L).takeIf { it > 0 }
+            ipaToSend = IpaSelection(id, digest, bytes)
+            setup.status(if (bytes != null) "下次启动时会在 iOS 中安装该应用。安装后请保存并退出。"
+                else "下次启动时会将 IPA 传入 iOS 临时目录，退出后清除。此操作不会安装应用。")
             updateControls()
             return
         }
@@ -328,6 +330,9 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         if (!isDestroyed && running) {
                             if (ios) guest.update(status) else setup.status(status.text)
+                            if (ipa?.install == true && status.phase == SessionPhase.READY) {
+                                android.widget.Toast.makeText(this, status.text.substringAfterLast('\n'), android.widget.Toast.LENGTH_LONG).show()
+                            }
                         }
                     }
                 }, { frame ->

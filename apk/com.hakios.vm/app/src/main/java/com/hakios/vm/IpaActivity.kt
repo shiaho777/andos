@@ -52,7 +52,7 @@ class IpaActivity : Activity() {
         header.addView(label("IPA 应用包", 25f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(action("返回") { finish() })
         content.addView(header)
-        content.addView(label("应用包保存在 HakiOS 私有目录中，更换系统镜像后仍会保留。导入后尚未安装到 iOS。"), row(12))
+        content.addView(label("导入的应用包保存在 HakiOS 私有目录中。安装的应用随当前 iOS 系统的数据盘保存。"), row(12))
         choose = action("选择 IPA 文件", true) {
             try {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -142,6 +142,15 @@ class IpaActivity : Activity() {
         }
     }
 
+    private fun select(file: IpaLibrary.Item, install: Boolean) {
+        runJob("正在核对应用包…", true, { request -> store.select(file, install) { request.cancelled } }) {
+            val data = Intent().putExtra("ipaId", it.id).putExtra("ipaDigest", it.sha256)
+            it.installBytes?.let { bytes -> data.putExtra("installBytes", bytes) }
+            setResult(RESULT_OK, data)
+            finish()
+        }
+    }
+
     private fun refresh(after: () -> Unit = {}) {
         runJob(null, false, { store.items() }) { files ->
             title.text = "已导入 · ${files.size}"
@@ -171,12 +180,13 @@ class IpaActivity : Activity() {
                 card.addView(label(info?.id ?: file.file.name, 14f))
                 card.addView(label(description(info, file.bytes), 14f, primary), row(6))
                 if (allowTransfer && info != null) {
-                    card.addView(action("下次启动时传入 iOS") {
-                        runJob("正在核对应用包…", true, { request -> store.select(file) { request.cancelled } }) {
-                            setResult(RESULT_OK, Intent().putExtra("ipaId", it.id).putExtra("ipaDigest", it.sha256))
-                            finish()
-                        }
+                    card.addView(action("下次启动时安装", true) {
+                        show(AlertDialog.Builder(this).setTitle("安装到当前 iOS？")
+                            .setMessage("${info.name}\n${info.id}\n\n可能替换同标识的已安装应用。请仅安装可信来源的应用包，安装后选择“保存并退出”以保留应用。")
+                            .setNegativeButton("取消", null)
+                            .setPositiveButton("安排安装") { _, _ -> select(file, true) })
                     }, row(12))
+                    card.addView(action("仅传入临时目录") { select(file, false) }, row(6))
                 }
                 items.addView(card, row(10))
             }

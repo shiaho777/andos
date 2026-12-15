@@ -71,6 +71,45 @@ class IpaTransferTest {
         }
     }
 
+    @Test fun installationNeedsMatchingReceiptAfterSuccessfulTransfer() {
+        val request = IpaSelection("org.hakios.orbit", digest.hex(), 90429L)
+        IpaTransfer.open(disk, source, request.sha256, request) { false }.use { transfer ->
+            val bytes = disk.readBytes()
+            val header = ByteBuffer.wrap(bytes.copyOfRange(1536, 2048))
+            val token = header.array().copyOfRange(24, 56)
+            assertEquals("INST", String(header.array(), 88, 4))
+            assertEquals(90429L, header.getLong(96))
+            assertEquals(request.id, String(header.array(), 104, request.id.length))
+            assertEquals(0, header.get(104 + request.id.length).toInt())
+            fun reply(result: Int, secret: ByteArray = token) {
+                val response = ByteBuffer.allocate(512)
+                response.put("HKIRES01".toByteArray()).put(result.toByte()).putInt(12, -17)
+                response.position(16)
+                response.put(secret)
+                java.io.RandomAccessFile(disk, "rw").use {
+                    it.seek(2048)
+                    it.write(response.array())
+                }
+            }
+            reply(1)
+            assertNull(transfer.installResult())
+            reply(1, ByteArray(32))
+            deliver(header.getShort(8).toInt() and 65535, token, digest)
+            assertNull(transfer.installResult())
+            for ((result, reason) in listOf(2 to "空间不足", 3 to "服务不可用", 4 to "-17", 5 to "签名",
+                6 to "未确认", 7 to "系统应用", 99 to "未知")) {
+                reply(result)
+                val error = assertThrows(IllegalStateException::class.java) { transfer.installResult() }
+                assertTrue(error.message.orEmpty().contains(reason))
+            }
+            reply(1)
+            assertTrue(transfer.installResult()!!.contains(request.id))
+        }
+        val closed = disk.readBytes()
+        assertTrue(closed.sliceArray(1536 until 2560).all { it == 0.toByte() })
+        assertEquals(71, closed[2560].toInt())
+    }
+
     @Test fun cancellationOrReplacementBeforeStartNeverWritesControlSector() {
         val original = disk.readBytes()
         assertThrows(InterruptedIOException::class.java) { IpaTransfer.open(disk, source, digest.hex()) { true } }

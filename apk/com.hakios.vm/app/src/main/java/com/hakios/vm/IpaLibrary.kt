@@ -61,19 +61,23 @@ internal class IpaLibrary(private val folder: File) {
         check(unchanged(item) && item.file.delete()) { "应用包已变更或无法删除，请刷新后重试。" }
     }
 
-    fun select(item: Item, cancelled: () -> Boolean): IpaSelection {
+    fun select(item: Item, install: Boolean = false, cancelled: () -> Boolean): IpaSelection {
         val info = checkNotNull(item.info)
+        require(!install || !info.id.startsWith("com.apple.", ignoreCase = true)) { "不能覆盖系统应用。" }
         val source = synchronized(lock) {
             check(unchanged(item)) { "应用包已变更，请刷新后重试。" }
             item.file.inputStream()
         }
-        return source.use { IpaSelection(info.id, IpaTransfer.hash(it, cancelled).hex()) }
+        return source.use {
+            val bytes = if (install) ZipFile(item.file).use { zip -> zip.entries().asSequence().sumOf { e -> e.size } } else null
+            IpaSelection(info.id, IpaTransfer.hash(it, cancelled).hex(), bytes)
+        }
     }
 
     fun serve(selection: IpaSelection, disk: File, cancelled: () -> Boolean): IpaTransfer {
         val file = target(selection.id)
         check(file.parentFile == folder && file.isFile) { "所选 IPA 已删除，请重新选择。" }
-        return IpaTransfer.open(disk, file, selection.sha256, cancelled)
+        return IpaTransfer.open(disk, file, selection.sha256, selection.takeIf { it.install }, cancelled)
     }
 
     fun prepare(input: InputStream, request: InstallRequest, progress: (Long) -> Unit = {}): Pending {
