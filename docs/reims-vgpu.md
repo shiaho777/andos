@@ -9,7 +9,7 @@
 ```sh
 work=$(mktemp -d)
 python3 -B tools/reims/probe.py \
-  --apk apk/com.hakios.vm/app/build/outputs/apk/p2-01/hakios-metal-host-debug.apk \
+  --apk apk/com.hakios.vm/app/build/outputs/apk/p2-01/hakios-metal-events-debug.apk \
   --kernel xnu-src/xnu-8796.121.2/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837 \
   --ndk "$HOME/Library/Android/sdk/ndk/28.2.13676358" \
   --android emulator-5574 \
@@ -36,18 +36,22 @@ reims: private texture 64x16 RGBA8
 reims: queue created
 reims: shared buffer written
 reims: blit verified
+reims: event port sent
 reims: child abrupt exited
+reims: event survived exporter exit at 7
+reims: peer imported event at 7
 reims: child normal exited
+reims: cross-process GPU event notification at 19 verified
 reims: parent buffer preserved
 reims: 1024 compute results verified
 reims: 1024 pixels and 2048 guard words verified
 reims: probe finished
 reims: session limit 8 verified
 reims: session reopen and zero fill verified
-Verified three Metal clients, nine Vulkan completions and the 8-session limit
+Verified shared GPU events, three Metal clients, nine Vulkan completions and the 8-session limit
 ```
 
-父进程完成填充后保留队列和缓冲区，依次启动两个子进程。每个子进程独立创建默认 Metal 设备，完成填充、计算和离屏绘制。第一个在队列和共享缓冲区仍然存活时调用 `_exit`，第二个正常退出。脚本检查第一个子进程的宿主上下文退出时仍有一条队列待回收，第二个子进程复用同一槽位并获得新客户端 ID。父进程检查原有缓冲区，随后在原队列上完成计算和绘制。
+父进程完成填充后保留队列和缓冲区，依次启动两个子进程。每个子进程独立创建默认 Metal 设备，完成填充、计算和离屏绘制。第一个在队列和共享缓冲区仍然存活时调用 `_exit`，第二个正常退出。脚本检查第一个子进程的宿主上下文退出时仍有计算绘制队列和事件监听队列待回收，第二个子进程复用同一槽位并获得新客户端 ID。父进程检查原有缓冲区，随后在原队列上完成计算和绘制。
 
 三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。脚本检查九个命令缓冲区全部成功完成，并核对三组回读结果。
 
@@ -59,11 +63,24 @@ Verified three Metal clients, nine Vulkan completions and the 8-session limit
 
 运行时对 SIMD 组访问顺序、浮点非正规数和颜色转换给出兼容性提示。上述整数和纯色图案通过，其他着色器的精度仍需单独验证。
 
+## 跨进程 Metal 共享事件
+
+iOS 16.5 的 XNU 将 IOKit 连接端口标记为不可转交。[客体适配](../tools/reims/event_port.hpp)通过每个进程自己的 RGFX 连接导出或导入事件。[内核](../xnu/files/iokit/Kernel/MiniReims.h)把事件包装成单独的 IOKit 对象，给调用者一个可传递的 Mach 发送权。导入时，内核从当前任务查找该发送权，检查对象类型、加速器、上下文和对象 ID。宿主检查监听队列归属。最后一个发送权消失后，内核经独立控制通道释放宿主上的事件名称，不占用已退出进程的会话。
+
+| 进程 | 实测操作 |
+| --- | --- |
+| 第一个子进程 | 创建 `MTLSharedEvent` 和 `MTLSharedEventHandle`，用 Mach 消息把事件端口发送给父进程。GPU 在计算完成后将值推进到 7，子进程直接退出 |
+| 父进程 | 等创建者退出后接收消息，导入事件并检查初值为 7。注册 `MTLSharedEventListener`，把端口交给第二个子进程 |
+| 第二个子进程 | 独立导入并检查初值为 7，在命令缓冲区编码等待和信号，完成计算后由 GPU 将值推进到 19 |
+| 父进程 | 收到值为 19 的回调，验证事件值，再在原队列编码等待、计算和绘制。脚本核对同一事件名称的导出、两次导入和最终释放 |
+
+自检使用驱动的 `newSharedEventWithMachPort:` 导入跨进程端口，另行检查同一进程的 `newSharedEventWithHandle:`。尚未覆盖应用通过 NSXPC 编解码句柄的流程。HVF 路径在事件监听队列空闲等待时轮询宿主，先同步记录内容，再发布生产者位置。Android 本机通过共享内存和完成通知传递事件。这里测试了已达到目标值的 GPU 等待，尚未验证提交后长期阻塞的跨队列依赖。
+
 ## 实验中的内存与同步
 
-HakiOS 控制区协议版本为 3，需同时更新内核、启动器和宿主控制程序。每个虚拟机有 8 个 RGFX 会话槽位，每个进程最多占用一个。每个槽位有独立的消息、序列号和完成计数。内核在客户端关闭或进程退出时撤销映射，再请求宿主关闭连接。宿主确认后槽位才能复用。请求超时的槽位会停用到虚拟机重启。
+HakiOS 控制区协议版本为 4，需同时更新内核、客体驱动、启动器和宿主控制程序。上游 RGFX 协议仍为 3。每个虚拟机有 8 个 RGFX 会话槽位，每个进程最多占用一个。每个槽位有独立的消息、序列号和完成计数。内核在客户端关闭或进程退出时撤销映射，再请求宿主关闭连接。宿主确认后槽位才能复用。请求超时的槽位会停用到虚拟机重启。
 
-HVF 联合测试还会运行[会话容量测试](../tools/reims/session_test.m)。它让 8 个进程同时保留独立的上下文和内存页，确认第 9 次申请返回资源不足。随后逐层检查原有数据，显式关闭再打开客户端，检查新映射的整页都为零。这个测试使用 RGFX 接口，不测八条队列同时绘制的吞吐量。
+HVF 联合测试还会运行[会话容量测试](../tools/reims/session_test.m)。它先检查无效事件端口和错误上下文会被拒绝，再让 8 个进程同时保留独立的上下文和内存页，确认第 9 次申请返回资源不足。随后逐层检查原有数据，显式关闭再打开客户端，检查新映射的整页都为零。这个测试使用 RGFX 接口，不测八条队列同时绘制的吞吐量。
 
 [XNU 客户端](../xnu/files/iokit/Kernel/MiniReims.h)预留不可读写的虚拟地址窗口，收到授权后才把相应的 16 KiB 对齐页映射给打开客户端的任务。释放时恢复不可读写状态。每个会话最多同时映射 128 个块、合计 128 MiB，所有会话共用宿主分配的 GPU 区域。启动器为数据区预留单独的客体物理地址范围。只应由准备好控制区和数据区的启动器设置 `hk_reims=1`。
 
@@ -127,6 +144,6 @@ reims: probe finished
 
 1. 在支持 KVM 的设备上复测 Android 本机自检，验证多队列并发、虚拟机暂停和恢复。
 2. 补齐跨进程资源共享相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属，测试断线、等待超时及宿主重启后的恢复。
-3. 测试跨进程纹理、共享事件、IOSurface 和显示。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
+3. 测试跨进程纹理、IOSurface 和显示，以及跨队列事件等待。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
 
 默认构建不向 APK 添加第三方驱动。集成时要分别核对 [HakiOS 的目录许可](../LICENSE)、[reims-vgpu 的许可](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/LICENSE) 和 [iDroid 的 GPU 实现](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/README.md)，保留组件边界和相应的源码及构建说明。

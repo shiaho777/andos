@@ -14,6 +14,18 @@ static uint8_t *allocatePage(io_connect_t client, unsigned depth)
     uint32_t count = 6;
     if (IOConnectCallScalarMethod(client, kRgfxAccelMethodOpenContext, NULL, 0, context, &count) ||
         count != 6 || !context[3] || context[4] < HK_REIMS_PAGE) return NULL;
+    if (!depth) {
+        uint64_t inputs[] = {context[0], context[1] + 1, context[1] + 2, client};
+        uint64_t outputs[2] = {0};
+        count = 2;
+        if (IOConnectCallScalarMethod(client, kReimsEventImport, inputs, 4, outputs, &count) !=
+            kIOReturnBadArgument) return NULL;
+        inputs[0]++;
+        count = 2;
+        if (IOConnectCallScalarMethod(client, kReimsEventExport, inputs, 3, outputs, &count) !=
+            kIOReturnBadArgument) return NULL;
+        printf("reims: invalid event requests rejected\n");
+    }
     count = 1;
     if (IOConnectCallScalarMethod(client, kRgfxAccelMethodAlloc, allocation, 2, &offset, &count) ||
         count != 1 || offset > context[4] - HK_REIMS_PAGE) return NULL;

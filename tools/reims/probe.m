@@ -2,6 +2,7 @@
 #import <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
+#include <mach/mach.h>
 #include <stdio.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -33,6 +34,85 @@ static BOOL runChild(char *mode)
     return YES;
 }
 
+@interface MTLSharedEventHandle (ReimsPort)
+- (mach_port_t)eventPort;
+@end
+
+@protocol ReimsEventDevice <MTLDevice>
+- (id<MTLSharedEvent>)newSharedEventWithMachPort:(mach_port_t)port;
+@end
+
+struct EventMessage {
+    mach_msg_header_t header;
+    mach_msg_body_t body;
+    mach_msg_port_descriptor_t port;
+};
+
+static mach_port_t inheritedPort(void)
+{
+    mach_port_array_t ports = NULL;
+    mach_msg_type_number_t count = 0;
+    if (mach_ports_lookup(mach_task_self(), &ports, &count) != KERN_SUCCESS || !count) return MACH_PORT_NULL;
+    mach_port_t port = ports[0];
+    for (unsigned i = 1; i < count; i++)
+        if (MACH_PORT_VALID(ports[i])) mach_port_deallocate(mach_task_self(), ports[i]);
+    vm_deallocate(mach_task_self(), (vm_address_t)ports, count * sizeof(*ports));
+    return port;
+}
+
+static BOOL sendEvent(mach_port_t event)
+{
+    struct EventMessage message = {0};
+    message.header.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0) | MACH_MSGH_BITS_COMPLEX;
+    message.header.msgh_size = sizeof(message);
+    message.header.msgh_remote_port = inheritedPort();
+    message.body.msgh_descriptor_count = 1;
+    message.port.name = event;
+    message.port.disposition = MACH_MSG_TYPE_COPY_SEND;
+    message.port.type = MACH_MSG_PORT_DESCRIPTOR;
+    return mach_msg(&message.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(message), 0,
+                    MACH_PORT_NULL, 2000, MACH_PORT_NULL) == KERN_SUCCESS;
+}
+
+static id<MTLSharedEvent> receiveEvent(id<ReimsEventDevice> metal)
+{
+    mach_port_t inbox = MACH_PORT_NULL;
+    task_t task = mach_task_self();
+    if (mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &inbox) ||
+        mach_port_insert_right(task, inbox, inbox, MACH_MSG_TYPE_MAKE_SEND) ||
+        mach_ports_register(task, &inbox, 1) || !runChild("abrupt")) return nil;
+    struct {
+        struct EventMessage message;
+        mach_msg_trailer_t trailer;
+    } received = {0};
+    if (mach_msg(&received.message.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(received),
+                 inbox, 2000, MACH_PORT_NULL) || received.message.body.msgh_descriptor_count != 1 ||
+        received.message.port.type != MACH_MSG_PORT_DESCRIPTOR ||
+        received.message.port.disposition != MACH_MSG_TYPE_PORT_SEND) return nil;
+    mach_port_t port = received.message.port.name;
+    id<MTLSharedEvent> event = [metal newSharedEventWithMachPort:port];
+    if (!event || event.signaledValue != 7) return nil;
+    printf("reims: event survived exporter exit at 7\n");
+    MTLSharedEventListener *listener = [[MTLSharedEventListener alloc]
+        initWithDispatchQueue:dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0)];
+    dispatch_semaphore_t notified = dispatch_semaphore_create(0);
+    [event notifyListener:listener atValue:19 block:^(id<MTLSharedEvent> source, uint64_t value) {
+        if (value == 19 && source.signaledValue == 19) dispatch_semaphore_signal(notified);
+    }];
+    if (mach_ports_register(task, &port, 1) || !runChild("normal") || mach_ports_register(task, NULL, 0))
+        return nil;
+    mach_port_deallocate(task, port);
+    mach_port_deallocate(task, inbox);
+    mach_port_mod_refs(task, inbox, MACH_PORT_RIGHT_RECEIVE, -1);
+    if (dispatch_semaphore_wait(notified, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) ||
+        event.signaledValue != 19) {
+        printf("reims: event notification timeout at %llu\n", event.signaledValue);
+        return nil;
+    }
+    printf("reims: cross-process GPU event notification at 19 verified\n");
+    return event;
+}
+
 static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *mode)
 {
     __attribute__((objc_precise_lifetime)) id<MTLCommandQueue> queue = [metal newCommandQueue];
@@ -51,11 +131,26 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     for (unsigned i = 0; i < 4096; i++)
         if (values[i] != (i < 1024 ? 0xa7a7a7a7u : 0x5a5a5a5au)) return NO;
     printf("reims: blit verified\n");
+    id<MTLSharedEvent> event;
+    BOOL exporting = mode && !strcmp(mode, "abrupt");
     if (!mode) {
-        if (!runChild("abrupt") || !runChild("normal")) return NO;
+        event = receiveEvent((id<ReimsEventDevice>)metal);
+        if (!event) return NO;
         for (unsigned i = 0; i < 4096; i++)
             if (values[i] != (i < 1024 ? 0xa7a7a7a7u : 0x5a5a5a5au)) return NO;
         printf("reims: parent buffer preserved\n");
+    } else if (exporting) {
+        event = [metal newSharedEvent];
+        if (!event || event.signaledValue != 0) return NO;
+        MTLSharedEventHandle *handle = [event newSharedEventHandle];
+        if (!handle || ![metal newSharedEventWithHandle:handle] || !sendEvent(handle.eventPort)) return NO;
+        printf("reims: event port sent\n");
+    } else {
+        mach_port_t port = inheritedPort();
+        event = [(id<ReimsEventDevice>)metal newSharedEventWithMachPort:port];
+        mach_port_deallocate(mach_task_self(), port);
+        if (!event || event.signaledValue != 7) return NO;
+        printf("reims: peer imported event at 7\n");
     }
     NSError *error = nil;
     NSURL *url = [NSURL fileURLWithPath:@"/redwood/lib/check.metallib"];
@@ -73,11 +168,13 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     }
     for (unsigned i = 0; i < 1024; i += 3) values[i] = 17u * i;
     command = [queue commandBuffer];
+    if (!exporting) [command encodeWaitForEvent:event value:mode ? 7 : 19];
     id<MTLComputeCommandEncoder> compute = [command computeCommandEncoder];
     [compute setComputePipelineState:kernel];
     [compute setBuffer:buffer offset:0 atIndex:0];
     [compute dispatchThreadgroups:MTLSizeMake(32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     [compute endEncoding];
+    if (mode) [command encodeSignalEvent:event value:exporting ? 7 : 19];
     if (!finish(command)) return NO;
     for (unsigned i = 0; i < 1024; i++) {
         uint32_t source = i % 3 ? 0xa7a7a7a7u : 17u * i;

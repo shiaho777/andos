@@ -45,6 +45,9 @@ struct VmSession {
 static void serveVm(Link &link, HkReimsMessage &message)
 {
     switch (message.selector) {
+    case kReimsEventExport:
+    case kReimsEventImport:
+        return shareEvent(link, message);
     case kRgfxAccelMethodFeatures:
     case kRgfxAccelMethodDeviceInfo:
     case kRgfxAccelMethodOpenContext:
@@ -87,14 +90,20 @@ static int runVm(const char *socket)
            HK_REIMS_FIRST_BLOCK);
     for (;;) {
         bool idle = true;
-        for (unsigned i = 0; i < HK_REIMS_SESSIONS; i++) {
+        for (unsigned i = 0; i <= HK_REIMS_SESSIONS; i++) {
             auto &slot = box->boxes[i];
             uint32_t next = __atomic_load_n(&slot.request, __ATOMIC_ACQUIRE);
             if (next == slot.reply) continue;
             require(next == slot.reply + 1, "VM request sequence");
             idle = false;
-            auto &session = sessions[i];
             HkReimsMessage message = slot.message;
+            if (i == HK_REIMS_SESSIONS) {
+                require(message.selector == kReimsEventUnname, "VM event release");
+                unnameEvent(link, message.event);
+                __atomic_store_n(&slot.reply, next, __ATOMIC_RELEASE);
+                continue;
+            }
+            auto &session = sessions[i];
             if (message.selector == kReimsDisconnect) {
                 if (session) {
                     auto client = session->link.client;

@@ -6,7 +6,7 @@
 #define HK_REIMS_NATIVE_SIZE 0x200000u
 #define HK_REIMS_SESSIONS 8
 #define HK_REIMS_SIZE (HK_REIMS_SESSIONS * 0x8000u)
-#define HK_REIMS_VERSION 3
+#define HK_REIMS_VERSION 4
 #define HK_REIMS_DATA_PA 0x300000000ull
 #define HK_REIMS_FIRST_BLOCK 0x400000ull
 #define HK_REIMS_PAGE 0x4000u
@@ -26,6 +26,10 @@ enum {
 	kReimsResourceIds = 0x106,
 	kReimsWait = 0x107,
 	kReimsDeviceInfo = 0x10b,
+	kReimsEventExport = 10,
+	kReimsEventImport = 11,
+	kReimsEventPoll = 0xfffd,
+	kReimsEventUnname = 0xfffe,
 	kReimsDisconnect = 0xffff
 };
 
@@ -43,6 +47,7 @@ struct HkReimsMessage {
 	uint32_t bytes;
 	uint32_t capacity;
 	int32_t result;
+	uint64_t event;
 	uint64_t mapOffset;
 	uint64_t mapSize;
 	uint64_t words[16];
@@ -58,5 +63,5 @@ struct HkReimsMailbox {
 
 struct HkReimsControl {
 	struct HkReimsHello hello;
-	struct HkReimsMailbox boxes[HK_REIMS_SESSIONS];
+	struct HkReimsMailbox boxes[HK_REIMS_SESSIONS + 1];
 };

@@ -90,9 +90,10 @@ def build_guest(idroid, reims, sdk16, bootstrap, work):
         "-Wl,-pagezero_size,0x100000000", "-o", bootstrap / "sbin/launchd",
         userland / "src/disk_stage0.c", mini / "mini.c", mini / "start.S")
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
+    run("git", "apply", "--unidiff-zero", HERE / "ios-events.patch", cwd=reims)
     source = reims / "guest/bundle/src"
     flags = ["xcrun", "clang++", *TARGET, "-isysroot", sdk, "-std=c++17", "-Os",
-             "-I", idroid / "gpu/bundle/compat", "-I", source, "-I", reims / GRAPHICS]
+             "-I", idroid / "gpu/bundle/compat", "-I", HERE, "-I", source, "-I", reims / GRAPHICS]
     objc = ["-fobjc-arc", "-Wno-unguarded-availability-new", "-Wno-deprecated-declarations",
             "-Wno-objc-protocol-method-implementation", "-Wno-protocol", "-Wno-incomplete-implementation",
             "-Wno-objc-protocol-property-synthesis", "-include", HERE / "domains.h"]
@@ -256,9 +257,29 @@ def verify_android(out):
         raise RuntimeError(f"Unexpected session reuse, see {log}")
     contexts = dict(re.findall(r"gpu-host: client (\d+): context (\d+) at unit", host))
     closed = dict(re.findall(r"gpu-host: context (\d+) closed \((\d+) queues,", host))
+    remaining_queues = {parent: "1", abrupt: "2", normal: "1"}
     for _, client in opened:
-        if closed.get(contexts.get(client)) != ("1" if client == abrupt else "0"):
+        if closed.get(contexts.get(client)) != remaining_queues.get(client, "0"):
             raise RuntimeError(f"Missing context cleanup for client {client}, see {log}")
+    event = re.search(r"reims event export name=([1-9]\d*) ", host)
+    if not event:
+        raise RuntimeError(f"Missing event export, see {log}")
+    name = event[1]
+    events = [line for line in host.splitlines() if line.startswith("reims event ")]
+    if events != [f"reims event export name={name} client={abrupt} value=0",
+                  f"reims event import name={name} client={parent} value=7",
+                  f"reims event import name={name} client={normal} value=7",
+                  f"reims event released name={name}"]:
+        raise RuntimeError(f"Unexpected event lifetime {events}, see {log}")
+    if not (host.index(events[0]) < host.index(f"reims relay closed slot=1 client={abrupt}\n") <
+            host.index(events[1]) < host.index(events[2]) <
+            host.index(f"reims relay closed slot=1 client={normal}\n") < host.index(events[3])):
+        raise RuntimeError(f"Event lifetime did not span both child exits, see {log}")
+    if not all(line in results for line in ["reims: event survived exporter exit at 7",
+                                            "reims: peer imported event at 7",
+                                            "reims: cross-process GPU event notification at 19 verified",
+                                            "reims: invalid event requests rejected"]):
+        raise RuntimeError(f"Missing guest event verification, see {out}")
     if "its close was answered" in host:
         raise RuntimeError(f"Host failed to close context, see {log}")
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+)", host)
@@ -270,7 +291,7 @@ def verify_android(out):
                 "reims: 1024 compute results verified", "reims: 1024 pixels and 2048 guard words verified"]
     if not all(results.count(line) == 3 for line in expected) or "reims: parent buffer preserved" not in results:
         raise RuntimeError(f"Missing iOS default device or GPU readback, see {out}")
-    print(f"Verified three Metal clients, nine Vulkan completions and the {capacity}-session limit")
+    print(f"Verified shared GPU events, three Metal clients, nine Vulkan completions and the {capacity}-session limit")
 
 
 def run_guest(work, bootstrap, disk, out, link, kernel):

@@ -9,9 +9,23 @@ static_assert(sizeof(HkReimsControl) <= HK_REIMS_SIZE, "mailbox");
 enum : uint32_t {
 	kReimsClient = 0x52474658,
 	kReimsContextSpan = 1u << 5,
+	kReimsSharedEvents = 1u << 6,
 };
 
 class IOAcceleratorES;
+
+class MiniReimsEvent : public OSObject
+{
+	OSDeclareDefaultStructors(MiniReimsEvent);
+
+public:
+	IOAcceleratorES *accelerator;
+	uint64_t name;
+	bool init() override { return OSObject::init(); }
+	void free() override;
+};
+
+OSDefineMetaClassAndStructors(MiniReimsEvent, OSObject);
 
 class MiniReimsClient : public IOUserClient
 {
@@ -27,6 +41,9 @@ public:
 	IOLock *lock;
 	bool closed;
 	uint64_t completions;
+	uint64_t context;
+	uint64_t listenQueue;
+	IOReturn eventMethod(uint32_t, IOExternalMethodArguments *);
 	struct Grant {
 		uint64_t offset;
 		uint64_t size;
@@ -59,6 +76,7 @@ class IOAcceleratorES : public IOService
 	bool native;
 	uint64_t regionSize;
 	IOLock *sessions;
+	IOLock *eventLock;
 	vm_map_t owners[HK_REIMS_SESSIONS];
 	bool retired[HK_REIMS_SESSIONS];
 
@@ -66,6 +84,7 @@ class IOAcceleratorES : public IOService
 
 public:
 	void connectReims();
+	void unname(uint64_t);
 	void releaseSession(HkReimsMailbox *, bool);
 	void free() override;
 	IOReturn newUserClient(task_t, void *, UInt32, OSDictionary *, IOUserClient **) override;
@@ -88,7 +107,8 @@ IOAcceleratorES::connectReims()
 		if (slot.request || slot.reply || slot.wakes) return;
 	}
 	sessions = IOLockAlloc();
-	if (!sessions) return;
+	eventLock = IOLockAlloc();
+	if (!sessions || !eventLock) return;
 	control = box;
 	setProperty("MetalPluginName", "reims-graphics");
 	setProperty("MetalPluginClassName", "RgfxMetalDevice");
@@ -99,6 +119,7 @@ void
 IOAcceleratorES::free()
 {
 	if (sessions) IOLockFree(sessions);
+	if (eventLock) IOLockFree(eventLock);
 	IOService::free();
 }
 
@@ -267,11 +288,19 @@ MiniReimsClient::waitForCompletion(IOExternalMethodArguments *args)
 	if (native) completions = __atomic_load_n(&mailbox->wakes, __ATOMIC_ACQUIRE);
 	if (args->scalarInput[0] == completions) {
 		uint64_t deadline;
-		clock_interval_to_deadline(native ? 2 : 100, NSEC_PER_MSEC, &deadline);
+		clock_interval_to_deadline(native ? 2 : (listenQueue ? 20 : 100), NSEC_PER_MSEC, &deadline);
 		IOLockSleepDeadline(lock, &completions, deadline, THREAD_ABORTSAFE);
 	}
 	if (closed) return kIOReturnNotOpen;
 	if (native) completions = __atomic_load_n(&mailbox->wakes, __ATOMIC_ACQUIRE);
+	if (!native && listenQueue && args->scalarInput[0] == completions) {
+		auto &m = mailbox->message;
+		bzero(&m, sizeof(m));
+		m.selector = kReimsEventPoll;
+		m.words[0] = listenQueue;
+		if (auto result = exchange()) return result;
+		if (m.words[0]) completions++;
+	}
 	if (args->scalarInput[0] == completions) return kIOReturnAborted;
 	args->scalarOutput[0] = completions;
 	return kIOReturnSuccess;
@@ -313,6 +342,9 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 	case kReimsDeviceInfo:
 	case kReimsContext:
 		break;
+	case kReimsEventExport:
+	case kReimsEventImport:
+		return eventMethod(selector, args);
 	case kReimsWait:
 		return waitForCompletion(args);
 	case kReimsAlloc:
@@ -335,6 +367,7 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 		break;
 	case kReimsQueueDestroy:
 		if (args->scalarInputCount != 1 || args->scalarOutputCount || !window) return kIOReturnBadArgument;
+		if (in[0] == listenQueue) listenQueue = 0;
 		break;
 	case kReimsDoorbell:
 		if (args->scalarInputCount != 1 || args->scalarOutputCount || (in[0] & 62) ||
@@ -376,12 +409,13 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 		IOLockWakeup(lock, &completions, false);
 	} else if (selector == kReimsFeatures) {
 		if (m.outputs != 3 || m.words[2] != 1) return kIOReturnUnsupported;
-		m.words[1] &= kReimsContextSpan;
+		m.words[1] &= kReimsContextSpan | kReimsSharedEvents;
 	} else if (selector == kReimsContext) {
 		if ((m.outputs != 5 && m.outputs != 6) || m.words[4] != regionSize) return kIOReturnBadArgument;
 		if (!window && mach_vm_map(owner, &window, regionSize, 0, VM_FLAGS_ANYWHERE, IPC_PORT_NULL,
 		    0, FALSE, VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_NONE) != KERN_SUCCESS)
 			return kIOReturnNoSpace;
+		context = m.words[0];
 		m.words[3] = window;
 	}
 	if (args->scalarOutputCount) memcpy(args->scalarOutput, m.words, args->scalarOutputCount * sizeof(uint64_t));
@@ -398,8 +432,8 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 	return kIOReturnSuccess;
 }
 
-IOReturn
-MiniReimsClient::exchange()
+static IOReturn
+reimsExchange(HkReimsMailbox *mailbox)
 {
 	uint32_t seq = mailbox->request + 1;
 	__atomic_store_n(&mailbox->request, seq, __ATOMIC_RELEASE);
@@ -407,11 +441,99 @@ MiniReimsClient::exchange()
 	clock_interval_to_deadline(10, NSEC_PER_SEC, &deadline);
 	while (__atomic_load_n(&mailbox->reply, __ATOMIC_ACQUIRE) != seq) {
 		if (mach_absolute_time() >= deadline) {
-			closed = true;
-			IOLockWakeup(lock, &completions, false);
 			return kIOReturnTimeout;
 		}
 		IOSleep(1);
 	}
 	return mailbox->message.result;
+}
+
+IOReturn
+MiniReimsClient::exchange()
+{
+	IOReturn result = reimsExchange(mailbox);
+	if (result == kIOReturnTimeout) {
+		closed = true;
+		IOLockWakeup(lock, &completions, false);
+	}
+	return result;
+}
+
+void
+IOAcceleratorES::unname(uint64_t name)
+{
+	IOLockLock(eventLock);
+	auto &box = control->boxes[HK_REIMS_SESSIONS];
+	if (__atomic_load_n(&box.reply, __ATOMIC_ACQUIRE) == box.request) {
+		bzero(&box.message, sizeof(box.message));
+		box.message.selector = kReimsEventUnname;
+		box.message.event = name;
+		reimsExchange(&box);
+	}
+	IOLockUnlock(eventLock);
+}
+
+IOReturn
+MiniReimsClient::eventMethod(uint32_t selector, IOExternalMethodArguments *args)
+{
+	const bool exporting = selector == kReimsEventExport;
+	if (!context || args->scalarInputCount != (exporting ? 3u : 4u) || args->scalarOutputCount != 2 ||
+	    args->structureInputDescriptor || args->structureOutputDescriptor) return kIOReturnBadArgument;
+	auto in = args->scalarInput;
+	if (in[0] != context || (in[1] >> 40) != context || (in[2] >> 40) != context)
+		return kIOReturnBadArgument;
+	MiniReimsEvent *event = nullptr;
+	if (exporting) {
+		event = OSTypeAlloc(MiniReimsEvent);
+		if (!event || !event->init()) {
+			OSSafeReleaseNULL(event);
+			return kIOReturnNoMemory;
+		}
+		event->accelerator = accelerator;
+		accelerator->retain();
+	} else {
+		OSObject *object = nullptr;
+		if (!in[3] || in[3] >= UINT32_MAX ||
+		    copyObjectForPortNameInTask(current_task(), (mach_port_name_t)in[3], &object))
+			return kIOReturnBadArgument;
+		event = OSDynamicCast(MiniReimsEvent, object);
+		if (!event || event->accelerator != accelerator || !event->name) {
+			OSSafeReleaseNULL(object);
+			return kIOReturnBadArgument;
+		}
+	}
+	auto &m = mailbox->message;
+	bzero(&m, sizeof(m));
+	m.selector = selector;
+	m.event = event->name;
+	m.inputs = 3;
+	m.outputs = exporting ? 1 : 2;
+	memcpy(m.words, in, 3 * sizeof(uint64_t));
+	IOReturn result = exchange();
+	if (!result && (m.selector != selector || m.outputs != (exporting ? 1u : 2u) ||
+	    (!m.words[0] && (!m.event || (!exporting && m.event != event->name))))) result = kIOReturnBadMessageID;
+	if (!result) {
+		args->scalarOutput[0] = m.words[0];
+		args->scalarOutput[1] = exporting ? 0 : m.words[1];
+		if (!m.words[0]) {
+			listenQueue = in[2];
+			if (exporting) {
+				event->name = m.event;
+				mach_port_name_t port = 0;
+				result = copyPortNameForObjectInTask(current_task(), event, &port);
+				if (!result && (!port || port == UINT32_MAX)) result = kIOReturnNoResources;
+				if (!result) args->scalarOutput[1] = port;
+			}
+		}
+	}
+	event->release();
+	return result;
+}
+
+void
+MiniReimsEvent::free()
+{
+	if (name) accelerator->unname(name);
+	OSSafeReleaseNULL(accelerator);
+	OSObject::free();
 }

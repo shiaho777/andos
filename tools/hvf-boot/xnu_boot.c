@@ -166,7 +166,7 @@ die(const char *what, hv_return_t err)
 
 static int reims_fd;
 static uint8_t *reims_data;
-static struct HkMirror reims_mirrors[HK_REIMS_SESSIONS];
+static struct HkMirror reims_mirrors[HK_REIMS_SESSIONS + 1];
 
 static void
 reims_exchange(struct HkReimsMailbox *box, unsigned i)
@@ -195,7 +195,7 @@ reims_exchange(struct HkReimsMailbox *box, unsigned i)
 			struct HkMirrorBlock *block = &mirror->blocks[j];
 			if (block->live) hk_drop(mirror, block);
 		}
-	} else if (!message.result && sync) {
+	} else if (!message.result && (sync || (selector == kReimsEventPoll && message.words[0]))) {
 		if (!hk_receive_changes(reims_fd, mirror)) die("reims readback", -1);
 	}
 	box->message = message;
@@ -207,7 +207,7 @@ reims_worker(void *memory)
 	struct HkReimsControl *control = memory;
 	for (;;) {
 		int idle = 1;
-		for (unsigned i = 0; i < HK_REIMS_SESSIONS; i++) {
+		for (unsigned i = 0; i <= HK_REIMS_SESSIONS; i++) {
 			struct HkReimsMailbox *box = &control->boxes[i];
 			uint32_t next = __atomic_load_n(&box->request, __ATOMIC_ACQUIRE);
 			if (next == box->reply) continue;
@@ -238,7 +238,7 @@ reims_start(const char *value)
 	hv_return_t err = hv_vm_map(box, HK_REIMS_PA, HK_REIMS_SIZE, HV_MEMORY_READ | HV_MEMORY_WRITE);
 	if (err) die("map reims", err);
 	uint64_t limit = box->hello.regionSize;
-	for (unsigned i = 0; i < HK_REIMS_SESSIONS; i++) reims_mirrors[i].limit = limit;
+	for (unsigned i = 0; i <= HK_REIMS_SESSIONS; i++) reims_mirrors[i].limit = limit;
 	if (limit <= HK_REIMS_FIRST_BLOCK || limit > (1ull << 32) ||
 	    (limit & (limit - 1))) die("reims region size", -1);
 	reims_data = mmap(NULL, limit, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);

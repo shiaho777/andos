@@ -40,7 +40,7 @@ cd apk/com.hakios.vm
   -PhakiosQemuKernel="$kernel" :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
 ```
 
-需同时更新协议版本为 3 的 XNU 内核和 Metal 控制程序。需用本仓库新版 EFI 加载器，它识别 `opt/hakios/reims`。如常规 iOS 启动需要 GLES，沿用原有的 `-PhakiosGuestGpuRegistry` 参数。省略两个 `--guest-*` 参数将只构建宿主自检。
+需同时更新使用 HakiOS 控制区协议版本 4 的 XNU 内核、客体驱动和 Metal 控制程序。需用本仓库新版 EFI 加载器，它识别 `opt/hakios/reims`。如常规 iOS 启动需要 GLES，沿用原有的 `-PhakiosGuestGpuRegistry` 参数。省略两个 `--guest-*` 参数将只构建宿主自检。
 
 ### 共享内存和完成通知
 
@@ -53,7 +53,7 @@ cd apk/com.hakios.vm
 | 控制消息 | `0x2f0000000` | 2 MiB |
 | GPU 数据 | `0x300400000` | 宿主报告的区域大小减 4 MiB |
 
-客体自检通过 [iOS 默认设备发现流程](reims-vgpu.md#ios-如何发现默认设备)加载 Metal 驱动。它要求两次调用 `MTLCreateSystemDefaultDevice()` 返回同一设备，并核对加速器注册表 ID。每次自检有三个 Metal 客户端。父进程保留已提交命令的队列和缓冲区，两个子进程依次运行，第一个直接退出，第二个正常退出。自检核对各自的队列创建、唤醒和关闭日志，确认第二个子进程复用第一个子进程的槽位，且父进程仍能继续使用原队列。详见[会话管理和容量测试](reims-vgpu.md#实验中的内存与同步)。
+客体自检通过 [iOS 默认设备发现流程](reims-vgpu.md#ios-如何发现默认设备)加载 Metal 驱动。它要求两次调用 `MTLCreateSystemDefaultDevice()` 返回同一设备，并核对加速器注册表 ID。每次自检有三个 Metal 客户端。父进程保留已提交命令的队列和缓冲区，两个子进程依次运行，第一个直接退出，第二个正常退出。自检核对各自的队列创建、唤醒和关闭日志，确认第二个子进程复用第一个子进程的槽位，且父进程仍能继续使用原队列。三个进程还会传递同一个 [Metal 共享事件](reims-vgpu.md#跨进程-metal-共享事件)。创建者退出后，另两个进程必须读到值 7，父进程还要收到 GPU 把值推进到 19 的通知。详见[会话管理和容量测试](reims-vgpu.md#实验中的内存与同步)。
 
 常规启动、SpringBoard 合成和应用显示仍需接入。API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连续启动、异步通知、缓冲区填充、计算和离屏绘制。尚未在提供 KVM 的 Android 真机上验证。
 

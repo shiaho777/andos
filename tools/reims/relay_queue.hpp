@@ -92,6 +92,32 @@ struct RelayMemory {
         hk_drop(&mirror, b);
     }
 
+    void pollEvent(HkReimsMessage &message)
+    {
+        auto it = std::find_if(queues.begin(), queues.end(),
+                               [&](const RelayQueue &queue) { return queue.id == message.words[0]; });
+        require(it != queues.end(), "listen queue");
+        auto *rx = RelayQueue::ring(mirror, it->complete, it->rxSize);
+        auto *block = hk_find(&mirror, it->complete, sizeof(*rx) + it->rxSize);
+        uint64_t posted = __atomic_load_n(&rx->producer, __ATOMIC_ACQUIRE);
+        uint64_t previous = it->received;
+        require(posted - previous <= it->rxSize && !(posted & 7), "event ring bounds");
+        message.words[0] = posted != previous;
+        require(hk_transfer(STDOUT_FILENO, &message, sizeof(message), 1), "event poll reply");
+        if (posted == previous) return;
+        uint64_t start = it->complete - block->offset;
+        for (uint64_t pos = previous & ~63ull; pos < posted; pos += 64) {
+            require(hk_send_range(STDOUT_FILENO, block, start + sizeof(*rx) + pos % it->rxSize, 64, 0),
+                    "event record");
+        }
+        HkMirrorRange header{it->complete, 64, 1}, end{};
+        memcpy(block->sent + start, &posted, sizeof(posted));
+        require(hk_transfer(STDOUT_FILENO, &header, sizeof(header), 1) &&
+                hk_transfer(STDOUT_FILENO, block->sent + start, 64, 1) &&
+                hk_transfer(STDOUT_FILENO, &end, sizeof(end), 1), "event producer");
+        it->received = posted;
+    }
+
     uint64_t update(Link &link, const linkabi::Request &rq, const linkabi::Reply &rp)
     {
         if (rp.result) return 0;

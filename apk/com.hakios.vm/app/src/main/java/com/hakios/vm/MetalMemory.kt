@@ -54,8 +54,9 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                     "blit verified", "1024 compute results verified",
                     "1024 pixels and 2048 guard words verified").all { expected ->
                     lines.count { it == "reims: $expected" } == 3
-                } && listOf("child abrupt exited", "child normal exited", "parent buffer preserved",
-                    "probe finished").all { "reims: $it" in lines }
+                } && listOf("event port sent", "child abrupt exited", "event survived exporter exit at 7",
+                    "peer imported event at 7", "child normal exited", "cross-process GPU event notification at 19 verified",
+                    "parent buffer preserved", "probe finished").all { "reims: $it" in lines }
 
         fun verifiedSessions(lines: List<String>): Boolean {
             val event = Regex("""reims vm (opened|closed) slot=(\d+) client=(\d+)""")
@@ -63,10 +64,16 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
             val clients = sessions.filter { it[1] == "opened" }.map { it[3] }
             if (clients.size != 3 || clients.distinct().size != 3) return false
             val (parent, abrupt, normal) = clients
-            val expected = listOf("opened slot=0 client=$parent", "opened slot=1 client=$abrupt",
-                "closed slot=1 client=$abrupt", "opened slot=1 client=$normal",
-                "closed slot=1 client=$normal", "closed slot=0 client=$parent")
-            return sessions.map { it[0] } == expected.map { "reims vm $it" } && clients.all { client ->
+            val events = lines.filter { it.startsWith("reims event ") }
+            val name = events.firstOrNull()?.let {
+                Regex("""reims event export name=([1-9]\d*) client=$abrupt value=0""").matchEntire(it)
+            }?.groupValues?.get(1) ?: return false
+            val expected = listOf("reims vm opened slot=0 client=$parent", "reims vm opened slot=1 client=$abrupt",
+                "reims event export name=$name client=$abrupt value=0", "reims vm closed slot=1 client=$abrupt",
+                "reims event import name=$name client=$parent value=7", "reims vm opened slot=1 client=$normal",
+                "reims event import name=$name client=$normal value=7", "reims vm closed slot=1 client=$normal",
+                "reims event released name=$name", "reims vm closed slot=0 client=$parent")
+            return lines.filter { it.startsWith("reims event ") || event.matches(it) } == expected && clients.all { client ->
                 "reims vm method=0x103 result=0 client=$client" in lines &&
                     lines.any { it.startsWith("reims vm wake=") && it.endsWith(" client=$client") }
             }

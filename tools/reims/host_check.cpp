@@ -361,6 +361,43 @@ static void copyReply(HkReimsMessage &m, const linkabi::Reply &reply, const Byte
     std::copy(answer.begin(), answer.end(), m.data);
 }
 
+static_assert(kReimsEventExport == int(kRgfxSharedEventMethodExport));
+static_assert(kReimsEventImport == int(kRgfxSharedEventMethodImport));
+
+static void unnameEvent(Link &device, uint64_t name)
+{
+    require(name != 0, "event name");
+    device.exchange(linkabi::kEventUnname, 0, {name});
+    fprintf(stderr, "reims event released name=%llu\n", static_cast<unsigned long long>(name));
+}
+
+static void shareEvent(Link &link, HkReimsMessage &m)
+{
+    const bool exporting = m.selector == kReimsEventExport;
+    require(m.inputs == 3 && m.outputs == (exporting ? 1u : 2u) && !m.bytes && !m.capacity &&
+            exporting == !m.event, "event arguments");
+    if (exporting) m.event = link.exchange(linkabi::kEventPort, 0, {}, 1).out[0];
+    linkabi::Request request{};
+    request.magic = linkabi::kMagic;
+    request.op = exporting ? linkabi::kEventExport : linkabi::kEventImport;
+    request.scalars_in = 4;
+    request.scalars_out = m.outputs;
+    request.in[0] = m.event;
+    std::copy_n(m.words, 3, request.in + 1);
+    auto reply = link.transact(request, {});
+    require(link.answer.empty() && reply.scalars_out == m.outputs, "event reply");
+    copyReply(m, reply, link.answer);
+    if (reply.result || reply.out[0] != RGFX_STATUS_OK) {
+        if (exporting) unnameEvent(link, m.event);
+        fprintf(stderr, "reims event refused result=%#x status=%llu\n", reply.result,
+                static_cast<unsigned long long>(reply.out[0]));
+        return;
+    }
+    fprintf(stderr, "reims event %s name=%llu client=%llu value=%llu\n", exporting ? "export" : "import",
+            static_cast<unsigned long long>(m.event), static_cast<unsigned long long>(link.client),
+            static_cast<unsigned long long>(exporting ? 0 : reply.out[1]));
+}
+
 #include "vm_bridge.hpp"
 #include "relay_queue.hpp"
 
@@ -379,6 +416,11 @@ static int relay(const char *socket, Link &device)
     std::unique_ptr<RelaySession> sessions[HK_REIMS_SESSIONS];
     HkReimsMessage m{};
     while (hk_transfer(STDIN_FILENO, &m, sizeof(m), 0)) {
+        if (m.slot == HK_REIMS_SESSIONS && m.selector == kReimsEventUnname) {
+            unnameEvent(device, m.event);
+            require(hk_transfer(STDOUT_FILENO, &m, sizeof(m), 1), "event release");
+            continue;
+        }
         require(m.slot < HK_REIMS_SESSIONS, "relay slot");
         auto &session = sessions[m.slot];
         if (m.selector == kReimsDisconnect) {
@@ -399,6 +441,15 @@ static int relay(const char *socket, Link &device)
         auto &link = session->link;
         auto &memory = session->memory;
         auto &texture = session->texture;
+        if (m.selector == kReimsEventExport || m.selector == kReimsEventImport) {
+            shareEvent(link, m);
+            require(hk_transfer(STDOUT_FILENO, &m, sizeof(m), 1), "event response");
+            continue;
+        }
+        if (m.selector == kReimsEventPoll) {
+            memory.pollEvent(m);
+            continue;
+        }
         bool sync = false;
         switch (m.selector) {
         case kRgfxAccelMethodFeatures:

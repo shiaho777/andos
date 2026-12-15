@@ -1,0 +1,10 @@
+diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
+--- a/guest/bundle/src/RgfxMetalDevice.mm
++++ b/guest/bundle/src/RgfxMetalDevice.mm
+@@ -856,2 +856,3 @@
++#include "event_port.hpp"
+ uint32_t rgfxKextShareEvent(void *context, RgfxObjId event)
+ {
+@@ -1383 +1384 @@
+-		_serializer->setEventSharer(&rgfxKextShareEvent, &rgfxKextTakeEvent, &_shareLink);
++		_serializer->setEventSharer(&hkExportEvent, &hkImportEvent, &_shareLink);

@@ -101,7 +101,7 @@ internal class MetalHost private constructor(private val directory: File, privat
                     action(directory, memory, alive)
                     val output = trace.readLines()
                     check(alive() && MetalMemory.verifiedSessions(output)) {
-                        "Metal 多进程队列、完成通知或会话回收验证失败。"
+                        "Metal 多进程队列、共享事件或资源回收验证失败。"
                     }
                     return
                 }
