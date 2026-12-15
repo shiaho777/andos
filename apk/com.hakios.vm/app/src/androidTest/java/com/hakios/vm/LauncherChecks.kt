@@ -31,12 +31,13 @@ internal fun verifyLauncherChecks(context: Context) {
         val installed = File(directory, "system.apfs")
         val pending = File(directory, "system.apfs.part")
         val uri = Uri.fromFile(source)
-        val headerFixture = ByteArray(4096)
+        val headerFixture = ByteArray(8192)
         ByteBuffer.wrap(headerFixture).order(ByteOrder.LITTLE_ENDIAN).apply {
             position(32)
             put("NXSB".toByteArray())
             putInt(4096)
-            putLong(1)
+            putLong(2)
+            putLong(0, ImageInstaller.checksum(headerFixture.copyOf(4096)))
         }
         source.writeBytes(headerFixture)
         launcher.importSystemImage(uri)
@@ -57,7 +58,7 @@ internal fun verifyLauncherChecks(context: Context) {
         expectFailure(invalid, "APFS 镜像参数无效")
         pending.writeBytes(headerFixture.copyOf(256))
         val actual = launcher.readiness()
-        check(actual.imageBytes == 4096L)
+        check(actual.imageBytes == 8192L)
         check(launcher.compatibility(actual).contains(actual.gpu.description()))
         if (BuildConfig.GUEST_GPU && actual.gles >= 0x30000) {
             check(actual.gpu.failure == null) { actual.gpu.description() }

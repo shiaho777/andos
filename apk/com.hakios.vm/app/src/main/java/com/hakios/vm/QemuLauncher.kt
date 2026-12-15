@@ -6,15 +6,12 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
-import android.os.storage.StorageManager
 import android.system.Os
 import android.system.OsConstants
 import android.text.format.Formatter
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.DataInputStream
-import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -38,7 +35,8 @@ internal fun guestDisplayConfig(refreshRate: Float?) =
 
 internal data class LaunchReadiness(
     val runtimeAvailable: Boolean, val kvmIssue: String?, val gles: Int,
-    val imageBytes: Long?, val pageSize: Long, val avfIssue: String?, val gpu: GpuReport
+    val imageBytes: Long?, val pageSize: Long, val avfIssue: String?, val gpu: GpuReport,
+    val freeBytes: Long = 0L
 ) {
     val xnuIssue: String? get() = when {
         !runtimeAvailable -> "此构建未附带可执行的 ARM64 运行时。"
@@ -82,75 +80,22 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
 
     private fun findSystemImage(): File? =
         listOfNotNull(internalImage, context.getExternalFilesDir(null)?.resolve("system.apfs"))
-            .firstOrNull { candidate ->
-                candidate.isFile && runCatching {
-                    RandomAccessFile(candidate, "r").use { file ->
-                        val header = ByteArray(48)
-                        file.readFully(header)
-                        file.length() == expectedImageLength(header)
-                    }
-                }.getOrDefault(false)
-            }
+            .firstOrNull { ImageInstaller.installedSize(it) != null }
 
-    fun importSystemImage(uri: Uri, onProgress: (Long, Long) -> Unit = { _, _ -> }): Unit = synchronized(runtimeLock) {
+    private fun openImage(uri: Uri) =
+        checkNotNull(context.contentResolver.openInputStream(uri)) { "无法打开系统镜像。" }
+
+    internal fun inspectImage(uri: Uri): ImageInfo = ImageInstaller.inspect(openImage(uri))
+
+    internal fun importSystemImage(uri: Uri, plan: ImageInfo? = null, request: InstallRequest = InstallRequest(),
+                                   progress: (InstallProgress) -> Unit = {}): String = synchronized(runtimeLock) {
         Files.deleteIfExists(pendingImage.toPath())
-        try {
-            checkNotNull(context.contentResolver.openInputStream(uri)) { "无法打开系统镜像" }.use { input ->
-                val header = ByteArray(48)
-                try {
-                    DataInputStream(input).readFully(header)
-                } catch (e: EOFException) {
-                    throw IllegalArgumentException("镜像文件头不完整，需要至少 48 字节。", e)
-                }
-                val expectedLength = expectedImageLength(header)
-                val storage = context.getSystemService(StorageManager::class.java)
-                val available = try {
-                    storage.getAllocatableBytes(storage.getUuidForPath(context.filesDir))
-                } catch (_: IOException) {
-                    context.filesDir.usableSpace
-                }
-                check(expectedLength <= available) {
-                    "存储空间不足，导入需要 ${Formatter.formatFileSize(context, expectedLength)}，可用 ${Formatter.formatFileSize(context, available)}。"
-                }
-                onProgress(0, expectedLength)
-                pendingImage.outputStream().use { output ->
-                    output.write(header)
-                    var copied = header.size.toLong()
-                    var lastProgress = SystemClock.elapsedRealtime()
-                    val chunk = ByteArray(1024 * 1024)
-                    while (copied < expectedLength) {
-                        if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
-                        val count = input.read(chunk, 0, minOf(chunk.size.toLong(), expectedLength - copied).toInt())
-                        check(count > 0) { "系统镜像长度不完整，仅读取了 $copied / $expectedLength 字节。" }
-                        output.write(chunk, 0, count)
-                        copied += count
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - lastProgress >= 200 && copied < expectedLength) {
-                            onProgress(copied, expectedLength)
-                            lastProgress = now
-                        }
-                    }
-                    check(input.read() == -1) { "文件含有超出 APFS 声明长度的数据，请选择完整的原始系统镜像。" }
-                }
+        ImageInstaller.install(openImage(uri), internalImage, plan, request, { size ->
+            val available = context.filesDir.usableSpace
+            check(size <= available) {
+                "存储空间不足，安装需要 ${Formatter.formatFileSize(context, size)}，可用 ${Formatter.formatFileSize(context, available)}。"
             }
-            if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
-            Files.move(pendingImage.toPath(), internalImage.toPath(), StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING)
-        } finally {
-            pendingImage.delete()
-        }
-    }
-
-    private fun expectedImageLength(header: ByteArray): Long {
-        check(header.copyOfRange(32, 36).contentEquals("NXSB".toByteArray())) {
-            "请选择 APFS 系统镜像"
-        }
-        val buffer = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-        val blocks = buffer.getLong(40)
-        val blockSize = buffer.getInt(36)
-        check(blockSize in 4096..65536 && (blockSize and (blockSize - 1)) == 0 &&
-            blocks in 1..Long.MAX_VALUE / blockSize) { "APFS 镜像参数无效" }
-        return blocks * blockSize
+        }, progress)
     }
 
     fun stop() {
@@ -248,7 +193,8 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         val report = GpuProbe.checkDevice(gles)
         lastProbe = report
         return LaunchReadiness(
-            available(), kvmStatus(), gles, imageBytes, Os.sysconf(OsConstants._SC_PAGESIZE), VmTry.unavailable(context), report
+            available(), kvmStatus(), gles, imageBytes, Os.sysconf(OsConstants._SC_PAGESIZE), VmTry.unavailable(context), report,
+            context.filesDir.usableSpace
         )
     }
 
@@ -287,7 +233,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         onStatus(SessionStatus("正在计算系统镜像 SHA-256…"))
         val cancelled = { stopped || finishRequested }
         val state = try {
-            val image = SystemImage(file, cancelled)
+            val image = SystemImage(file, cancelled = cancelled)
             onStatus(SessionStatus(if (decision?.copyData == true) "正在复制旧版用户数据，原盘将保留…" else "正在准备 iOS 数据盘…"))
             QemuState(context.noBackupFilesDir.resolve("ios"), image, decision, cancelled)
         } catch (error: InterruptedIOException) {

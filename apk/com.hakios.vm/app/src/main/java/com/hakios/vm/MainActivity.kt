@@ -3,27 +3,27 @@ package com.hakios.vm
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.provider.OpenableColumns
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.provider.Settings
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.system.ErrnoException
 import android.system.OsConstants
-import android.text.format.Formatter
 import android.util.Log
 import android.view.KeyEvent
 import android.view.View
-import android.widget.Button
-import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
 import android.widget.Toast
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.util.zip.ZipException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -31,11 +31,13 @@ import java.util.concurrent.atomic.AtomicReference
 class MainActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var launcher: QemuLauncher
-    private lateinit var message: TextView
-    private lateinit var requirements: TextView
+    private lateinit var setup: SetupView
+    private data class Selection(val uri: Uri, val name: String, val info: ImageInfo)
+    private var selection: Selection? = null
+    private var request: InstallRequest? = null
+    private var unregisterBack: (() -> Unit)? = null
     private lateinit var display: ImageView
     private lateinit var screen: FrameLayout
-    private lateinit var forceSoftware: CheckBox
     private var softwareDisplay: SoftwareScanout? = null
     private var started = false
     private var gpuDisplay: GpuScanoutView? = null
@@ -43,14 +45,9 @@ class MainActivity : Activity() {
         private set
     internal lateinit var input: GuestInput
         private set
-    private lateinit var start: Button
-    private lateinit var importImage: Button
-    private lateinit var test: Button
-    private lateinit var compatibility: Button
-    private lateinit var avf: Button
     private var running = false
     private var showingIos = false
-    private var importing = false
+    private val importing get() = request != null
     private var checking = false
     private var readiness: LaunchReadiness? = null
     private val pendingFrame = AtomicReference<Bitmap?>()
@@ -75,42 +72,11 @@ class MainActivity : Activity() {
                 }
             }
         }
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val padding = (12 * resources.displayMetrics.density).toInt()
-            setPadding(padding, padding, padding, padding)
-        }
-        val controls = LinearLayout(this)
-        importImage = Button(this).apply { text = "导入镜像" }
-        start = Button(this).apply { setText(R.string.start_ios) }
-        controls.addView(importImage, LinearLayout.LayoutParams(0, -2, 1f))
-        controls.addView(start, LinearLayout.LayoutParams(0, -2, 1f))
-        test = Button(this).apply { setText(R.string.xnu_self_test) }
-        compatibility = Button(this).apply { text = "兼容性自检" }
-        avf = Button(this).apply { setText(R.string.avf_probe) }
-        message = TextView(this).apply {
-            textSize = 15f
-            setTextIsSelectable(true)
-            maxLines = 9
-            movementMethod = android.text.method.ScrollingMovementMethod.getInstance()
-        }
-        requirements = TextView(this).apply { textSize = 15f }
+        setup = SetupView(this)
         display = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
         screen = FrameLayout(this).apply {
             addView(this@MainActivity.display, FrameLayout.LayoutParams(-1, -1))
         }
-        forceSoftware = CheckBox(this).apply {
-            text = "使用软件渲染（较慢）"
-            setOnCheckedChangeListener { _, _ -> updateControls() }
-        }
-        column.addView(controls)
-        column.addView(test)
-        column.addView(compatibility)
-        column.addView(avf)
-        column.addView(forceSoftware)
-        column.addView(requirements)
-        column.addView(message)
-        val setup = ScrollView(this).apply { addView(column) }
         input = GuestInput(screen, display, launcher::touch) { guest.back() }
         guest = GuestSession(this, setup, screen, input::release, launcher::button,
             { paused ->
@@ -123,20 +89,25 @@ class MainActivity : Activity() {
         })
         updateControls()
 
-        importImage.setOnClickListener {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), imageRequest)
-        }
-        start.setOnClickListener { boot(true) }
-        test.setOnClickListener { boot(false) }
-        compatibility.setOnClickListener { refreshReadiness(true) }
-        avf.setOnClickListener { probeAvf() }
+        setup.choose.setOnClickListener { chooseImage() }
+        setup.secondary.setOnClickListener { if (selection != null) cancelInstall() else chooseImage() }
+        setup.install.setOnClickListener { selection?.let { install(it) } }
+        setup.cancel.setOnClickListener { cancelInstall() }
+        setup.forceSoftware.setOnCheckedChangeListener { _, _ -> updateControls() }
+        setup.start.setOnClickListener { boot(true) }
+        setup.test.setOnClickListener { boot(false) }
+        setup.compatibility.setOnClickListener { refreshReadiness(true) }
+        setup.avf.setOnClickListener { probeAvf() }
         screen.setOnTouchListener { _, event -> if (guest.interactive) input.send(event) else true }
     }
 
     @Deprecated("Android 12 back dispatch")
     override fun onBackPressed() {
-        if (guest.visibility == View.VISIBLE) guest.back() else super.onBackPressed()
+        when {
+            guest.visibility == View.VISIBLE -> guest.back()
+            selection != null || importing -> cancelInstall()
+            else -> super.onBackPressed()
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -169,12 +140,11 @@ class MainActivity : Activity() {
                     readiness = result.getOrNull()
                     result.onSuccess {
                         if (showDetails) {
-                            message.text = launcher.compatibility(it)
-                            message.scrollTo(0, 0)
+                            setup.status(launcher.compatibility(it))
                         }
                     }.onFailure {
                         Log.w("HakiOS", "Launch readiness check failed", it)
-                        message.text = "兼容性自检失败 · ${it.message ?: it.javaClass.simpleName}"
+                        setup.status("兼容性自检失败 · ${it.message ?: it.javaClass.simpleName}", true)
                     }
                     updateControls()
                 }
@@ -184,67 +154,113 @@ class MainActivity : Activity() {
 
     private fun updateControls() {
         val idle = !running && !importing && !checking
-        val state = readiness
-        val launchStatus = when {
-            checking -> "正在检查启动条件…"
-            state == null -> "尚未取得启动条件，请运行兼容性自检。"
-            else -> state.iosIssue ?: "启动条件已就绪。"
+        setup.update(readiness, idle, checking, selection?.info, selection?.name, importing, request?.cancelled == true)
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (selection == null && !importing) {
+                unregisterBack?.invoke()
+                unregisterBack = null
+            } else if (unregisterBack == null) {
+                val callback = OnBackInvokedCallback { cancelInstall() }
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+                unregisterBack = { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback) }
+            }
         }
-        val autoSoftware = state?.renderMode(false) == RenderMode.SOFTWARE
-        forceSoftware.visibility = if (autoSoftware) View.GONE else View.VISIBLE
-        forceSoftware.isEnabled = idle && state != null
-        val rendering = when {
-            checking || state == null || !state.runtimeAvailable -> null
-            autoSoftware -> "${state.gpu.issue.orEmpty()} 自动使用软件渲染，最高 30 帧/秒。"
-            forceSoftware.isChecked -> "软件渲染，最高 30 帧/秒。"
-            else -> "GPU 硬件加速"
-        }
-        requirements.text = listOfNotNull(launchStatus, rendering, state?.avfIssue).joinToString("\n")
-        importImage.isEnabled = idle && state?.runtimeAvailable == true
-        test.isEnabled = idle && state != null && state.xnuIssue == null
-        compatibility.isEnabled = idle
-        avf.isEnabled = idle && state != null && state.avfIssue == null
-        start.isEnabled = idle && state != null && state.iosIssue == null
     }
 
-    override fun onActivityResult(request: Int, result: Int, data: Intent?) {
-        super.onActivityResult(request, result, data)
-        if (request != imageRequest || result != RESULT_OK) return
+    private fun chooseImage() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), imageRequest)
+        } catch (_: ActivityNotFoundException) {
+            setup.status("没有找到系统文件选择器。", true)
+        }
+    }
+
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        super.onActivityResult(code, result, data)
+        if (code != imageRequest || result != RESULT_OK || importing || running) return
         val uri = data?.data ?: return
-        importing = true
-        updateControls()
-        message.text = "正在导入系统镜像…"
+        val job = beginInstall()
         executor.execute {
-            val resultText = try {
-                launcher.importSystemImage(uri) { copied, total ->
-                    runOnUiThread {
-                        if (!isDestroyed && importing) {
-                            message.text = getString(R.string.image_import_progress,
-                                Formatter.formatFileSize(this, copied), Formatter.formatFileSize(this, total))
+            val inspection = runCatching {
+                val name = runCatching {
+                    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    }
+                }.getOrNull() ?: uri.lastPathSegment ?: "system.apfs"
+                job.checkActive()
+                Selection(uri, name, launcher.inspectImage(uri))
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                request = null
+                if (job.cancelled) setup.status("已取消选择。")
+                else inspection.onSuccess { selection = it }.onFailure { showImportError(it) }
+                refreshReadiness()
+            }
+        }
+    }
+
+    private fun beginInstall(): InstallRequest {
+        val job = InstallRequest()
+        request = job
+        setup.status("")
+        updateControls()
+        return job
+    }
+
+    private fun cancelInstall() {
+        request?.cancel()
+        if (!importing) {
+            selection = null
+            setup.status("")
+        }
+        updateControls()
+    }
+
+    private fun install(selected: Selection) {
+        val job = beginInstall()
+        setup.report(InstallProgress(0, selected.info.bytes, false))
+        executor.execute {
+            var lastUpdate = 0L
+            val result = runCatching {
+                launcher.importSystemImage(selected.uri, selected.info, job) { value ->
+                    val now = SystemClock.elapsedRealtime()
+                    if (value.copied == 0L || now - lastUpdate >= 120) {
+                        lastUpdate = now
+                        runOnUiThread {
+                            if (!isDestroyed && request === job && !job.cancelled) setup.report(value)
                         }
                     }
                 }
-                "系统镜像已导入。"
-            } catch (error: Exception) {
-                Log.w("HakiOS", "System image import failed", error)
-                val reason = when {
-                    error is SecurityException -> "没有读取所选文件的权限，请重新选择。"
-                    generateSequence<Throwable>(error) { it.cause }.filterIsInstance<ErrnoException>()
-                        .any { it.errno == OsConstants.ENOSPC || it.errno == OsConstants.EDQUOT } -> "存储空间不足。"
-                    error is FileNotFoundException -> "无法打开所选文件，请检查文件是否仍然可用。"
-                    error is IOException -> "文件读写失败，请检查所选文件和可用空间。"
-                    else -> error.localizedMessage ?: "无法读取系统镜像。"
-                }
-                "导入失败：$reason"
             }
             runOnUiThread {
-                if (!isDestroyed) {
-                    importing = false
-                    message.text = resultText
-                    refreshReadiness()
-                }
+                if (isDestroyed) return@runOnUiThread
+                request = null
+                if (job.cancelled) {
+                    selection = null
+                    setup.status("已取消安装，原有镜像和数据保持不变。")
+                } else result.onSuccess {
+                    selection = null
+                    setup.status("写入校验通过 · SHA-256\n$it")
+                }.onFailure { showImportError(it) }
+                refreshReadiness()
             }
         }
+    }
+
+    private fun showImportError(error: Throwable) {
+        Log.w("HakiOS", "System image import failed", error)
+        val reason = when {
+            error is SecurityException -> "没有读取所选文件的权限，请重新选择。"
+            generateSequence(error) { it.cause }.filterIsInstance<ErrnoException>()
+                .any { it.errno == OsConstants.ENOSPC || it.errno == OsConstants.EDQUOT } -> "存储空间不足，请释放空间后重试。"
+            error is FileNotFoundException -> "无法打开所选文件，请重新选择。"
+            error is ZipException -> "压缩包损坏或格式不支持，请重新选择。"
+            error is IOException -> "文件读写失败，请检查所选文件和可用空间。"
+            else -> error.localizedMessage ?: "无法读取系统镜像。"
+        }
+        setup.status(reason, true)
     }
 
     private fun boot(ios: Boolean, decision: LegacyDecision? = null) {
@@ -253,9 +269,9 @@ class MainActivity : Activity() {
         running = true
         showingIos = ios
         updateControls()
-        if (ios) guest.enter() else message.text = "正在启动 XNU…"
+        if (ios) guest.enter() else setup.status("正在启动 XNU…")
         display.setImageDrawable(null)
-        val mode = checkNotNull(readiness).renderMode(forceSoftware.isChecked)
+        val mode = checkNotNull(readiness).renderMode(setup.forceSoftware.isChecked)
         if (ios && mode == RenderMode.GPU && gpuDisplay == null) {
             gpuDisplay = GpuScanoutView(this).apply {
                 visibility = View.INVISIBLE
@@ -286,7 +302,7 @@ class MainActivity : Activity() {
                 launcher.run(ios, mode, refreshRate, { status ->
                     runOnUiThread {
                         if (!isDestroyed && running) {
-                            if (ios) guest.update(status) else message.text = status.text
+                            if (ios) guest.update(status) else setup.status(status.text)
                         }
                     }
                 }, { frame ->
@@ -308,7 +324,7 @@ class MainActivity : Activity() {
         updateControls()
         executor.execute {
             val result = VmTry.run(applicationContext) { status ->
-                runOnUiThread { if (!isDestroyed) message.text = status }
+                runOnUiThread { if (!isDestroyed) setup.status(status) }
             }
             finishRun(result)
         }
@@ -326,7 +342,7 @@ class MainActivity : Activity() {
                 softwareDisplay = null
                 gpuDisplay?.attach(null)
                 display.setImageDrawable(null)
-                message.text = result
+                setup.status(result)
                 if (legacyImage == null || isFinishing) {
                     refreshReadiness()
                 } else {
@@ -336,8 +352,8 @@ class MainActivity : Activity() {
                         .setMessage("旧版仅记录了镜像 UUID 和大小，无法确认数据属于当前镜像（SHA-256 前 12 位 ${legacyImage.take(12)}）。仅在确认匹配时复制。两种选择都会保留旧盘。")
                         .setPositiveButton("复制旧数据") { _, _ -> boot(true, LegacyDecision(legacyImage, true)) }
                         .setNegativeButton("使用新盘") { _, _ -> boot(true, LegacyDecision(legacyImage, false)) }
-                        .setNeutralButton("取消") { _, _ -> message.text = "已取消启动，旧盘未改动。" }
-                        .setOnCancelListener { message.text = "已取消启动，旧盘未改动。" }
+                        .setNeutralButton("取消") { _, _ -> setup.status("已取消启动，旧盘未改动。") }
+                        .setOnCancelListener { setup.status("已取消启动，旧盘未改动。") }
                         .show()
                 }
             }
@@ -361,6 +377,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        request?.cancel()
+        unregisterBack?.invoke()
         softwareDisplay?.pause()
         gpuDisplay?.attach(null)
         display.removeCallbacks(renderFrame)

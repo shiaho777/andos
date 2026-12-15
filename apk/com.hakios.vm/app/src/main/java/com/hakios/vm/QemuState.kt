@@ -7,9 +7,9 @@ import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 
-private fun ByteArray.hex() = joinToString("") { "%02x".format(it.toInt() and 255) }
+internal fun ByteArray.hex() = joinToString("") { "%02x".format(it.toInt() and 255) }
 
-internal class SystemImage(val file: File, cancelled: () -> Boolean = { false }) {
+internal class SystemImage(val file: File, progress: ((Long) -> Unit)? = null, cancelled: () -> Boolean = { false }) {
     private val original = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
     val sha256: String
     val legacyName: String
@@ -27,6 +27,7 @@ internal class SystemImage(val file: File, cancelled: () -> Boolean = { false })
                 val count = source.read(buffer)
                 if (count < 0) break
                 hash.update(buffer, 0, count)
+                progress?.invoke(source.filePointer)
             }
             check(source.filePointer == original.size()) { "系统镜像长度已变化，请重试" }
         }

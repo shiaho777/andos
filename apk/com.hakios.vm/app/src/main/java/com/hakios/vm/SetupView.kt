@@ -1,0 +1,277 @@
+package com.hakios.vm
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.text.TextUtils
+import android.text.format.Formatter
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+
+internal class SetupView(private val activity: Activity) : ScrollView(activity) {
+    private val primary = 0xffb8d6ff.toInt()
+    private val muted = 0xffaebbd0.toInt()
+    private val green = 0xff88e1c2.toInt()
+    private val amber = 0xffffcc8a.toInt()
+    private val panel = 0xff191f2b.toInt()
+    private val column = vertical()
+    private val steps = LinearLayout(context)
+    private val title = label(26f, Color.WHITE, true)
+    private val guide = label(15f, muted)
+    private val file = label(16f, Color.WHITE, true)
+    private val details = label(14f, muted)
+    private val meter = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
+    private val progress = label(14f, primary)
+    private val notice = label(14f, amber)
+    private val device = vertical()
+    private val virtualization = field("硬件虚拟化")
+    private val graphics = field("图形输出")
+    private val storage = field("可用空间")
+    private val controls = vertical()
+    private val advanced = action("高级选项  ﹀")
+    val choose = action("选择镜像文件", true)
+    val install = action("确认安装", true)
+    val start = action(context.getString(R.string.start_ios), true)
+    val secondary = action("更换镜像")
+    val cancel = action("取消安装")
+    val test = action(context.getString(R.string.xnu_self_test))
+    val compatibility = action("兼容性自检")
+    val avf = action(context.getString(R.string.avf_probe))
+    val forceSoftware = CheckBox(context).apply {
+        text = "使用软件渲染（较慢）"
+        setTextColor(Color.WHITE)
+        buttonTintList = ColorStateList.valueOf(primary)
+    }
+    val message = label(14f, muted).apply { setTextIsSelectable(true) }
+
+    init {
+        setBackgroundColor(0xff0d111a.toInt())
+        isFillViewport = true
+        addView(column)
+        column.setPadding(dp(22), dp(22), dp(22), dp(28))
+        val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(object : View(context) {
+            private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+            private val layer = Path().apply {
+                moveTo(21f, 2f)
+                lineTo(41f, 12f)
+                lineTo(21f, 22f)
+                lineTo(1f, 12f)
+                close()
+            }
+            override fun onDraw(canvas: Canvas) {
+                canvas.scale(width / 42f, height / 42f)
+                for (i in 2 downTo 0) {
+                    canvas.save()
+                    canvas.translate(0f, i * 9f)
+                    ink.color = when (i) {
+                        2 -> 0xff3863bf.toInt()
+                        1 -> 0xff74aaff.toInt()
+                        else -> 0xffc1e2ff.toInt()
+                    }
+                    canvas.drawPath(layer, ink)
+                    canvas.restore()
+                }
+            }
+        }, dp(42), dp(42))
+        val brand = vertical().apply {
+            addView(label(21f, Color.WHITE, true).apply { text = "HakiOS" })
+            addView(label(13f, muted).apply { text = "iOS 16.5  ·  iPhone X" })
+        }
+        header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
+        header.addView(action("帮助").apply {
+            setOnClickListener {
+                AlertDialog.Builder(activity).setTitle("准备系统镜像")
+                    .setMessage("在电脑上按项目说明运行 make fetch 和 make images，将 userland/system.apfs 传到手机。也可以用 GZIP 压缩，或制作仅含 system.apfs 的 ZIP。\n\n应用会在手机上解压并校验镜像。原始 IPSW、DMG 和 IPA 不能直接安装。请使用你有权使用的镜像。\n\n安装后，启动 iOS 仍需要系统允许应用使用 KVM。")
+                    .setPositiveButton("知道了", null).show()
+            }
+        })
+        column.addView(header)
+        for (text in listOf("选择镜像", "确认安装", "完成")) {
+            steps.addView(label(13f, muted, true).apply {
+                this.text = text
+                gravity = Gravity.CENTER
+                setPadding(0, dp(9), 0, dp(9))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        steps.background = shape(panel, 14)
+        steps.setPadding(dp(4), dp(4), dp(4), dp(4))
+        column.addView(steps, row(28))
+        column.addView(title, row(26))
+        column.addView(guide, row(8))
+        file.ellipsize = TextUtils.TruncateAt.MIDDLE
+        file.maxLines = 1
+        column.addView(file, row(16))
+        column.addView(details, row(4))
+        meter.max = 1000
+        meter.progressTintList = ColorStateList.valueOf(primary)
+        column.addView(meter, row(14))
+        column.addView(progress, row(6))
+        for (button in listOf(choose, install, start, secondary, cancel)) column.addView(button, row(12))
+        column.addView(notice, row(12))
+        column.addView(message, row(12))
+        column.addView(label(14f, muted, true).apply { text = "设备检查" }, row(26))
+        device.background = shape(panel, 18)
+        device.setPadding(dp(16), dp(6), dp(16), dp(6))
+        column.addView(device, row(10))
+        column.addView(advanced, row(12))
+        advanced.setOnClickListener {
+            controls.visibility = if (controls.visibility == VISIBLE) GONE else VISIBLE
+            advanced.text = if (controls.visibility == VISIBLE) "收起高级选项" else "高级选项  ﹀"
+            if (controls.visibility == VISIBLE) post { fullScroll(FOCUS_DOWN) }
+        }
+        controls.visibility = GONE
+        for (view in listOf(forceSoftware, compatibility, test, avf)) controls.addView(view, row(8))
+        column.addView(controls)
+        message.visibility = GONE
+    }
+
+    private fun vertical() = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private fun dp(n: Int) = (resources.displayMetrics.density * n + .5f).toInt()
+    private fun row(gap: Int) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(gap) }
+    private fun shape(color: Int, radius: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+    }
+
+    private fun label(size: Float, color: Int, bold: Boolean = false) = TextView(context).apply {
+        setTextColor(color)
+        textSize = size
+        setLineSpacing(0f, 1.12f)
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private fun field(name: String): TextView {
+        val line = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(44)
+        }
+        line.addView(label(14f, muted).apply { text = name }, LinearLayout.LayoutParams(0, -2, 1f))
+        val value = label(14f, Color.WHITE, true).apply { gravity = Gravity.END }
+        line.addView(value, LinearLayout.LayoutParams(0, -2, 1f))
+        device.addView(line)
+        return value
+    }
+
+    private fun action(name: String, prominent: Boolean = false) = Button(context).apply {
+        text = name
+        textSize = if (prominent) 16f else 14f
+        minWidth = 0
+        minHeight = dp(if (prominent) 54 else 48)
+        setPadding(dp(16), dp(8), dp(16), dp(8))
+        isAllCaps = false
+        setTextColor(if (prominent) 0xff0d2443.toInt() else primary)
+        background = RippleDrawable(ColorStateList.valueOf(0x33ffffff), shape(if (prominent) primary else panel, 15), null)
+    }
+
+    fun status(text: String, error: Boolean = false) {
+        message.text = text
+        message.setTextColor(if (error) amber else muted)
+        message.visibility = if (text.isBlank()) GONE else VISIBLE
+        scrollTo(0, 0)
+    }
+
+    fun update(state: LaunchReadiness?, idle: Boolean, checking: Boolean, selection: ImageInfo?,
+               filename: String?, busy: Boolean, cancelling: Boolean) {
+        val hasImage = state?.imageBytes != null
+        val ready = hasImage && selection == null && !busy
+        val reviewing = selection != null && !busy
+        val enough = selection == null || selection.bytes <= (state?.freeBytes ?: 0)
+        val stage = if (ready) 2 else if (selection != null) 1 else 0
+        for (index in 0..2) {
+            val item = steps.getChildAt(index) as TextView
+            item.background = if (index == stage) shape(0xff304565.toInt(), 11) else null
+            item.setTextColor(when {
+                index == stage -> Color.WHITE
+                index < stage -> green
+                else -> muted
+            })
+            item.isSelected = index == stage
+        }
+        title.text = when {
+            cancelling -> "正在取消"
+            busy && selection == null -> "正在检查镜像"
+            busy -> "正在安装"
+            reviewing -> if (hasImage) "替换系统镜像" else "确认系统镜像"
+            ready -> "系统已安装"
+            checking -> "正在检查设备"
+            else -> "安装 iOS"
+        }
+        guide.text = when {
+            cancelling -> "正在清理临时文件。"
+            busy -> "请保持应用运行，完成后会自动校验。"
+            reviewing && hasImage -> "安装成功后会替换当前镜像。原有用户数据盘将保留，重新安装相同镜像即可继续使用。"
+            reviewing -> "安装到应用的私有存储，源文件将保留。"
+            ready -> "system.apfs  ·  ${size(checkNotNull(state?.imageBytes))}"
+            else -> "选择 HakiOS 构建的 system.apfs，或它的 ZIP、GZIP 压缩包。"
+        }
+        file.visibility = if (filename != null) VISIBLE else GONE
+        file.text = filename
+        details.visibility = if (selection != null) VISIBLE else GONE
+        details.text = selection?.let { "${it.format}  ·  安装需要 ${size(it.bytes)}" }
+        meter.visibility = if (busy) VISIBLE else GONE
+        meter.isIndeterminate = selection == null || cancelling
+        progress.visibility = if (busy && selection != null && !cancelling) VISIBLE else GONE
+        choose.visibility = if (!ready && selection == null && !busy) VISIBLE else GONE
+        choose.isEnabled = idle && state?.runtimeAvailable == true
+        install.visibility = if (reviewing) VISIBLE else GONE
+        install.isEnabled = idle && enough
+        install.text = if (hasImage) "确认替换" else "开始安装"
+        start.visibility = if (ready) VISIBLE else GONE
+        start.isEnabled = idle && state != null && state.iosIssue == null
+        secondary.visibility = if (ready || reviewing) VISIBLE else GONE
+        secondary.isEnabled = idle
+        secondary.text = if (ready) "更换镜像" else "返回"
+        cancel.visibility = if (busy) VISIBLE else GONE
+        cancel.isEnabled = !cancelling
+        notice.text = when {
+            !enough -> "存储空间不足，请释放空间后重试。"
+            state == null && !checking -> "未能检查设备，请在高级选项中重新自检。"
+            state?.runtimeAvailable == false -> state.xnuIssue
+            state?.kvmIssue != null -> if (ready) "启动 iOS 需要 KVM。请在高级选项中查看自检结果。"
+                else "这台设备暂时无法使用 KVM，可以安装镜像，但无法启动 iOS。"
+            state != null && state.renderMode(false) == RenderMode.SOFTWARE -> "图形自检未找到可用的硬件加速，将使用软件渲染。"
+            else -> null
+        }
+        notice.visibility = if (notice.text.isNullOrBlank() || busy) GONE else VISIBLE
+        virtualization.text = when {
+            state == null -> "—"
+            state.kvmIssue == null -> "KVM 可用"
+            else -> "KVM 不可用"
+        }
+        virtualization.setTextColor(if (state == null) muted else if (state.kvmIssue == null) green else amber)
+        graphics.text = state?.renderMode(forceSoftware.isChecked)?.label ?: "—"
+        storage.text = state?.let { size(it.freeBytes) } ?: "—"
+        forceSoftware.visibility = if (state?.renderMode(false) == RenderMode.GPU) VISIBLE else GONE
+        forceSoftware.isEnabled = idle
+        test.isEnabled = idle && state != null && state.xnuIssue == null && !reviewing
+        compatibility.isEnabled = idle
+        avf.isEnabled = idle && state != null && state.avfIssue == null && !reviewing
+        for (button in listOf(choose, install, start, secondary, cancel, compatibility, test, avf)) {
+            button.alpha = if (button.isEnabled) 1f else .48f
+        }
+    }
+
+    fun report(value: InstallProgress) {
+        val fraction = value.copied.toDouble() / value.total
+        val fractionTotal = (if (value.verifying) 0.5 else 0.0) + fraction * 0.5
+        meter.progress = (fractionTotal * meter.max).toInt()
+        val stage = if (value.verifying) "校验 SHA-256" else "写入镜像"
+        progress.text = "总进度 ${(fractionTotal * 100).toInt()}%  ·  $stage\n${size(value.copied)} / ${size(value.total)}"
+    }
+
+    private fun size(bytes: Long) = Formatter.formatFileSize(context, bytes)
+}
