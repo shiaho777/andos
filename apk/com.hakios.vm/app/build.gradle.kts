@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+}
+
 val qemuRuntime = providers.gradleProperty("hakiosQemuRuntime").map { file(it) }
 val guestGpuRegistry = providers.gradleProperty("hakiosGuestGpuRegistry").map { file(it) }
 val guestTiming = providers.gradleProperty("hakiosGuestTiming").map { it.toBoolean() }.orElse(false)

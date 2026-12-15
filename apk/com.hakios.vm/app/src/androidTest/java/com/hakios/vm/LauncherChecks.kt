@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.net.Uri
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
@@ -54,6 +55,27 @@ internal fun verifyLauncherChecks(context: Context) {
         pending.writeBytes(headerFixture.copyOf(256))
         check(launcher.readiness().imageBytes == 4096L)
         check(!pending.exists() && installed.readBytes().contentEquals(headerFixture))
+        val disks = File(directory, "disks")
+        val firstImage = SystemImage(installed)
+        val first = QemuState(disks, firstImage)
+        RandomAccessFile(first.disk, "rw").use {
+            it.seek(4096)
+            it.write(37)
+        }
+        source.writeBytes(headerFixture.copyOf().apply { this[lastIndex] = 1 })
+        launcher.importSystemImage(uri)
+        val secondImage = SystemImage(installed)
+        check(firstImage.legacyName == secondImage.legacyName)
+        val second = QemuState(disks, secondImage)
+        check(first.disk != second.disk)
+        fun readData(state: QemuState) = RandomAccessFile(state.disk, "r").use {
+            it.seek(4096)
+            it.readUnsignedByte()
+        }
+        check(readData(second) == 0)
+        source.writeBytes(headerFixture)
+        launcher.importSystemImage(uri)
+        check(readData(QemuState(disks, SystemImage(installed))) == 37)
     } finally {
         directory.deleteRecursively()
     }

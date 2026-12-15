@@ -2,6 +2,7 @@ package com.hakios.vm
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.os.SystemClock
 import android.provider.Settings
@@ -250,7 +251,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun boot(ios: Boolean) {
+    private fun boot(ios: Boolean, decision: LegacyDecision? = null) {
         lastGuestTap = -1
         launcher.prepare()
         running = true
@@ -286,7 +287,10 @@ class MainActivity : Activity() {
                 }, { frame ->
                     pendingFrame.set(frame)
                     if (frameScheduled.compareAndSet(false, true)) display.postOnAnimation(renderFrame)
-                }, onScanout)
+                }, onScanout, decision)
+            } catch (legacy: LegacyStateFound) {
+                finishRun("请选择如何处理旧版数据盘。", legacy.sha256)
+                return@execute
             } catch (error: Exception) {
                 "启动失败：${error.message}"
             }
@@ -305,7 +309,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun finishRun(result: String) {
+    private fun finishRun(result: String, legacyImage: String? = null) {
         runOnUiThread {
             if (!isDestroyed) {
                 running = false
@@ -319,7 +323,19 @@ class MainActivity : Activity() {
                 gpuDisplay?.attach(null)
                 display.setImageDrawable(null)
                 message.text = result
-                refreshReadiness()
+                if (legacyImage == null || isFinishing) {
+                    refreshReadiness()
+                } else {
+                    updateControls()
+                    AlertDialog.Builder(this)
+                        .setTitle("发现旧版 iOS 数据盘")
+                        .setMessage("旧版仅记录了镜像 UUID 和大小，无法确认数据属于当前镜像（SHA-256 前 12 位 ${legacyImage.take(12)}）。仅在确认匹配时复制。两种选择都会保留旧盘。")
+                        .setPositiveButton("复制旧数据") { _, _ -> boot(true, LegacyDecision(legacyImage, true)) }
+                        .setNegativeButton("使用新盘") { _, _ -> boot(true, LegacyDecision(legacyImage, false)) }
+                        .setNeutralButton("取消") { _, _ -> message.text = "已取消启动，旧盘未改动。" }
+                        .setOnCancelListener { message.text = "已取消启动，旧盘未改动。" }
+                        .show()
+                }
             }
         }
     }

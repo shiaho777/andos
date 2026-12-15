@@ -87,7 +87,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 }.getOrDefault(false)
             }
 
-    fun importSystemImage(uri: Uri, onProgress: (Long, Long) -> Unit = { _, _ -> }): Unit = synchronized(imageImportLock) {
+    fun importSystemImage(uri: Uri, onProgress: (Long, Long) -> Unit = { _, _ -> }): Unit = synchronized(runtimeLock) {
         Files.deleteIfExists(pendingImage.toPath())
         try {
             checkNotNull(context.contentResolver.openInputStream(uri)) { "无法打开系统镜像" }.use { input ->
@@ -233,7 +233,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     }
 
     internal fun readiness(): LaunchReadiness {
-        val imageBytes = synchronized(imageImportLock) {
+        val imageBytes = synchronized(runtimeLock) {
             if (pendingImage.exists() && !pendingImage.delete()) Log.w("HakiOS", "Could not remove interrupted image import")
             findSystemImage()?.length()
         }
@@ -271,13 +271,26 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     }
 
     internal fun run(ios: Boolean, refreshRate: Float?, onStatus: (String) -> Unit, onFrame: (Bitmap) -> Unit,
-                     onScanout: ((SharedScanout?) -> Unit)? = null): String = synchronized(runtimeLock) {
+                     onScanout: ((SharedScanout?) -> Unit)? = null, decision: LegacyDecision? = null): String = synchronized(runtimeLock) {
         kvmStatus()?.let { return@synchronized "当前 Android 未向本应用提供可用的 KVM 硬件加速，无法启动。\n$it" }
-        if (!ios) return@synchronized runGuest(false, false, null, onStatus, onFrame, null)
+        if (!ios) return@synchronized runGuest(null, false, null, onStatus, onFrame, null)
         if (!BuildConfig.GUEST_GPU || onScanout == null) {
             return@synchronized "启动 iOS 需要 GPU 命令翻译组件和 OpenGL ES 3。"
         }
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
+        val file = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像" }
+        onStatus("正在计算系统镜像 SHA-256…")
+        val cancelled = { stopped || finishRequested }
+        val state = try {
+            val image = SystemImage(file, cancelled)
+            onStatus(if (decision?.copyData == true) "正在复制旧版用户数据，原盘将保留…" else "正在准备 iOS 数据盘…")
+            QemuState(context.noBackupFilesDir.resolve("ios"), image, decision, cancelled)
+        } catch (error: InterruptedIOException) {
+            if (cancelled()) return@synchronized "已停止"
+            throw error
+        }
+        if (cancelled()) return@synchronized "已停止"
+        onStatus("正在启动 iOS…")
         WifiRoute(context, directory).use { route ->
             val attach: (SharedScanout?) -> Unit = { frame ->
                 route.attach(frame)
@@ -285,26 +298,26 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             }
             HostDns(route::activeNetwork).use { dns ->
                 try {
-                    runWithSystemDisk(true, dns.port, refreshRate, onStatus, onFrame, attach)
+                    runWithSystemDisk(state, true, dns.port, refreshRate, onStatus, onFrame, attach)
                 } catch (failure: SystemDiskMappingUnavailable) {
                     Log.w("HakiOS", "Mapped system disk unavailable, retrying with the block device", failure.cause)
-                    runWithSystemDisk(false, dns.port, refreshRate, onStatus, onFrame, attach)
+                    runWithSystemDisk(state, false, dns.port, refreshRate, onStatus, onFrame, attach)
                 }
             }
         }
     }
 
-    private fun runWithSystemDisk(mapSystemDisk: Boolean, dnsPort: Int, refreshRate: Float?, onStatus: (String) -> Unit, onFrame: (Bitmap) -> Unit,
+    private fun runWithSystemDisk(state: QemuState, mapSystemDisk: Boolean, dnsPort: Int, refreshRate: Float?, onStatus: (String) -> Unit, onFrame: (Bitmap) -> Unit,
                                   onScanout: (SharedScanout?) -> Unit): String {
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         val ramBytes = SCANOUT_MIB.toLong() shl 20
         check(directory.usableSpace >= ramBytes) { "没有足够的空间建立 GPU 共享内存" }
         return SharedRam(directory, ramBytes).use {
-            runGuest(true, mapSystemDisk, it, onStatus, onFrame, onScanout, dnsPort, refreshRate)
+            runGuest(state, mapSystemDisk, it, onStatus, onFrame, onScanout, dnsPort, refreshRate)
         }
     }
 
-    private fun runGuest(ios: Boolean, mapSystemDisk: Boolean, sharedRam: SharedRam?, onStatus: (String) -> Unit,
+    private fun runGuest(state: QemuState?, mapSystemDisk: Boolean, sharedRam: SharedRam?, onStatus: (String) -> Unit,
                          onFrame: (Bitmap) -> Unit, onScanout: ((SharedScanout?) -> Unit)?, dnsPort: Int = 0,
                          refreshRate: Float? = null): String {
         if (stopped) return "已停止"
@@ -319,7 +332,8 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         screenshot.delete()
         socket.delete()
         gpuSocket?.delete()
-        val systemImage = if (ios) checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像" } else null
+        val ios = state != null
+        val systemImage = state?.image?.file
         val assets = prepareAssets(directory, ios)
         if (stopped) return "已停止"
         val systemImageBytes = systemImage?.length() ?: 0L
@@ -340,8 +354,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         if (gpuSocket != null) args.addAll(listOf(
             "-chardev", "socket,id=gpuevent,path=${gpuSocket.name},server=on,wait=off",
             "-serial", "chardev:gpuevent"))
-        val state = if (systemImage != null) {
-            val data = QemuState(context.noBackupFilesDir.resolve("ios"), systemImage)
+        if (state != null && systemImage != null) {
             guestDisplayConfig(refreshRate)?.let { args.addAll(listOf("-fw_cfg", it)) }
             args.addAll(listOf("-audiodev", "none,id=snd", "-vnc", "unix:display.sock,audiodev=snd",
                 "-global", "virtio-mmio.force-legacy=false",
@@ -351,7 +364,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 "-blockdev", "driver=raw,file=sysfile,node-name=ios,read-only=on",
                 "-object", "iothread,id=system-io",
                 "-device", "virtio-blk-device,drive=ios,iothread=system-io",
-                "-drive", "file=${data.disk.absolutePath},format=raw,if=none,id=userdata",
+                "-drive", "file=${state.disk.absolutePath},format=raw,if=none,id=userdata",
                 "-device", "virtio-blk-device,drive=userdata,iothread=system-io",
                 "-netdev", "user,id=net0,ipv4=on,ipv6=on,ipv6-prefix=fd48:616b:696f::,ipv6-prefixlen=64,ipv6-host=fd48:616b:696f::2",
                 "-device", "virtio-net-device,netdev=net0",
@@ -371,8 +384,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                     "-device", "nvdimm,memdev=system-map,id=system-disk,unarmed=on,addr=$MAPPED_DISK_ADDRESS",
                     "-fw_cfg", "name=opt/hakios/system-disk,file=system-map.bin"))
             }
-            data
-        } else null
+        }
 
         if (stopped) return "已停止"
         if (sharedRam != null) args.addAll(listOf(
@@ -381,6 +393,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             "-object", "memory-backend-ram,id=guest-ram,size=${RAM_MIB - SCANOUT_MIB}M",
             "-numa", "node,nodeid=0,memdev=scanout-ram",
             "-numa", "node,nodeid=1,memdev=guest-ram,cpus=0-${cpus - 1}"))
+        state?.image?.checkUnchanged()
         val vm = ProcessBuilder(args).directory(directory).redirectError(errors).apply {
             environment()["LD_LIBRARY_PATH"] = executable.parentFile!!.absolutePath
             environment()["TMPDIR"] = directory.absolutePath
@@ -766,7 +779,6 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
 
     private companion object {
         val runtimeLock = Any()
-        val imageImportLock = Any()
         const val MAPPED_DISK_ADDRESS = 0x100000000L
         const val MAX_MAPPED_DISK_BYTES = 5L * 1024 * 1024 * 1024
         const val RAM_MIB = 2304
