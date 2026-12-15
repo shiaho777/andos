@@ -459,13 +459,14 @@ def verify_android(out, pipelines=False):
         for code in (551, 553, 555):
             expected.append(f"reims: XR sRGB {code} fetch verified across 1024 pixels")
             expected.append(f"reims: XR sRGB {code} linear sample and compute read verified across 1024 pixels")
+            expected.append(f"reims: XR sRGB {code} mip count 7 verified 4096 compute and 2048 fragment samples")
         for code in (551, 553):
             for suffix in ("Xm_A2Xghfc", "Xmw_A3Xghfc"):
                 expected.append(f"reims: QuartzCore generic pipeline created: P0{code}{suffix}")
         if (any(results.count(line) != 1 for line in expected) or "pipeline refused:" in host or
                 "rt-refused-gap" in host or "rt-refused-metal" in host or "rt-refused-translation" in host):
             raise RuntimeError(f"Metal pipeline library verification failed, see {out}")
-        print("Verified 1101 descriptors, RGB444, five-input XR and XR sRGB fetch, sampling and compute reads, "
+        print("Verified 1101 descriptors, RGB444, five-input XR and XR sRGB fetch, trilinear sampling and compute reads, "
               f"{states} QuartzCore generic states and {misses} fallbacks")
     verify_panels(out, results)
     layouts = re.findall(r"reims host (size=\d+ alignment=\d+)", host)
@@ -524,7 +525,7 @@ def verify_android(out, pipelines=False):
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+)", host)
     sequences = [1, 1, 2, 3, 1, 2, 3, 2, 3]
     if pipelines:
-        sequences.extend(range(4, 13))
+        sequences.extend(range(4, 16))
     if len({c[0] for c in completions}) != len(sequences) or [c[1:] for c in completions] != [
             (str(i), "0", "0") for i in sequences]:
         raise RuntimeError(f"Unexpected command completions {completions}, see {log}")

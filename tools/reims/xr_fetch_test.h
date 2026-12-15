@@ -1,4 +1,4 @@
-#include <math.h>
+#include "xr_mip_test.h"
 
 static float xrChannel(unsigned code, unsigned x, unsigned y, unsigned lane)
 {
@@ -156,6 +156,7 @@ static BOOL checkXRFetch(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     const unsigned formats[] = {550, 551, 553, 555};
     for (unsigned i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i) {
         if (!checkXRFormat(queue, library, xr, formats[i])) return NO;
+        if (formats[i] != 550 && !checkXRMips(queue, library, xr, formats[i], 7)) return NO;
     }
     return YES;
 }

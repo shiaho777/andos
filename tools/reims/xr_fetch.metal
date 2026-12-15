@@ -55,3 +55,33 @@ kernel void hakios_read_xr(texture2d<float, access::read> first [[texture(0)]],
     float4 color = lane < 4 ? first.read(p) : second.read(p);
     values[index] = color[lane & 3];
 }
+
+fragment float4 hakios_paint_mip(float4 position [[position]], constant uint &mip [[buffer(0)]])
+{
+    return float4(uint(position.x) & 1, uint(position.y) & 1, mip & 1, (mip >> 1) & 1);
+}
+
+static float2 mipCoord(uint i)
+{
+    return float2(i % 17, (i * 7) % 17) / 16.0f;
+}
+
+static float mipLod(uint i)
+{
+    return float(i % 1024) / 128.0f - 1.0f - (i >= 1024 ? 0x1p-12f : 0.0f);
+}
+
+kernel void hakios_sample_mip(texture2d<float> image [[texture(0)]], sampler bound [[sampler(0)]],
+                             device float4 *values [[buffer(0)]], uint i [[thread_position_in_grid]])
+{
+    constexpr sampler trilinear(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
+    values[i] = image.sample(trilinear, mipCoord(i), level(mipLod(i)));
+    values[i + 2048] = image.sample(bound, mipCoord(i), level(mipLod(i)));
+}
+
+fragment float hakios_draw_mip(float4 position [[position]], texture2d<float> image [[texture(0)]],
+                               sampler bound [[sampler(0)]])
+{
+    uint i = uint(position.x) + 64 * uint(position.y);
+    return image.sample(bound, mipCoord(i), level(mipLod(i)))[i & 3];
+}

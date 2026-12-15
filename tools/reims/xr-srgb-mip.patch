@@ -1,0 +1,237 @@
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index 7ae14c3..2730d99 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -2230,2 +2230,9 @@ impl Parameters {
+                 }
++                FieldValue::SamplerLodClamps(slot) => {
++                    let clamps = samplers
++                        .get(slot as usize)
++                        .and_then(Option::as_ref)
++                        .map_or([0; 8], |sampler| sampler.lod_clamps());
++                    bytes[at..at + 8].copy_from_slice(&clamps);
++                }
+                 FieldValue::SamplerId(slot) => {
+diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
+index 155014c..c3f0411 100644
+--- a/crates/metal2vulkan-runtime/src/pipeline.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline.rs
+@@ -1029,2 +1029,3 @@ pub(crate) enum FieldValue {
+     SamplerId(u32),
++    SamplerLodClamps(u32),
+     /// A `u32`: the channel widths of the texture bound at the slot, as an integer write
+@@ -2047,2 +2048,10 @@ pub(crate) fn interface(
+                 },
++                (
++                    PushField::SamplerLodClamps(SlotRef {
++                        stage: Stage::Kernel,
++                        class: SlotClass::Sampler,
++                        index,
++                    }),
++                    _,
++                ) => FieldValue::SamplerLodClamps(index),
+                 (
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index a44c7b9..5a702e9 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -1626,2 +1626,10 @@ fn draws(
+                 }
++                PushField::SamplerLodClamps(SlotRef {
++                    stage,
++                    class: SlotClass::Sampler,
++                    index,
++                }) => {
++                    fields.push((offset, table(stage)?, FieldValue::SamplerLodClamps(index)));
++                    continue;
++                }
+                 PushField::TextureIntegerChannels(SlotRef {
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index ead7144..946bdf8 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -6801,2 +6801,10 @@ fn fill_push(
+             }
++            FieldValue::SamplerLodClamps(slot) => {
++                let clamps = tables
++                    .samplers
++                    .get(slot as usize)
++                    .and_then(Option::as_ref)
++                    .map_or([0; 8], |sampler| sampler.lod_clamps());
++                bytes[at..at + 8].copy_from_slice(&clamps);
++            }
+             FieldValue::SamplerId(slot) => {
+diff --git a/crates/metal2vulkan-runtime/src/sampler.rs b/crates/metal2vulkan-runtime/src/sampler.rs
+index d1575f4..f2f46bc 100644
+--- a/crates/metal2vulkan-runtime/src/sampler.rs
++++ b/crates/metal2vulkan-runtime/src/sampler.rs
+@@ -193,2 +193,10 @@ enum Kind {
+ impl SamplerInner {
++    pub(crate) fn lod_clamps(&self) -> [u8; 8] {
++        let d = &self.descriptor;
++        let mut bytes = [0; 8];
++        bytes[..4].copy_from_slice(&d.lod_min_clamp.to_le_bytes());
++        bytes[4..].copy_from_slice(&d.lod_max_clamp.to_le_bytes());
++        bytes
++    }
++
+     /// [`SamplerState::gpu_resource_id`], of the state itself.
+diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
+index b10a38e..f320709 100644
+--- a/crates/metal2vulkan/src/cache/codec.rs
++++ b/crates/metal2vulkan/src/cache/codec.rs
+@@ -894,2 +894,3 @@ codec_enum! {
+         FetchedPlane { color },
++        SamplerLodClamps(f0),
+     }
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 534313e..5a7eeb2 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -62,3 +62,3 @@ mod tests;
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2469;
++pub const SEMANTICS_VERSION: u32 = 2470;
+
+diff --git a/crates/metal2vulkan/src/lower/push.rs b/crates/metal2vulkan/src/lower/push.rs
+index 97ec232..9b25352 100644
+--- a/crates/metal2vulkan/src/lower/push.rs
++++ b/crates/metal2vulkan/src/lower/push.rs
+@@ -180,3 +180,3 @@ pub const fn shape(f: PushField) -> FieldShape {
+         // `shaderInt64`.
+-        PushField::SlotGuestBase(_) => FieldShape::UVec2,
++        PushField::SlotGuestBase(_) | PushField::SamplerLodClamps(_) => FieldShape::UVec2,
+         // Region base `xyz` and grid `xyz`, one 4-vector each (`w` unused); a stage-in region's
+diff --git a/crates/metal2vulkan/src/lower/sampler/extended.rs b/crates/metal2vulkan/src/lower/sampler/extended.rs
+index 46fe47d..1d8d432 100644
+--- a/crates/metal2vulkan/src/lower/sampler/extended.rs
++++ b/crates/metal2vulkan/src/lower/sampler/extended.rs
+@@ -838,17 +838,19 @@ fn levels(
+     let last_f = fb.convert(ConvOp::ConvertUToF, last, t.f32_)?;
+-    // A linear mip filter's two levels and the next one's weight: the level clamped into the
+-    // sampler's clamp `[min, max]` (`None`: no maximum) and the texture's levels, in `f32`, its
+-    // floor and fraction.
+     let pair = |fb: &mut FunctionBuilder<'_>, (min, max): (SValue, Option<SValue>)| -> BResult<_> {
+-        let h = fb.glsl(GlslOp::NMax, &[x, min])?;
+-        let h = match max {
+-            Some(max) => fb.glsl(GlslOp::NMin, &[h, max])?,
+-            None => h,
++        let (l, w) = if r.form.srgb() {
++            super::level::clamped_on_grid(fb, x, (min, max), last_f)?
++        } else {
++            let h = fb.glsl(GlslOp::NMax, &[x, min])?;
++            let h = match max {
++                Some(max) => fb.glsl(GlslOp::NMin, &[h, max])?,
++                None => h,
++            };
++            let zero = scalar(fb, t.f32_, 0)?;
++            let zero = value(fb, zero)?;
++            let h = fb.glsl(GlslOp::NMax, &[h, zero])?;
++            let h = fb.glsl(GlslOp::NMin, &[h, last_f])?;
++            let l = fb.glsl(GlslOp::Floor, &[h])?;
++            let w = fb.binary(BinOp::FSub, h, l)?;
++            (l, w)
+         };
+-        let zero = scalar(fb, t.f32_, 0)?;
+-        let zero = value(fb, zero)?;
+-        let h = fb.glsl(GlslOp::NMax, &[h, zero])?;
+-        let h = fb.glsl(GlslOp::NMin, &[h, last_f])?;
+-        let l = fb.glsl(GlslOp::Floor, &[h])?;
+-        let w = fb.binary(BinOp::FSub, h, l)?;
+         let l0 = fb.convert(ConvOp::ConvertFToU, l, t.u32_)?;
+@@ -897,12 +899,22 @@ fn levels(
+             }
+-            // A linear one's: its clamp's minimum on Metal's grid, in sixty-fourths; its maximum
+-            // is not read (the module docs' open gap).
+-            let Some(min) = cx.decl.families.sampler.min_levels.get(&sampler).copied() else {
+-                return Err(cx.fail(format!("sampler slot {sampler} has no minimum level")));
++            let bounds = if r.form.srgb() {
++                let slot = super::select::sampler_slot(cx.plan.stage, sampler);
++                let field = crate::pipeline::sym::PushField::SamplerLodClamps(slot);
++                let pair = cx.push_field(fb, field)?;
++                let lo = fb.composite_extract(pair, &[0])?;
++                let hi = fb.composite_extract(pair, &[1])?;
++                let lo = fb.convert(ConvOp::Bitcast, lo, t.f32_)?;
++                let hi = fb.convert(ConvOp::Bitcast, hi, t.f32_)?;
++                (lo, Some(hi))
++            } else {
++                let Some(min) = cx.decl.families.sampler.min_levels.get(&sampler).copied() else {
++                    return Err(cx.fail(format!("sampler slot {sampler} has no minimum level")));
++                };
++                let min = fb.convert(ConvOp::ConvertUToF, min, t.f32_)?;
++                let step = scalar(fb, t.f32_, u64::from((1f32 / 64.0).to_bits()))?;
++                let step = value(fb, step)?;
++                let min = fb.binary_no_contraction(BinOp::FMul, min, step)?;
++                (min, None)
+             };
+-            let min = fb.convert(ConvOp::ConvertUToF, min, t.f32_)?;
+-            let step = scalar(fb, t.f32_, u64::from((1f32 / 64.0).to_bits()))?;
+-            let step = value(fb, step)?;
+-            let min = fb.binary_no_contraction(BinOp::FMul, min, step)?;
+-            let (l0, l1, w) = pair(fb, (min, None))?;
++            let (l0, l1, w) = pair(fb, bounds)?;
+             let mip = scalar(fb, t.u32_, u64::from(SamplerWord::MIP_FILTER))?;
+diff --git a/crates/metal2vulkan/src/lower/sampler/select.rs b/crates/metal2vulkan/src/lower/sampler/select.rs
+index 155ce48..e956751 100644
+--- a/crates/metal2vulkan/src/lower/sampler/select.rs
++++ b/crates/metal2vulkan/src/lower/sampler/select.rs
+@@ -1268,3 +1268,8 @@ fn select_extended(
+                     s.fetch_levels = true;
+-                    s.min_level |= form.blends_levels();
++                    if form.srgb() {
++                        cx.push
++                            .insert(crate::pipeline::sym::PushField::SamplerLodClamps(s.slot));
++                    } else {
++                        s.min_level |= form.blends_levels();
++                    }
+                     level = Level::Word {
+diff --git a/crates/metal2vulkan/src/lower/select.rs b/crates/metal2vulkan/src/lower/select.rs
+index 75a1133..91226a7 100644
+--- a/crates/metal2vulkan/src/lower/select.rs
++++ b/crates/metal2vulkan/src/lower/select.rs
+@@ -1760,2 +1760,3 @@ fn identity_pushes(field: PushField, loc: PushLoc, views: bool) -> bool {
+         | PushField::BicubicTexels(_)
++        | PushField::SamplerLodClamps(_)
+         | PushField::ConstexprSampler(_)
+diff --git a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
+index 67c85e2..9cf8e08 100644
+--- a/crates/metal2vulkan/src/metal/format/mod.rs
++++ b/crates/metal2vulkan/src/metal/format/mod.rs
+@@ -558,2 +558,3 @@ impl ExtendedRange {
+                 | ExtendedRange::Bgra10 { .. }
++                | ExtendedRange::Planes { srgb: true }
+                 | ExtendedRange::R10X6
+diff --git a/crates/metal2vulkan/src/pipeline/sym.rs b/crates/metal2vulkan/src/pipeline/sym.rs
+index eb7711d..2706018 100644
+--- a/crates/metal2vulkan/src/pipeline/sym.rs
++++ b/crates/metal2vulkan/src/pipeline/sym.rs
+@@ -648,2 +648,3 @@ pub enum PushField {
+     BicubicTexels(SlotRef),
++    SamplerLodClamps(SlotRef),
+     /// The render encoder's alpha test reference (`setAlphaTestReferenceValue:`) for a fragment
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/levels.rs b/crates/metal2vulkan/src/tests/engine_extended_range/levels.rs
+index c125e2a..1774090 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/levels.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/levels.rs
+@@ -56,4 +56,3 @@ fn xr_srgb_2d_slots_sample_unsigned_images() {
+                         );
+-                        if form.srgb() && (mip != SamplerMipFilter::Linear || form.blends_levels())
+-                        {
++                        if form.srgb() {
+                             let a = r.unwrap_or_else(|e| panic!("{what}: {e}"));
+@@ -64,10 +63,2 @@ fn xr_srgb_2d_slots_sample_unsigned_images() {
+                         match r {
+-                            Err(Error::Unsupported(u)) if form.srgb() => {
+-                                let want = Unsupported::not_implemented(Feature::Format);
+-                                assert_eq!(
+-                                    (u.feature, u.needs),
+-                                    (want.feature, want.needs),
+-                                    "{what}"
+-                                );
+-                            }
+                             Err(Error::Unsupported(u)) => assert_eq!(
+@@ -85,3 +76,3 @@ fn xr_srgb_2d_slots_sample_unsigned_images() {
+     }
+-    assert_eq!(compiled, 8 * 2 * 2 * 3);
++    assert_eq!(compiled, 3 * 3 * 2 * 2 * 3);
+ }
