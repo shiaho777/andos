@@ -1,5 +1,73 @@
 #include <math.h>
 
+static float xrChannel(unsigned code, unsigned x, unsigned y, unsigned lane)
+{
+    unsigned a = x & 2 ? 4 : 1, b = y & 2 ? 3 : 2;
+    float lanes[] = {x & 1, x & 32 ? 0.00106234f : 0.12477182f, x & 32 ? -0.25015828f : 1.24783979f,
+                     code == 555 ? 1.0f : a / 5.0f, y & 8 ? -0.49990456f : 0.74916768f, y & 1,
+                     y & 4 ? 0.49990456f : 0.01983244f, code == 555 ? 1.0f : b / 5.0f};
+    float cleared[] = {1, 0.49990456f, -0.25015828f, code == 555 ? 1.0f : 0.2f,
+                       0.12477182f, 0, 0.74916768f, code == 555 ? 1.0f : 0.8f};
+    return (y < 2 ? cleared : lanes)[lane];
+}
+
+static BOOL checkXRReads(id<MTLCommandQueue> queue, id<MTLLibrary> library, id<MTLLibrary> xr,
+                         MTLRenderPassDescriptor *pass, unsigned code)
+{
+    MTLRenderPipelineDescriptor *pipeline = [MTLRenderPipelineDescriptor new];
+    pipeline.vertexFunction = [library newFunctionWithName:@"hakios_vertex"];
+    pipeline.fragmentFunction = [xr newFunctionWithName:@"hakios_sample_xr"];
+    pipeline.colorAttachments[0].pixelFormat = MTLPixelFormatR32Float;
+    id<MTLFunction> reader = [xr newFunctionWithName:@"hakios_read_xr"];
+    if (!pipeline.fragmentFunction || !reader) return NO;
+    NSError *error = nil;
+    id<MTLRenderPipelineState> state = [queue.device newRenderPipelineStateWithDescriptor:pipeline error:&error];
+    id<MTLComputePipelineState> kernel = [queue.device newComputePipelineStateWithFunction:reader error:&error];
+    if (!state || !kernel) {
+        printf("reims: XR %u sampling pipeline failed %s\n", code, error.description.UTF8String ?: "unknown");
+        return NO;
+    }
+    id<MTLBuffer> sampled = [queue.device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> direct = [queue.device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    if (!sampled.contents || !direct.contents) return NO;
+    MTLRenderPassDescriptor *target = [MTLRenderPassDescriptor renderPassDescriptor];
+    target.colorAttachments[0].texture = pass.colorAttachments[2].texture;
+    target.colorAttachments[0].loadAction = MTLLoadActionClear;
+    target.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> command = [queue commandBuffer];
+    id<MTLRenderCommandEncoder> draw = [command renderCommandEncoderWithDescriptor:target];
+    [draw setRenderPipelineState:state];
+    for (unsigned i = 0; i < 2; ++i) [draw setFragmentTexture:pass.colorAttachments[i].texture atIndex:i];
+    [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [draw endEncoding];
+    id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+    readFrame(blit, target.colorAttachments[0].texture, sampled);
+    [blit endEncoding];
+    id<MTLComputeCommandEncoder> compute = [command computeCommandEncoder];
+    [compute setComputePipelineState:kernel];
+    for (unsigned i = 0; i < 2; ++i) [compute setTexture:pass.colorAttachments[i].texture atIndex:i];
+    [compute setBuffer:direct offset:0 atIndex:0];
+    [compute dispatchThreadgroups:MTLSizeMake(32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    [compute endEncoding];
+    if (!finish(command)) return NO;
+    const float *samples = sampled.contents, *reads = direct.contents;
+    for (unsigned i = 0; i < 1024; ++i) {
+        unsigned x = i % 64, y = i / 64, lane = (i >> 2) & 7;
+        unsigned right = x < 63 ? x + 1 : x, down = y < 15 ? y + 1 : y;
+        float point = xrChannel(code, x, y, lane);
+        float linear = (point + xrChannel(code, right, y, lane) + xrChannel(code, x, down, lane)
+                        + xrChannel(code, right, down, lane)) * 0.25f;
+        if (!isfinite(samples[i]) || fabsf(samples[i] - linear) > 0.00012f ||
+            !isfinite(reads[i]) || fabsf(reads[i] - point) > 0.00012f) {
+            printf("reims: XR %u pixel %u,%u sample %g expected %g read %g expected %g\n",
+                   code, x, y, samples[i], linear, reads[i], point);
+            return NO;
+        }
+    }
+    printf("reims: XR sRGB %u linear sample and compute read verified across 1024 pixels\n", code);
+    return YES;
+}
+
 static BOOL checkXRFormat(id<MTLCommandQueue> queue, id<MTLLibrary> library, id<MTLLibrary> xr, unsigned code)
 {
     MTLRenderPipelineDescriptor *pipeline = [MTLRenderPipelineDescriptor new];
@@ -10,6 +78,7 @@ static BOOL checkXRFormat(id<MTLCommandQueue> queue, id<MTLLibrary> library, id<
                                                                                      width:64 height:16 mipmapped:NO];
         desc.storageMode = MTLStorageModePrivate;
         desc.usage = MTLTextureUsageRenderTarget;
+        if (code != 550 && i < 2) desc.usage |= MTLTextureUsageShaderRead;
         id<MTLTexture> texture = [queue.device newTextureWithDescriptor:desc];
         if (!texture) {
             printf("reims: could not create XR test attachment %u\n", i);
@@ -62,12 +131,7 @@ static BOOL checkXRFormat(id<MTLCommandQueue> queue, id<MTLLibrary> library, id<
         float expected = 32 + i + 2048 * ((x & 1) + 2 * (y & 1) + 4 * a + 32 * b);
         float tolerance = 0;
         if (code != 550) {
-            float lanes[] = {x & 1, x & 32 ? 0.00106234f : 0.12477182f, x & 32 ? -0.25015828f : 1.24783979f,
-                             code == 555 ? 1.0f : a / 5.0f, y & 8 ? -0.49990456f : 0.74916768f, y & 1,
-                             y & 4 ? 0.49990456f : 0.01983244f, code == 555 ? 1.0f : b / 5.0f};
-            float cleared[] = {1, 0.49990456f, -0.25015828f, code == 555 ? 1.0f : 0.2f,
-                               0.12477182f, 0, 0.74916768f, code == 555 ? 1.0f : 0.8f};
-            expected = (y < 2 ? cleared : lanes)[(i >> 2) & 7];
+            expected = xrChannel(code, x, y, (i >> 2) & 7);
             tolerance = 0.00012f;
         }
         if (!isfinite(values[i]) || fabsf(values[i] - expected) > tolerance) {
@@ -77,7 +141,7 @@ static BOOL checkXRFormat(id<MTLCommandQueue> queue, id<MTLLibrary> library, id<
     }
     if (code == 550) printf("reims: five input attachments verified across 1024 pixels\n");
     else printf("reims: XR sRGB %u fetch verified across 1024 pixels\n", code);
-    return YES;
+    return code == 550 || checkXRReads(queue, library, xr, pass, code);
 }
 
 static BOOL checkXRFetch(id<MTLCommandQueue> queue, id<MTLLibrary> library)

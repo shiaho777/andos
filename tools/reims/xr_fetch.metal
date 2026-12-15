@@ -35,3 +35,23 @@ fragment HakiOSReadback hakios_fetch_xr_srgb(float4 first [[color(0)]], float4 s
     float4 color = lane < 4 ? first : second;
     return {color[lane & 3]};
 }
+
+fragment float hakios_sample_xr(float4 position [[position]], texture2d<float> first [[texture(0)]],
+                                texture2d<float> second [[texture(1)]])
+{
+    constexpr sampler linear(coord::normalized, address::clamp_to_edge, filter::linear);
+    uint lane = (uint(position.x) >> 2) & 7;
+    float2 uv = (position.xy + 0.5f) / float2(64, 16);
+    float4 color = lane < 4 ? first.sample(linear, uv) : second.sample(linear, uv);
+    return color[lane & 3];
+}
+
+kernel void hakios_read_xr(texture2d<float, access::read> first [[texture(0)]],
+                           texture2d<float, access::read> second [[texture(1)]],
+                           device float *values [[buffer(0)]], uint index [[thread_position_in_grid]])
+{
+    uint lane = (index >> 2) & 7;
+    uint2 p = uint2(index % 64, index / 64);
+    float4 color = lane < 4 ? first.read(p) : second.read(p);
+    values[index] = color[lane & 3];
+}

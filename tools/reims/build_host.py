@@ -61,6 +61,7 @@ def build(work, args):
     run("git", "apply", HERE / "input-attachments.patch", cwd=work / "metal2vulkan")
     run("git", "apply", HERE / "xr-srgb-fetch.patch", cwd=work / "metal2vulkan")
     run("git", "apply", HERE / "pipeline-cache.patch", cwd=work / "metal2vulkan")
+    run("git", "apply", HERE / "xr-srgb-sampling.patch", cwd=work / "metal2vulkan")
     cxx = build_backend(work, reims, llvm, libs)
     compile_host(idroid, reims, cxx, work / "host.o")
     run(llvm / f"{TARGET}31-clang", "-O2", "-Wall", "-Werror", "-c", HERE / "parent_guard.c", "-o", work / "guard.o")

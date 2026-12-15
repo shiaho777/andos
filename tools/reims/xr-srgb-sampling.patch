@@ -1,0 +1,273 @@
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index 87d8434..7ae14c3 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -1047,2 +1047,5 @@ impl ComputeCommandEncoder {
+                 }
++                if texture.sampled_xr().is_some() {
++                    return Err(texture.xr_conversion_gap());
++                }
+                 // A texture of `Memoryless` storage: plain Metal fails the command buffer.
+@@ -1374,2 +1377,3 @@ impl ComputeCommandEncoder {
+             let mut aliases = Vec::new();
++            let mut xr_gap = None;
+             let mut first = None;
+@@ -1388,18 +1392,20 @@ impl ComputeCommandEncoder {
+                 let formatless = interface.formatless.contains(&slot);
+-                let unstored = match self.textures.get(slot as usize) {
+-                    Some(Some(texture)) if stored => match texture.alias() {
+-                        Some(alias) => {
+-                            aliases.push((slot, alias.form));
+-                            first =
+-                                first.or(texture.storage_gap(true, false).map(|gap| (slot, gap)));
+-                            None
+-                        }
+-                        None => {
+-                            texture.storage_gap(formatless && access.writes(), formatless && read)
+-                        }
+-                    },
+-                    _ => None,
++                let Some(Some(texture)) = self.textures.get(slot as usize) else {
++                    continue;
+                 };
+-                if let Some(gap) = unstored {
+-                    return Err(element(slot, gap));
++                if let Some(form) = texture.sampled_xr() {
++                    if stored {
++                        return Err(texture.xr_conversion_gap());
++                    }
++                    aliases.push((slot, crate::texture::AliasForm::Sampled(form)));
++                    xr_gap = Some(texture.xr_conversion_gap());
++                } else if stored {
++                    if let Some(alias) = texture.alias() {
++                        aliases.push((slot, alias.form));
++                        first = first.or(texture.storage_gap(true, false).map(|gap| (slot, gap)));
++                    } else if let Some(gap) =
++                        texture.storage_gap(formatless && access.writes(), formatless && read)
++                    {
++                        return Err(element(slot, gap));
++                    }
+                 }
+@@ -1432,7 +1438,7 @@ impl ComputeCommandEncoder {
+             let words = u64::from(words) | u64::from(constants) << 32;
+-            self.facts.variant = match (first, words, chroma.any()) {
+-                (None, 0, false) => None,
+-                (first, words, _) => {
++            self.facts.variant = match (aliases.is_empty(), words, chroma.any()) {
++                (true, 0, false) => None,
++                (_, words, _) => {
+                     let aliases = Aliases {
+-                        slots: [first.map_or(Vec::new(), |_| aliases), Vec::new()],
++                        slots: [aliases, Vec::new()],
+                     };
+@@ -1461,2 +1467,5 @@ impl ComputeCommandEncoder {
+                             }
++                            if let Some(gap) = xr_gap {
++                                return Err(gap);
++                            }
+                             match first {
+diff --git a/crates/metal2vulkan-runtime/src/kernel_map.rs b/crates/metal2vulkan-runtime/src/kernel_map.rs
+index 7be9649..6a72098 100644
+--- a/crates/metal2vulkan-runtime/src/kernel_map.rs
++++ b/crates/metal2vulkan-runtime/src/kernel_map.rs
+@@ -107,5 +107,6 @@ impl Aliases {
+         (self.slots.get(table).into_iter().flatten())
+-            .map(|&(index, form)| {
++            .filter_map(|&(index, form)| {
+                 let choice = match form {
+                     AliasForm::Choice(choice) => choice,
++                    AliasForm::Sampled(_) => return None,
+                     AliasForm::Codes(codes) => {
+@@ -114,3 +115,3 @@ impl Aliases {
+                 };
+-                (texture_slot(stage, index), choice)
++                Some((texture_slot(stage, index), choice))
+             })
+@@ -124,3 +125,5 @@ impl Aliases {
+             .filter_map(|&(index, form)| match form {
+-                AliasForm::Codes(codes) => Some((texture_slot(stage, index), codes)),
++                AliasForm::Codes(codes) | AliasForm::Sampled(codes) => {
++                    Some((texture_slot(stage, index), codes))
++                }
+                 AliasForm::Choice(_) => None,
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 74b2e79..ead7144 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -1862,3 +1862,15 @@ impl RenderCommandEncoder {
+             let stored = access.writes() || draws.storage_reads.contains(&(table, slot));
+-            let alias = (self.tables[table].texture(slot)).and_then(|t| t.alias());
++            let Some(texture) = self.tables[table].texture(slot) else {
++                continue;
++            };
++            if let Some(form) = texture.sampled_xr() {
++                let (true, false, Some(slots)) =
++                    (lowered[table], stored, aliases.slots.get_mut(table))
++                else {
++                    return Err(texture.xr_conversion_gap());
++                };
++                slots.push((slot, crate::texture::AliasForm::Sampled(form)));
++                continue;
++            }
++            let alias = texture.alias();
+             if let (true, true, Some(alias), Some(slots)) =
+@@ -3554,2 +3566,5 @@ impl RenderCommandEncoder {
+                 }
++                if texture.sampled_xr().is_some() {
++                    return Err(texture.xr_conversion_gap());
++                }
+                 // A texture of `Memoryless` storage: plain Metal fails the command buffer.
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index c18b3f7..1bb55dd 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -1942,2 +1942,9 @@ impl Device {
+     ) -> Result<Source<'static>, Error> {
++        if descriptor.usage.contains(TextureUsage::SHADER_READ)
++            && sampled_xr(descriptor.pixel_format).is_some()
++        {
++            return Err(Error::Unsupported(Gap::HeapTexture {
++                pixel_format: descriptor.pixel_format,
++            }));
++        }
+         let block = self.block(heap.block)?;
+@@ -4286,2 +4293,12 @@ pub(crate) enum AliasForm {
+     Codes(ExtendedRange),
++    Sampled(ExtendedRange),
++}
++
++fn sampled_xr(pf: PixelFormat) -> Option<ExtendedRange> {
++    match pf {
++        PixelFormat::RGB10A82PXR10SRGB | PixelFormat::BGRA10XRSRGB | PixelFormat::BGR10XRSRGB => {
++            ExtendedRange::of(pf)
++        }
++        _ => None,
++    }
+ }
+@@ -4411,3 +4428,6 @@ fn form(
+         && d.storage_mode == StorageMode::Private
+-        && usage == TextureUsage::RENDER_TARGET;
++        && (usage == TextureUsage::RENDER_TARGET
++            || (usage == (TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ)
++                && sampled_xr(pf).is_some()
++                && d.swizzle == TextureSwizzleChannels::DEFAULT));
+     if !raw_target && !viewed(mapping.emulation) {
+@@ -8014,2 +8034,19 @@ pub(crate) trait TextureObject {
+
++    fn sampled_xr(&self) -> Option<ExtendedRange> {
++        let d = &self.object().descriptor;
++        if self.emulation() == FormatEmulation::ExtendedRange
++            && d.usage.contains(TextureUsage::SHADER_READ)
++        {
++            return sampled_xr(d.pixel_format);
++        }
++        None
++    }
++
++    fn xr_conversion_gap(&self) -> Error {
++        Error::Unsupported(Gap::TextureFormat {
++            pixel_format: self.object().descriptor.pixel_format,
++            cause: TextureFormatCause::Conversion,
++        })
++    }
++
+     /// Whether it is a view with a storage element through the storage usage its image took for
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index d713657..534313e 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -62,3 +62,3 @@ mod tests;
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2468;
++pub const SEMANTICS_VERSION: u32 = 2469;
+
+diff --git a/crates/metal2vulkan/src/lower/texture/slot.rs b/crates/metal2vulkan/src/lower/texture/slot.rs
+index c2a2769..61543c3 100644
+--- a/crates/metal2vulkan/src/lower/texture/slot.rs
++++ b/crates/metal2vulkan/src/lower/texture/slot.rs
+@@ -1374,5 +1374,20 @@ pub(crate) fn identity_class(decl: &ImageDecl) -> Option<ImageHandleClass> {
+     let run = storage && decl.level_views.is_some();
++    use crate::metal::format::ExtendedRange;
++    let sampled_xr = decl.usage == ImageUsage::Sampled
++        && decl.dim == Dim::D2
++        && !decl.arrayed
++        && !decl.multisampled
++        && !decl.depth
++        && decl.texel == TexelClass::Uint
++        && matches!(
++            decl.extended,
++            Some(
++                ExtendedRange::Bgr10 { srgb: true }
++                    | ExtendedRange::Bgra10 { srgb: true }
++                    | ExtendedRange::Planes { srgb: true }
++            )
++        );
+     let plain = !(decl.cube_as_array && !storage)
+         && (run
+-            || (decl.extended.is_none()
++            || ((decl.extended.is_none() || sampled_xr)
+                 && !decl.x_channel
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/levels.rs b/crates/metal2vulkan/src/tests/engine_extended_range/levels.rs
+index 50ea43c..c125e2a 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/levels.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/levels.rs
+@@ -1,9 +1,2 @@
+ //! The mip filters of an extended-range slot texture under the identity domains.
+-//!
+-//! The conformance crate's probe `extended_linear_mip_blends` measures Metal's linear mip filter
+-//! of the `BGR10_XR` and `BGRA10_XR` forms, the padded forms (blending two levels) and the bfloat
+-//! forms (reading the nearest one's level). The identity domains hold no identity array class for
+-//! a slot bound in an extended-range format (`lower::texture::identity_class`), so such a sample is
+-//! refused with its texture argument, `IdentityCause::TextureState`, 2D and 3D, and the runtime
+-//! makes no texture of these formats (`Gap::TextureFormat`).
+
+@@ -20,8 +13,6 @@ fn constexpr_words(linear: bool, mip: SamplerMipFilter) -> u64 {
+
+-/// Each measured form's sample through a constexpr sampler of a nearest and a linear mip filter,
+-/// under a nearest and a linear filter, `float` and `half`: refused on every profile, naming the
+-/// texture argument (`IdentityCause::TextureState`).
+ #[test]
+-fn an_extended_range_slot_textures_mip_filters_are_refused_with_its_slot() {
++fn xr_srgb_2d_slots_sample_unsigned_images() {
+     let forms = [
++        ExtendedRange::Planes { srgb: true },
+         ExtendedRange::Bgr10 { srgb: false },
+@@ -38,4 +29,8 @@ fn an_extended_range_slot_textures_mip_filters_are_refused_with_its_slot() {
+     ];
+-    let mut refused = 0;
+-    for mip in [SamplerMipFilter::Nearest, SamplerMipFilter::Linear] {
++    let mut compiled = 0;
++    for mip in [
++        SamplerMipFilter::NotMipmapped,
++        SamplerMipFilter::Nearest,
++        SamplerMipFilter::Linear,
++    ] {
+         for linear in [false, true] {
+@@ -61,3 +56,18 @@ fn an_extended_range_slot_textures_mip_filters_are_refused_with_its_slot() {
+                         );
++                        if form.srgb() && (mip != SamplerMipFilter::Linear || form.blends_levels())
++                        {
++                            let a = r.unwrap_or_else(|e| panic!("{what}: {e}"));
++                            link_and_validate(&a, &p).unwrap_or_else(|e| panic!("{what}: {e}"));
++                            compiled += 1;
++                            continue;
++                        }
+                         match r {
++                            Err(Error::Unsupported(u)) if form.srgb() => {
++                                let want = Unsupported::not_implemented(Feature::Format);
++                                assert_eq!(
++                                    (u.feature, u.needs),
++                                    (want.feature, want.needs),
++                                    "{what}"
++                                );
++                            }
+                             Err(Error::Unsupported(u)) => assert_eq!(
+@@ -70,3 +80,2 @@ fn an_extended_range_slot_textures_mip_filters_are_refused_with_its_slot() {
+                         }
+-                        refused += 1;
+                     }
+@@ -76,3 +85,3 @@ fn an_extended_range_slot_textures_mip_filters_are_refused_with_its_slot() {
+     }
+-    assert_eq!(refused, 2 * 2 * 2 * 3 * forms.len());
++    assert_eq!(compiled, 8 * 2 * 2 * 3);
+ }
