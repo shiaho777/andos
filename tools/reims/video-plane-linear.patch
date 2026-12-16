@@ -16,17 +16,27 @@ diff --git a/crates/metal2vulkan/src/lower/sampler/bicubic.rs b/crates/metal2vul
 diff --git a/crates/metal2vulkan/src/lower/sampler/planes.rs b/crates/metal2vulkan/src/lower/sampler/planes.rs
 --- a/crates/metal2vulkan/src/lower/sampler/planes.rs
 +++ b/crates/metal2vulkan/src/lower/sampler/planes.rs
-@@ -151,2 +151,3 @@ fn sampler_flags(
-                 nearest: Flag::Known(w & SamplerWord::LINEAR == 0),
-+                bilinear: Flag::Known(w & SamplerWord::LINEAR_FILTER == SamplerWord::LINEAR),
+@@ -132,2 +132,5 @@ fn sampler_flags(
+     const BORDER: [M; 2] = [M::ClampToZero, M::ClampToBorderColor];
++    const FILTER: u32 = SamplerWord::LINEAR | SamplerWord::ANISOTROPIC;
++    const NEAREST: [u32; 3] = [0, SamplerWord::MIN_LINEAR, SamplerWord::ANISOTROPIC];
++    const BILINEAR: [u32; 2] = [SamplerWord::MAG_LINEAR, SamplerWord::LINEAR];
+     let [s_shift, t_shift, _] = SamplerWord::ADDRESS_SHIFT;
+@@ -150,3 +153,4 @@ fn sampler_flags(
+             Ok(SamplerFlags {
+-                nearest: Flag::Known(w & SamplerWord::LINEAR == 0),
++                nearest: Flag::Known(NEAREST.contains(&(w & FILTER))),
++                bilinear: Flag::Known(BILINEAR.contains(&(w & FILTER))),
                  axes: [axis(fb, s_shift)?, axis(fb, t_shift)?],
-@@ -187,2 +188,5 @@ fn sampler_flags(
-             let nearest = among(fb, filter, &[0])?;
-+            let mask = k(fb, SamplerWord::LINEAR_FILTER)?;
-+            let state = fb.binary(BinOp::BitwiseAnd, w, mask)?;
-+            let bilinear = among(fb, state, &[SamplerWord::LINEAR])?;
+@@ -185,4 +189,5 @@ fn sampler_flags(
+-            let filter = k(fb, SamplerWord::LINEAR)?;
++            let filter = k(fb, FILTER)?;
+             let filter = fb.binary(BinOp::BitwiseAnd, w, filter)?;
+-            let nearest = among(fb, filter, &[0])?;
++            let nearest = among(fb, filter, &NEAREST)?;
++            let bilinear = among(fb, filter, &BILINEAR)?;
              let axes = [axis(fb, s_shift)?, axis(fb, t_shift)?];
-@@ -191,2 +195,3 @@ fn sampler_flags(
+@@ -191,2 +196,3 @@ fn sampler_flags(
                  nearest,
 +                bilinear,
                  axes,
@@ -44,7 +54,7 @@ diff --git a/crates/metal2vulkan/src/lower/sampler/select.rs b/crates/metal2vulk
 +                        use crate::metal::sampler::SamplerWord;
 +                        let word = super::constexpr::word(words)?.0;
 +                        word & SamplerWord::LINEAR == 0
-+                            || word & SamplerWord::LINEAR_FILTER == SamplerWord::LINEAR
++                            || word & SamplerWord::ANISOTROPIC == 0
                      }
 @@ -1782,3 +1783,3 @@ fn select_one(
                  };

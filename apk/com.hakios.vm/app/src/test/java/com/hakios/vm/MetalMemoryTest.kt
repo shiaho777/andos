@@ -217,7 +217,7 @@ class MetalMemoryTest {
         val avc = "reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels"
         val samples = "reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709"
         val vt = "reims: IOSurface VideoToolbox verified 6 retained frames, 2 synchronous handlers and suppressed output"
-        val color = "reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest and 36864 linear samples"
+        val color = "reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear and 73728 mixed samples"
         val full = "reims: child video-full exited"
         val patched = "reims: IOSurface partial blits, peer pixels and padding verified"
         val resumed = "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes"
@@ -257,6 +257,7 @@ class MetalMemoryTest {
         assertFalse(MetalMemory.verified(records + avc))
         assertFalse(MetalMemory.verified(records - color))
         assertFalse(MetalMemory.verified(records + color))
+        assertFalse(MetalMemory.verified(records.map { it.replace("73728 mixed", "36864 mixed") }))
         assertFalse(MetalMemory.verified(records.map { it.replace("36864 linear", "24576 linear") }))
         assertFalse(MetalMemory.verified(records.map { if (it == color) video else if (it == video) color else it }))
         assertFalse(MetalMemory.verified(records + patched))

@@ -88,7 +88,7 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                 "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes",
                 "reims: IOSurface partial blits, peer pixels and padding verified",
                 "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes",
-                "reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest and 36864 linear samples",
+                "reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear and 73728 mixed samples",
                 "reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels",
                 "reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709",
                 "reims: IOSurface VideoToolbox verified 6 retained frames, 2 synchronous handlers and suppressed output")
