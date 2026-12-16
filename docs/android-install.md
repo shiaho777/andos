@@ -67,6 +67,8 @@ TCG 模拟 Cortex-A76，在虚拟机中运行 XNU 和 iOS 服务。软件启动�
 
 导入的 IPA 保存在 HakiOS 私有目录中，更换系统镜像后仍会保留。「删除」只移除该副本。清除 HakiOS 数据或卸载 HakiOS 也会移除这些副本。
 
+若 APK 包含实验性用户空间运行时，预览和列表还会显示[无 KVM 应用包核对结果](android-userspace.md#从-ipa-应用包列表启动)。这项检查仅决定能否从列表直接运行已登记版本，不影响用 TCG 启动完整 iOS。
+
 ### 检查 IPA 的目标平台和系统版本
 
 ARM64 模拟器程序也能打包成 IPA。导入时，HakiOS 会[读取主程序的 Mach-O 加载命令](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/IpaExecutable.kt)。已有应用包在重新打开列表时也会检查，无需再次导入。

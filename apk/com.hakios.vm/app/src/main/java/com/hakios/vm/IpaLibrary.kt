@@ -78,11 +78,14 @@ internal class IpaLibrary(private val folder: File) {
             }
         }
 
-        private fun matchesContents(candidate: Pending): Boolean {
-            fun ZipFile.hash(entry: ZipEntry) = getInputStream(entry).use { IpaTransfer.hash(it) { false } }
+        internal fun matchesContents(candidate: Pending, cancelled: () -> Boolean = { false }) =
+            matchesContents(candidate.temp, cancelled)
+
+        internal fun matchesContents(candidate: File, cancelled: () -> Boolean): Boolean {
+            fun ZipFile.hash(entry: ZipEntry) = getInputStream(entry).use { IpaTransfer.hash(it, cancelled) }
 
             ZipFile(temp).use { trusted ->
-                ZipFile(candidate.temp).use { imported ->
+                ZipFile(candidate).use { imported ->
                     return trusted.size() == imported.size() && trusted.entries().asSequence().all { entry ->
                         val other = imported.getEntry(entry.name) ?: return@all false
                         other.name == entry.name && other.size == entry.size &&

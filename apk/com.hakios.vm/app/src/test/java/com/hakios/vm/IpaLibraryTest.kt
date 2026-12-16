@@ -275,6 +275,62 @@ class IpaLibraryTest {
         }
     }
 
+    @Test fun preflightChecksSampleContentsInPreviewAndAfterReplacement() {
+        val original = ipa()
+        val preflight = WindowPreflight(WindowApp.samples) { _, _ -> stage(original) }
+        val request = InstallRequest()
+        val modified = ipa(exe = arm.clone().apply { this[31] = 1 })
+        for ((bytes, expected) in listOf(ipa(comment = "new archive") to WindowApp.ORBIT,
+                modified to null, ipa(extra = app + "extra") to null)) {
+            val actual = stage(bytes).use {
+                val result = preflight.check(it, request)
+                it.save()
+                result
+            }
+            val saved = store.items().single()
+            assertNotNull(actual)
+            assertEquals(actual, preflight.check(saved, request))
+            assertArrayEquals(bytes, saved.file.readBytes())
+            assertEquals(expected, actual?.matched)
+            assertFalse(folder.root.listFiles()!!.any { it.extension == "part" })
+        }
+    }
+
+    @Test fun preflightRequiresTheEntireRegisteredArchiveAndSkipsUnknownPackages() {
+        val bytes = named("org.hakios.reader")
+        val selection = savedCopy(bytes)
+        val developer = WindowApp.developer(selection.id, "Reader", 410, 720, selection.sha256)
+        val preflight = WindowPreflight(listOf(developer)) { _, _ -> error("no sample") }
+        val request = InstallRequest()
+        assertEquals(developer, preflight.check(store.items().single(), request)?.matched)
+        val changed = ipa(xml.replace("org.hakios.orbit", selection.id).toByteArray(), comment = "new ZIP")
+        batch(changed, named("org.hakios.other")).use { pending ->
+            val checks = pending.entries.map { checkNotNull(preflight.check(it, request)) }
+            assertTrue(checks.all { it.matched == null })
+            assertTrue(checks[0].message.contains(selection.sha256.take(12)))
+            assertTrue(checks[1].message.contains("未登记"))
+            pending.save()
+        }
+        assertTrue(store.items().all { preflight.check(it, request)?.matched == null })
+        val missing = store.items().single { it.info?.id == "org.hakios.other" }
+        assertNull(preflight.check(missing.copy(info = null), request))
+        assertNull(preflight.check(missing.copy(info = missing.info!!.copy(unsupportedPlatform = "macOS")), request))
+    }
+
+    @Test fun preflightFailureDoesNotLoseTheImportOrSwallowCancellation() {
+        val request = InstallRequest()
+        val preflight = WindowPreflight(WindowApp.samples) { _, _ -> throw java.io.IOException() }
+        stage(ipa()).use {
+            val result = checkNotNull(preflight.check(it, request))
+            assertNull(result.matched)
+            assertTrue(result.message.contains("无法核对"))
+            request.cancel()
+            assertThrows(InterruptedIOException::class.java) { preflight.check(it, request) }
+            it.save()
+        }
+        assertEquals("org.hakios.orbit", store.items().single().info?.id)
+    }
+
     @Test fun userspaceAcceptsMatchingContentsWithDifferentZipMetadata() {
         val saved = ipa(comment = "VM build")
         val selected = savedCopy(saved)

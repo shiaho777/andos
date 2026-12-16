@@ -58,7 +58,7 @@ cd apk/com.hakios.vm
 ./gradlew -PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime" :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。`assets/userspace/index.json` 应包含 `windowFormat` 为 `rgba-v2`、`windowInput` 为 `input-v3`、`windowDefaults` 为 `plist-v1` 的三项记录。若缺少任意一项或版本不符，请在新目录重新生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。可以与现有的 `hakiosQemuRuntime` 参数一起使用。
+[构建工具](../tools/userspace/build.py)会下载并校验固定版本源码。离线构建可在第一条命令中加入 `--archive /path/to/iDroid.tar.gz`，也可用 `--ndk`、`--cmake`、`--sdk` 指定工具目录。`assets/userspace/index.json` 应包含 `windowFormat` 为 `rgba-v2`、`windowInput` 为 `input-v3`、`windowDefaults` 为 `plist-v1` 的三项记录。若缺少任意一项或版本不符，请在新目录重新生成运行时，并相应调整 Gradle 参数。只传用户空间运行时参数时，APK 不含 QEMU。构建同时支持虚拟机和用户空间的 APK 时，在原来的 Gradle 命令中追加 `-PhakiosUserspaceRuntime="$PWD/../../out/userspace/runtime"`，保留 `hakiosQemuRuntime`、`hakiosQemuKernel` 和已有的 `hakiosMetalRuntime` 参数。
 
 ## 登记开发应用
 
@@ -87,7 +87,13 @@ cd apk/com.hakios.vm
 2. 在首页点「管理 IPA 应用包」，选择文件并确认导入，再点「核对并运行 · 无 KVM（实验）」。此操作不会安排虚拟机安装或改动已有的安装计划。
 3. 验证通过后运行导入的副本。退出后临时系统目录会被删除，应用包仍保留在列表中。
 
-按钮按应用标识显示。开发应用须确认共享权限提示并匹配登记时的完整文件摘要。内置示例的导入包则会检查整个归档的条目数、每个条目的完整路径、大小和解压内容的 SHA-256。允许 ZIP 时间戳、排列顺序和压缩方式不同。主程序、资源或签名发生变化，即使包名和版本号相同也会拒绝运行。此时可用当前构建输出的 IPA 再试。校验失败会直接报告错误。
+包含用户空间运行时的 APK 会在单个或批量导入预览中逐项显示[无 KVM 核对结果](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/WindowPreflight.kt)。打开应用包列表时会重新核对本地文件。只有从已安装系统的首页进入列表、且应用包匹配时，才显示运行按钮。
+
+- 开发应用要求整个 IPA 的 SHA-256 与登记值完全一致。若提示版本不同，可用提示中的摘要前 12 位查找原始文件。即使只改了 ZIP 注释，也需要重新登记并构建 APK。运行前仍需确认共享权限提示。
+- 内置示例会比较整个归档的条目数、每个条目的完整路径、大小和解压内容的 SHA-256。允许 ZIP 时间戳、排列顺序和压缩方式不同。若主程序、资源或签名有变化，请重新导入当前构建输出的示例。
+- 未登记、内容不同或核对失败时，仍可保存本地副本。虚拟机安装遵循原有的平台和版本检查。未包含用户空间运行时的 APK 不显示这项检查。
+
+这里仅核对应用包。启动时还会复核选中的文件、系统镜像、运行时和剩余空间。
 
 ### 管理无 KVM 应用数据
 

@@ -223,10 +223,13 @@ class IpaActivity : Activity() {
         }
     }
 
+    private data class Review(val pending: IpaLibrary.Import, val checks: List<WindowPreflight.Result?>) :
+        AutoCloseable by pending
+
     private fun inspect(files: List<Uri>) {
         runJob("正在读取并校验 IPA…", true, { request ->
             var last = 0L
-            store.prepareImport(files.size, request, open = { index ->
+            val pending = store.prepareImport(files.size, request, open = { index ->
                 checkNotNull(contentResolver.openInputStream(files[index])) { "无法打开文件。" }
             }, fileName = { index ->
                 contentResolver.query(files[index], arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
@@ -244,7 +247,14 @@ class IpaActivity : Activity() {
                     }
                 }
             }
-        }) { pending ->
+            try {
+                val preflight = WindowCatalog.preflight(this)
+                Review(pending, pending.entries.map { preflight?.check(it, request) })
+            } catch (error: Throwable) {
+                pending.close()
+                throw error
+            }
+        }) { (pending, checks) ->
             review = pending
             val entries = pending.entries
             val count = entries.size
@@ -267,6 +277,7 @@ class IpaActivity : Activity() {
                     append("${info.name}\n${info.id}\n${description(info, entry.bytes)}")
                     if (old != null) append("\n将替换本地副本（${old.info?.versionText ?: size(old.bytes)}）。")
                     info.compatibilityNote?.let { append("\n\n$it") }
+                    checks[index]?.let { append("\n\n${it.message}") }
                     append("\n\nSHA-256\n${entry.sha256}")
                 }
                 append("\n\n请仅导入来源可信的应用包。")
@@ -637,10 +648,13 @@ class IpaActivity : Activity() {
     }
 
     private fun refresh(after: () -> Unit = {}) {
-        runJob(null, false, {
-            val saved = if (BuildConfig.USERSPACE) QemuLauncher(this).savedUserspaceApps() else emptyList()
-            Triple(store.items(), WindowCatalog.load(this), saved)
-        }) { (files, catalog, saved) ->
+        runJob(null, false, { request ->
+            val preflight = WindowCatalog.preflight(this)
+            val saved = if (preflight != null) QemuLauncher(this).savedUserspaceApps() else emptyList()
+            val checks = store.items().associateWith { preflight?.check(it, request) }
+            Triple(checks, preflight?.apps.orEmpty(), saved)
+        }) { (checks, catalog, saved) ->
+            val files = checks.keys
             showingInstalled = false
             switchList.text = "查看 iOS 已安装应用"
             choose.visibility = View.VISIBLE
@@ -677,8 +691,12 @@ class IpaActivity : Activity() {
                 card.addView(label(info?.id ?: file.file.name, 14f))
                 card.addView(label(description(info, file.bytes), 14f, primary), row(6))
                 info?.compatibilityNote?.let { card.addView(label(it, 14f, 0xffffcc8a.toInt()), row(6)) }
+                val result = checks[file]
+                val window = result?.matched
+                if (result != null) {
+                    card.addView(label(result.message, 14f, if (window == null) muted else 0xff88e1c2.toInt()), row(6))
+                }
                 if (allowTransfer && info != null && info.unsupportedPlatform == null) {
-                    val window = catalog.singleOrNull { it.bundle == info.id }
                     if (window != null) {
                         card.addView(action("核对并运行 · 无 KVM（实验）", true) {
                             if (window.sample) select(file, userspace = true)
