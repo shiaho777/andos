@@ -6,6 +6,11 @@
 
 @implementation Demo
 - (void)toggle:(UIButton *)button {
+#ifdef HK_ORBIT_DOCUMENT
+    NSURL *folder = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *note = [folder URLByAppendingPathComponent:@"Orbit.txt"];
+    if (![@"Orbit 2.0\n" writeToURL:note atomically:YES encoding:NSUTF8StringEncoding error:nil]) return;
+#endif
     button.selected = !button.selected;
     self.window.rootViewController.view.backgroundColor = button.selected
         ? [UIColor colorWithRed:0.02 green:0.46 blue:0.42 alpha:1] : UIColor.systemIndigoColor;

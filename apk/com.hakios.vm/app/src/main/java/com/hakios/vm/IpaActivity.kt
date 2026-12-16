@@ -60,6 +60,7 @@ class IpaActivity : Activity() {
     private lateinit var cancel: Button
     private lateinit var meter: ProgressBar
     private var job: InstallRequest? = null
+    private var export: DocumentExport? = null
     private var review: IpaLibrary.Pending? = null
     private var dialog: AlertDialog? = null
     private val allowTransfer by lazy {
@@ -110,7 +111,7 @@ class IpaActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onResume() {
         super.onResume()
-        if (job != null || dialog != null) return
+        if (job != null || dialog != null || export != null) return
         if (showingInstalled) return installed()
         val shared = intent.action == Intent.ACTION_SEND
         val uri = if (shared) runCatching { intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: intent.clipData?.getItemAt(0)?.uri }.getOrNull() else null
@@ -128,6 +129,30 @@ class IpaActivity : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
+        if (code == 2) {
+            val prepared = export
+            export = null
+            val uri = data?.data
+            if (prepared == null || result != RESULT_OK || uri?.scheme != "content" || job != null) {
+                prepared?.close()
+                if (result == RESULT_OK) message("导出已中断，请重新选择应用和保存位置。", true)
+                return
+            }
+            runJob("正在写入文档 ZIP…", true, { request ->
+                prepared.use {
+                    try {
+                        request.checkActive()
+                        val output = checkNotNull(contentResolver.openOutputStream(uri, "wt")) { "无法打开保存位置。" }
+                        output.use { prepared.writeTo(it, request) }
+                    } catch (error: IOException) {
+                        throw IllegalStateException("文档写入失败，目标 ZIP 可能不完整。请检查可用空间。", error)
+                    }
+                }
+            }, cancelledText = "已取消导出，目标 ZIP 可能不完整。") {
+                message("已导出「${prepared.app.info.name}」的 ${prepared.count} 个文档。")
+            }
+            return
+        }
         if (code == 1 && result == RESULT_OK && job == null) {
             val uri = data?.data
             if (uri?.scheme == "content") inspect(uri) else message("请从文件选择器选择 IPA。", true)
@@ -213,6 +238,38 @@ class IpaActivity : Activity() {
             .setPositiveButton("安排${kind.label}") { _, _ -> select(file, plan, openAfterInstall = open.isChecked) })
     }
 
+    private fun exportDocuments(app: SavedApp) {
+        runJob("正在校验存档并整理文档…", true, { request ->
+            QemuLauncher(this).exportDocuments(app, request)
+        }) { prepared ->
+            val info = app.info
+            export = prepared
+            var choosing = false
+            dialog = AlertDialog.Builder(this).setTitle("导出应用文档？")
+                .setMessage("${info.name}\n${info.id}\n${info.versionText} · 第 ${app.generation} 代存档\n\n" +
+                    "Documents 中有 ${prepared.count} 个普通文件，共 ${size(prepared.bytes)}。不含设置、缓存或链接。\n\n" +
+                    "ZIP 未加密，可能包含私人文档。请选择可信的保存位置。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("选择保存位置") { _, _ ->
+                    try {
+                        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+                            .putExtra(Intent.EXTRA_TITLE, "${info.id}-documents-${app.generation}.zip"), 2)
+                        choosing = true
+                    } catch (_: ActivityNotFoundException) {
+                        message("没有找到系统文件选择器。", true)
+                    }
+                }
+                .setOnDismissListener {
+                    dialog = null
+                    if (!choosing) {
+                        prepared.close()
+                        export = null
+                    }
+                }.show()
+        }
+    }
+
     private fun installed() {
         runJob("正在核对系统镜像和 iOS 存档…", true, { request ->
             QemuLauncher(this).installedApps { request.cancelled } to store.items().associateBy { it.info?.id }
@@ -251,6 +308,7 @@ class IpaActivity : Activity() {
                 card.addView(label(info.id, 14f))
                 card.addView(label(info.versionText, 14f, primary), row(6))
                 card.addView(action("下次启动时打开", true) { selectApp(AppOperation.OPEN) }, row(10))
+                card.addView(action("导出文档") { exportDocuments(app) }, row(6))
                 files[info.id]?.let { file ->
                     val local = checkNotNull(file.info)
                     val kind = InstallKind.forPackage(local, info)
@@ -351,7 +409,8 @@ class IpaActivity : Activity() {
         }.show()
     }
 
-    private fun <T> runJob(text: String?, canCancel: Boolean, work: (InstallRequest) -> T, done: (T) -> Unit) {
+    private fun <T> runJob(text: String?, canCancel: Boolean, work: (InstallRequest) -> T,
+                           cancelledText: String = "操作已取消", done: (T) -> Unit) {
         val request = InstallRequest()
         job = request
         switchList.isEnabled = false
@@ -365,7 +424,7 @@ class IpaActivity : Activity() {
             val result = runCatching { work(request) }
             runOnUiThread {
                 if (isDestroyed || isFinishing || request.cancelled) {
-                    (result.getOrNull() as? IpaLibrary.Pending)?.close()
+                    (result.getOrNull() as? AutoCloseable)?.close()
                     if (isDestroyed || isFinishing) return@runOnUiThread
                 }
                 job = null
@@ -375,12 +434,12 @@ class IpaActivity : Activity() {
                 items.visibility = View.VISIBLE
                 choose.isEnabled = true
                 if (text != null) message("")
-                if (request.cancelled) message("操作已取消")
+                if (request.cancelled) message(cancelledText)
                 else result.onSuccess(done).onFailure { error ->
                     val reason = when (error) {
-                        is SecurityException -> "没有文件读取权限，请重新选择。"
+                        is SecurityException -> "没有文件读写权限，请重新选择。"
                         is ZipException -> "文件损坏或使用了不支持的压缩格式。"
-                        is IOException -> "无法读写应用包，请检查文件和可用空间。"
+                        is IOException -> "无法读写文件，请检查文件和可用空间。"
                         is IllegalArgumentException, is IllegalStateException -> error.message
                         else -> null
                     }
@@ -394,6 +453,7 @@ class IpaActivity : Activity() {
         job?.cancel()
         dialog?.dismiss()
         review?.close()
+        export?.close()
         executor.shutdown()
         super.onDestroy()
     }

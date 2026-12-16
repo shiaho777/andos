@@ -9,7 +9,8 @@ import javax.xml.parsers.SAXParserFactory
 
 internal object IpaPlist {
     private val fields = setOf("CFBundleIdentifier", "CFBundleDisplayName", "CFBundleName",
-        "CFBundleShortVersionString", "CFBundleVersion", "CFBundleExecutable", "CFBundlePackageType", "MinimumOSVersion")
+        "CFBundleShortVersionString", "CFBundleVersion", "CFBundleExecutable", "CFBundlePackageType", "MinimumOSVersion",
+        "MCMMetadataIdentifier")
 
     fun read(data: ByteArray): Map<String, String> = try {
         if (data.size >= 8 && data.decodeToString(0, 8) == "bplist00") Binary(data).strings()

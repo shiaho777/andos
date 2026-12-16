@@ -54,9 +54,10 @@ def build_fixture(output, sdk, name, *, renderer_library=None, step_luma=False, 
                     CFBundlePackageType="APPL", CFBundleShortVersionString="2.1",
                     CFBundleSupportedPlatforms=["iPhoneOS"], CFBundleVersion="3",
                     LSRequiresIPhoneOS=True, MinimumOSVersion="16.0", UIDeviceFamily=[1], UILaunchScreen={})
-        if previous_orbit:
-            info.update(CFBundleShortVersionString="2.0", CFBundleVersion="2")
         frameworks = []
+        if previous_orbit:
+            frameworks.append("-DHK_ORBIT_DOCUMENT")
+            info.update(CFBundleShortVersionString="2.0", CFBundleVersion="2")
         if name == "Prism":
             source = here.parents[1] / "reims/avc_mp4.m"
             frameworks = ["-framework", "AVFoundation", "-framework", "CoreMedia", "-framework", "QuartzCore"]

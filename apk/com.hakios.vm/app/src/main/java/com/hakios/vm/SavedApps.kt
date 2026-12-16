@@ -3,6 +3,7 @@ package com.hakios.vm
 import java.io.DataInputStream
 import java.io.File
 import java.io.InterruptedIOException
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.CRC32
@@ -26,11 +27,29 @@ internal data class SavedApp(val info: IpaInfo, val image: String, val generatio
 internal object SavedApps {
     private const val BLOCK = 4096L
     private const val SLOT = 2L shl 30
-    private val path = Regex("""containers/Bundle/Application/([0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})/[^/]+\.app/Info\.plist""")
+    private const val UUID = "[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+    private val metadata = Regex("""(mobile/Containers/Data/Application/$UUID)/\.com\.apple\.mobile_container_manager\.metadata\.plist""")
+    private val path = Regex("""containers/Bundle/Application/($UUID)/[^/]+\.app/Info\.plist""")
     private data class Header(val offset: Long, val generation: Long, val size: Long, val entries: Long, val crc: Int)
 
-    fun read(disk: File, image: String, cancelled: () -> Boolean): List<SavedApp> {
-        if (!disk.exists()) return emptyList()
+    private class Snapshot(val head: Header, val apps: List<SavedApp>, val owners: Map<String, String?>)
+
+    fun read(disk: File, image: String, cancelled: () -> Boolean): List<SavedApp> =
+        snapshot(disk, image, false, cancelled)?.apps.orEmpty()
+
+    fun documents(disk: File, app: SavedApp, cache: File, request: InstallRequest): DocumentExport {
+        val current = checkNotNull(snapshot(disk, app.image, true) { request.cancelled }) { "没有可用的 iOS 存档。" }
+        check(AppInventory(app.image, current.apps).find(app.info.id) == app) { "应用或存档已变化，请重新选择。" }
+        val roots = current.owners.filterValues { it.equals(app.info.id, ignoreCase = true) }
+        val root = roots.keys.singleOrNull()
+        check(root != null && roots[root] == app.info.id) { "无法唯一确认该应用的数据目录，已停止导出。" }
+        return AppDocuments.prepare(app, root, cache) { docs ->
+            scan(disk, current.head, app.image, { request.cancelled }, false, docs)
+        }
+    }
+
+    private fun snapshot(disk: File, image: String, owners: Boolean, cancelled: () -> Boolean): Snapshot? {
+        if (!disk.exists()) return null
         check(disk.length() == BLOCK + 2 * SLOT) { "iOS 数据盘大小无效。" }
         var populated = false
         val headers = disk.inputStream().use { input ->
@@ -54,16 +73,17 @@ internal object SavedApps {
         }
         for (header in headers.sortedByDescending { it.generation }) {
             try {
-                return scan(disk, header, image, cancelled)
+                return scan(disk, header, image, cancelled, owners)
             } catch (_: IllegalArgumentException) {
                 continue
             }
         }
         check(!populated) { "没有可校验的 iOS 存档，请检查数据盘。" }
-        return emptyList()
+        return null
     }
 
-    private fun scan(disk: File, head: Header, image: String, cancelled: () -> Boolean): List<SavedApp> =
+    private fun scan(disk: File, head: Header, image: String, cancelled: () -> Boolean,
+                     identify: Boolean, docs: AppDocuments? = null): Snapshot =
         disk.inputStream().use { input ->
             input.channel.position(head.offset)
             val crc = CRC32()
@@ -77,16 +97,18 @@ internal object SavedApps {
                 stream.readFully(bytes, 0, count)
                 remaining -= count
             }
-            fun discard(size: Long) {
+            fun consume(size: Long, output: OutputStream? = null) {
                 require(size in 0..remaining)
                 var left = size
                 while (left > 0) {
                     val chunk = minOf(left, scratch.size.toLong()).toInt()
                     read(scratch, chunk)
+                    output?.write(scratch, 0, chunk)
                     left -= chunk
                 }
             }
             val apps = mutableListOf<SavedApp>()
+            val owners = mutableMapOf<String, String?>()
             repeat(head.entries.toInt()) {
                 read(scratch, 48)
                 val kind = entry.getInt(0)
@@ -95,17 +117,28 @@ internal object SavedApps {
                 val size = entry.getLong(40)
                 require(kind in 1..5 && length in 0..1023 && attributes in 0..4096)
                 read(scratch, length)
-                val match = if (kind == 2 && size in 1..1048576)
-                    path.matchEntire(String(scratch, 0, length, Charsets.UTF_8)) else null
+                val name = if (kind == 2 && (docs != null || size in 1..1048576))
+                    String(scratch, 0, length, Charsets.UTF_8) else null
+                val match = if (name != null && docs == null) path.matchEntire(name) else null
+                val root = if (name != null && identify) metadata.matchEntire(name)?.groupValues?.get(1) else null
                 repeat(attributes) {
                     read(scratch, 8)
                     val key = entry.getInt(0)
                     val value = entry.getInt(4)
                     require(key >= 0 && value >= 0)
-                    discard(key.toLong() + value)
+                    consume(key.toLong() + value)
                 }
-                if (match == null) {
-                    discard(size)
+                if (root != null) {
+                    val bytes = ByteArray(size.toInt())
+                    read(bytes, bytes.size)
+                    val owner = try {
+                        IpaPlist.read(bytes)["MCMMetadataIdentifier"]
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    }
+                    owners[root] = if (root in owners) null else owner
+                } else if (match == null) {
+                    consume(size, if (name != null) docs?.begin(name, size) else null)
                 } else {
                     val bytes = ByteArray(size.toInt())
                     read(bytes, bytes.size)
@@ -118,9 +151,9 @@ internal object SavedApps {
                         apps.add(SavedApp(info, image, head.generation, match.groupValues[1]))
                     }
                 }
-                discard((8 - (head.size - remaining) % 8) % 8)
+                consume((8 - (head.size - remaining) % 8) % 8)
             }
             require(remaining == 0L && crc.value.toInt() == head.crc)
-            apps.sortedBy { it.info.name }
+            Snapshot(head, apps.sortedBy { it.info.name }, owners)
         }
 }

@@ -213,7 +213,7 @@ class LayerReplayTest : Instrumentation() {
                 immersiveChecks -> "Immersive session and touch checks passed"
                 softwareChecks -> "Software scanout pixel checks passed"
                 metalChecks == "unsupported" -> "Vulkan device rejection and software scanout passed"
-                updateOrbit -> "Orbit 2.0 to 2.1 update, automatic launch, touch, save and restart passed"
+                updateOrbit -> "Orbit 2.0 to 2.1 update, automatic launch, touch, document export and restart passed"
                 openAfterInstall -> "Orbit install, automatic first launch, touch, save and registration after restart passed"
                 launchOrbit -> "Orbit icon and scheduled launches, UIKit rendering and touch after restart passed"
                 uninstallIpa -> "IPA installation, restored inventory, uninstall and saved removal passed"

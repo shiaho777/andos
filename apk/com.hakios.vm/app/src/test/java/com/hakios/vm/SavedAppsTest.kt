@@ -6,6 +6,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.CRC32
+import java.util.zip.ZipInputStream
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -29,12 +30,13 @@ class SavedAppsTest {
 
     private fun crc(bytes: ByteArray) = CRC32().apply { update(bytes) }.value.toInt()
     private fun buffer(size: Int) = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
-    private fun save(generation: Long, vararg files: Pair<String, ByteArray>, invalid: Boolean = false) {
+    private fun save(generation: Long, vararg files: Pair<String, ByteArray>, invalid: Boolean = false,
+                     kinds: Map<String, Int> = emptyMap()) {
         val slot = ((generation - 1) % 2).toInt()
         val content = ByteArrayOutputStream()
         for ((name, data) in files) {
             val bytes = name.toByteArray()
-            val entry = buffer(48).putInt(2).putInt(20, bytes.size).putInt(24, 1).putLong(40, data.size.toLong())
+            val entry = buffer(48).putInt(kinds[name] ?: 2).putInt(20, bytes.size).putInt(24, 1).putLong(40, data.size.toLong())
             content.write(entry.array())
             content.write(bytes)
             content.write(buffer(8).putInt(1).putInt(4).array())
@@ -57,6 +59,89 @@ class SavedAppsTest {
     }
 
     private fun apps() = SavedApps.read(state.disk, image.sha256) { false }
+
+    private val root = "mobile/Containers/Data/Application/BA524D84-3512-48FE-981B-D237EDB47ED3"
+    private val other = "mobile/Containers/Data/Application/$uuid"
+    private fun owner(directory: String, identifier: String = id) =
+        "$directory/.com.apple.mobile_container_manager.metadata.plist" to
+            "<plist version=\"1.0\"><dict><key>MCMMetadataIdentifier</key><string>$identifier</string></dict></plist>".toByteArray()
+
+    private fun export(app: SavedApp, request: InstallRequest = InstallRequest()) =
+        SavedApps.documents(state.disk, app, folder.root, request)
+
+    @Test fun exportsOnlyRegularDocumentsFromTheMatchingDataContainer() {
+        val note = ByteArray(187121) { (it * 19).toByte() }
+        val link = "$root/Documents/link"
+        val hard = "$root/Documents/hard"
+        save(1, "$root/Documents/笔记/会议.txt" to note, path to info(), owner(other, "org.other"), owner(root),
+            "$other/Documents/secret" to note, "$root/Library/secret" to note, "$root/Documents2/no" to note,
+            "$root/Documents/empty" to byteArrayOf(), link to "target".toByteArray(), hard to "target".toByteArray(),
+            kinds = mapOf(link to 3, hard to 4))
+        val app = apps().single()
+        val result = ByteArrayOutputStream()
+        export(app).use {
+            assertEquals(2, it.count)
+            assertEquals(note.size.toLong(), it.bytes)
+            assertFalse(folder.root.listFiles()!!.any { f -> f.name.endsWith(".zip") })
+            save(2, path to info(), owner(root), "$root/Documents/different" to note)
+            it.writeTo(result, InstallRequest())
+        }
+        ZipInputStream(result.toByteArray().inputStream()).use {
+            assertEquals("Documents/笔记/会议.txt", it.nextEntry.name)
+            assertArrayEquals(note, it.readBytes())
+            assertEquals("Documents/empty", it.nextEntry.name)
+            assertEquals(-1, it.read())
+            assertNull(it.nextEntry)
+        }
+        assertThrows(IllegalStateException::class.java) { export(app) }
+    }
+
+    @Test fun rejectsAmbiguousDataContainersAndStaleSelections() {
+        val doc = "$root/Documents/test" to byteArrayOf(3)
+        for (owners in listOf(listOf(owner(other)), listOf(owner(root, id.uppercase())),
+            listOf(owner(root), owner(other)), listOf(owner(root), owner(root, "other")),
+            listOf(owner(root), owner(other, id.uppercase())))) {
+            save(1, path to info(), doc, *owners.toTypedArray())
+            val app = apps().single()
+            assertThrows(IllegalStateException::class.java) { export(app) }
+        }
+        save(1, path to info(), doc, owner(root))
+        val app = apps().single()
+        assertThrows(IllegalStateException::class.java) { export(app.copy(container = "another")) }
+        assertThrows(IllegalStateException::class.java) { export(app.copy(generation = 2)) }
+    }
+
+    @Test fun rejectsDuplicateOrUnsafeDocumentPathsAndEmptyFolders() {
+        val base = "$root/Documents/"
+        val file = base + "ok" to byteArrayOf()
+        for (name in listOf("ok", "../note", "folder/./note", "a//b", "/abs", "x:y", "a\\b", "a\u0000b")) {
+            save(1, path to info(), owner(root), file, base + name to byteArrayOf())
+            assertThrows(IllegalStateException::class.java) { export(apps().single()) }
+        }
+        save(1, path to info(), owner(root))
+        assertThrows(IllegalStateException::class.java) { export(apps().single()) }
+    }
+
+    @Test fun corruptArchiveDoesNotLeakEntriesAndBothStagesAreCancellable() {
+        save(1, path to info(), owner(root), "$root/Documents/original" to byteArrayOf(1))
+        save(2, path to info(), owner(root), "$root/Documents/corrupt" to byteArrayOf(2), invalid = true)
+        val app = apps().single()
+        val cancelled = InstallRequest().apply { cancel() }
+        assertThrows(InterruptedIOException::class.java) { export(app, cancelled) }
+        export(app).use {
+            val out = ByteArrayOutputStream()
+            assertThrows(InterruptedIOException::class.java) { it.writeTo(out, cancelled) }
+            assertEquals(0, out.size())
+            it.writeTo(out, InstallRequest())
+            ZipInputStream(out.toByteArray().inputStream()).use { zip ->
+                assertEquals("Documents/original", zip.nextEntry.name)
+                assertEquals(1, zip.read())
+                assertNull(zip.nextEntry)
+            }
+        }
+        save(1, path to info(), invalid = true)
+        assertThrows(IllegalStateException::class.java) { export(app) }
+    }
 
     @Test fun readsOnlyTopLevelUserAppsAndPreservesControlSector() {
         state.requestSave()

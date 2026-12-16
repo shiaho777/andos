@@ -6,9 +6,11 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.util.Log
 import android.widget.ImageView
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipInputStream
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
@@ -87,15 +89,31 @@ private fun Instrumentation.verifyOrbitUpdate(scratch: File, selected: IpaSelect
             it.save()
         }
     }
-    val initial = previous.select(previous.items().single(), true) { false }
-    bootBoard(false, initial, scratch, null, testLibrary = previous)
+    val initial = previous.select(previous.items().single(), true) { false }.copy(openAfterInstall = true)
+    bootBoard(false, initial, scratch, null, launchOrbit = true, testLibrary = previous)
     cache.resolve("qemu/guest.log").copyTo(cache.resolve("before-update.log"), overwrite = true)
     val disk = scratch.listFiles()!!.single { it.extension == "state" }
     val image = disk.nameWithoutExtension.removePrefix("ios-v2-")
     fun inventory() = AppInventory(image, SavedApps.read(disk, image) { false })
+    fun checkDocument(app: SavedApp) {
+        val expected = "Orbit 2.0\n".toByteArray()
+        val data = ByteArrayOutputStream()
+        val request = InstallRequest()
+        SavedApps.documents(disk, app, scratch, request).use {
+            check(it.count == 1 && it.bytes == expected.size.toLong())
+            it.writeTo(data, request)
+        }
+        ZipInputStream(data.toByteArray().inputStream()).use {
+            check(it.nextEntry?.name == "Documents/Orbit.txt")
+            check(it.readBytes().contentEquals(expected))
+            check(it.nextEntry == null)
+        }
+        Log.i("HakiOSMetal", "Orbit document verified, version=${app.info.version} generation=${app.generation}")
+    }
     val before = inventory()
     val old = checkNotNull(before.find(selected.id))
     check(old.info.release == "2.0" && old.info.build == "2")
+    checkDocument(old)
     val local = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
     val file = local.items().single { it.info?.id == selected.id }
     val info = checkNotNull(file.info)
@@ -110,9 +128,11 @@ private fun Instrumentation.verifyOrbitUpdate(scratch: File, selected: IpaSelect
     cache.resolve("springboard.png").copyTo(cache.resolve("installed.png"), overwrite = true)
     val updated = checkNotNull(inventory().find(selected.id))
     check(updated.info == info && updated.generation > old.generation)
+    checkDocument(updated)
     bootBoard(false, null, scratch, selected.id)
     val restored = checkNotNull(inventory().find(selected.id))
     check(restored.info == info && restored.container == updated.container && restored.generation > updated.generation)
+    checkDocument(restored)
     Log.i("HakiOSMetal", "Orbit ${old.info.versionText} -> ${restored.info.versionText}, generations " +
         "${old.generation} -> ${updated.generation} -> ${restored.generation}")
 }
