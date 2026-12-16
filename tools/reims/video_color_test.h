@@ -247,13 +247,73 @@ static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, 
     return YES;
 }
 
+static float srgbTap(uint8_t code, unsigned channel)
+{
+    float n = code / 255.0f;
+    if (channel == 3) return n;
+    return n <= 0.04045f ? n / 12.92f : powf((n + 0.055f) / 1.055f, 2.4f);
+}
+
+static void srgbPattern(uint8_t *bytes, unsigned bank)
+{
+    for (unsigned i = 0; i < ColorWidth * ColorHeight; ++i) {
+        unsigned n = bank * ColorWidth * ColorHeight + i;
+        for (unsigned k = 0; k < 4; ++k) bytes[4 * i + k] = (uint8_t)(n * (89 + 18 * k) + k * 71);
+    }
+}
+
+static BOOL verifySrgbCubic(const float *direct, const float *indirect, MTLPixelFormat format, unsigned bank)
+{
+    uint8_t bytes[ColorWidth * ColorHeight * 4];
+    srgbPattern(bytes, bank);
+    for (int y = 0; y < ColorHeight; ++y) for (int x = 0; x < ColorWidth; ++x) {
+        for (int tiled = 0; tiled < 2; ++tiled) {
+            int s = x * 293 + y * 31 - 321 + (tiled ? 256 : 0);
+            int t = y * 307 + x * 13 - 241 - (tiled ? 256 : 0);
+            float wx[4], wy[4], sum[4] = {};
+            colorWeights(s, wx);
+            colorWeights(t, wy);
+            for (int j = 0; j < 4; ++j) {
+                int v = (t >> 8) + j - 1;
+                if (tiled && (v < 0 || v >= ColorHeight)) continue;
+                v = MAX(0, MIN(ColorHeight - 1, v));
+                for (int i = 0; i < 4; ++i) {
+                    int u = (s >> 8) + i - 1;
+                    u = tiled ? (u + ColorWidth) % ColorWidth : MAX(0, MIN(ColorWidth - 1, u));
+                    for (unsigned k = 0; k < 4; ++k) {
+                        unsigned c = format == MTLPixelFormatBGRA8Unorm_sRGB && k < 3 ? 2 - k : k;
+                        sum[k] += wx[i] * wy[j] * srgbTap(bytes[4 * (v * ColorWidth + u) + c], k);
+                    }
+                }
+            }
+            for (unsigned k = 0; k < 4; ++k) {
+                float expected = fmaxf(0, fminf(1, sum[k]));
+                unsigned lane = tiled * 4 + k;
+                float a = direct[48 + lane], b = indirect[lane];
+                float da = fabsf(a - expected), db = fabsf(b - expected);
+                if (!(da <= 1.0f / 512 && db <= 1.0f / 512)) {
+                    printf("reims: sRGB %u bank %u pixel %d,%d lane %u got %.8g and %.8g expected %.8g\n",
+                           (unsigned)format, bank, x, y, lane, a, b, expected);
+                    return NO;
+                }
+            }
+        }
+        direct += 72;
+        indirect += 8;
+    }
+    return YES;
+}
+
 static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
 {
     CFStringRef matrices[] = {NULL, CFSTR("ITU_R_601_4"), CFSTR("ITU_R_709_2"), CFSTR("ITU_R_2020")};
     enum { Layouts = sizeof(colorLayouts) / sizeof(ColorLayout), Views = Layouts * 2 * 4 * ColorViews };
     const MTLPixelFormat formats[] = {MTLPixelFormatR8Unorm, MTLPixelFormatRGBA8Unorm,
-                                      MTLPixelFormatRG8Snorm, MTLPixelFormatR16Unorm};
+                                      MTLPixelFormatRG8Snorm, MTLPixelFormatR16Unorm,
+                                      MTLPixelFormatRGBA8Unorm_sRGB, MTLPixelFormatRGBA8Unorm_sRGB,
+                                      MTLPixelFormatBGRA8Unorm_sRGB, MTLPixelFormatBGRA8Unorm_sRGB};
     enum { Textures = Views + sizeof(formats) / sizeof(formats[0]), IndirectStride = ColorWidth * ColorHeight * 8 };
+    enum { SrgbStart = Textures - 4 };
     NSError *error = nil;
     id<MTLFunction> function = [library newFunctionWithName:@"hakios_video"];
     if (!function) {
@@ -364,6 +424,7 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
             printf("reims: ordinary texture setup failed at %u\n", i);
             return NO;
         }
+        if (i + Views >= SrgbStart) srgbPattern(bytes, (i + Views - SrgbStart) % 2);
         [image replaceRegion:MTLRegionMake2D(0, 0, ColorWidth, ColorHeight) mipmapLevel:0
                    withBytes:bytes bytesPerRow:ColorWidth * 4];
         [images addObject:image];
@@ -393,6 +454,7 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     for (unsigned slot = 0; slot < Textures; ++slot) {
         const float *direct = (const float *)output.contents + slot * ColorStride;
         const float *actual = (const float *)output.contents + Textures * ColorStride + slot * IndirectStride;
+        if (slot >= SrgbStart && !verifySrgbCubic(direct, actual, formats[slot - Views], (slot - SrgbStart) % 2)) return NO;
         for (unsigned i = 0; i < IndirectStride; ++i) {
             float expected = direct[(i / 8) * 72 + 48 + i % 8];
             if (!(fabsf(actual[i] - expected) <= 1.0f / 2048)) {
@@ -402,6 +464,8 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
             }
         }
     }
+    printf("reims: %u RGBA8 and BGRA8 sRGB bicubic samples verified against linear-light reference\n",
+           (unsigned)((Textures - SrgbStart) * ColorWidth * ColorHeight * 2 * 2));
     printf("reims: %u argument buffer bicubic samples matched %u direct textures\n",
            (unsigned)(Textures * ColorWidth * ColorHeight * 2), (unsigned)Textures);
     unsigned count = Views * ColorWidth * ColorHeight;

@@ -1,0 +1,37 @@
+diff --git a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
+--- a/crates/metal2vulkan/src/metal/format/mod.rs
++++ b/crates/metal2vulkan/src/metal/format/mod.rs
+@@ -1941,8 +1941,6 @@
+ ///
+-/// `None` for a format of no measured family (compressed, YUV, stencil, integer and
+-/// extended-range formats), whose bicubic sample Metal does not establish, and for a format of
+-/// 8-bit sRGB codes, whose decode before the sum the identity domains do not establish: a
+-/// consumer refuses a bicubic sample of such a texture.
+ pub fn bicubic_texels_word(pf: PixelFormat, swizzle: TextureSwizzleChannels) -> Option<u32> {
+-    if crate::metal::texel_format::srgb_coded(pf) {
++    if crate::metal::texel_format::srgb_coded(pf)
++        && !matches!(pf, PixelFormat::RGBA8UnormSRGB | PixelFormat::BGRA8UnormSRGB)
++    {
+         return None;
+@@ -1950,2 +1948,21 @@
+     crate::metal::bicubic::texels(pf).map(|t| t.with_border(pf, swizzle).0)
++}
++
++#[test]
++fn bicubic_srgb_views_filter_decoded_colors() {
++    use crate::metal::bicubic::BicubicTexels;
++    use crate::metal::{PixelFormat as P, TextureSwizzle as S};
++    for swizzle in [
++        TextureSwizzleChannels::DEFAULT,
++        TextureSwizzleChannels::new(S::Alpha, S::One, S::Zero, S::Red),
++    ] {
++        let plain = bicubic_texels_word(P::RGBA8Unorm, swizzle).unwrap();
++        let decoded = plain & !BicubicTexels::EXACT;
++        for pf in [P::RGBA8UnormSRGB, P::BGRA8UnormSRGB] {
++            assert_eq!(bicubic_texels_word(pf, swizzle), Some(decoded));
++        }
++        for pf in [P::R8UnormSRGB, P::RG8UnormSRGB, P::BC1RGBASRGB, P::RGBA8Uint] {
++            assert_eq!(bicubic_texels_word(pf, swizzle), None);
++        }
++    }
+ }

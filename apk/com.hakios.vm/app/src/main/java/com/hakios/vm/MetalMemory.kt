@@ -72,7 +72,7 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
         private fun verifiedFrames(lines: List<String>) =
             lines.filter { it.startsWith("reims: IOSurface ") || it.startsWith("reims: child ") ||
                 it.startsWith("reims: exporter exiting ") || (it.startsWith("reims: ") && "cross-queue" in it) ||
-                it.startsWith("reims: panel ") || "argument buffer bicubic" in it } == listOf(
+                it.startsWith("reims: panel ") || "argument buffer bicubic" in it || "sRGB bicubic samples" in it } == listOf(
                 "reims: IOSurface GPU frame 0 verified", "reims: IOSurface GPU frame 0 verified",
                 "reims: exporter exiting while waiting for 19 at 7",
                 "reims: child abrupt exited", "reims: IOSurface CPU frame 1 and padding verified",
@@ -88,7 +88,8 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                 "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes",
                 "reims: IOSurface partial blits, peer pixels and padding verified",
                 "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes",
-                "reims: 37888 argument buffer bicubic samples matched 148 direct textures",
+                "reims: 2048 RGBA8 and BGRA8 sRGB bicubic samples verified against linear-light reference",
+                "reims: 38912 argument buffer bicubic samples matched 152 direct textures",
                 "reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed, 73728 anisotropic, 36864 bicubic samples and 73728 gathers",
                 "reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels",
                 "reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709",

@@ -252,7 +252,8 @@ reims: child video-full exited
 reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes
 reims: IOSurface partial blits, peer pixels and padding verified
 reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes
-reims: 37888 argument buffer bicubic samples matched 148 direct textures
+reims: 2048 RGBA8 and BGRA8 sRGB bicubic samples verified against linear-light reference
+reims: 38912 argument buffer bicubic samples matched 152 direct textures
 reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed, 73728 anisotropic, 36864 bicubic samples and 73728 gathers
 reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels
 reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709
@@ -410,13 +411,21 @@ Metal 的 `texture2d.gather` 从相邻的 2 × 2 个像素提取同一个通道�
 
 [客体驱动](../tools/reims/ios-argument-texture.patch)原先只将资源索引写入纹理 ID。现在二维纹理的 ID 低 32 位仍是原索引，高 32 位存放[格式字](../tools/reims/argument_texture.h)。IOSurface 的矩阵与全范围标记取自创建纹理时发给宿主的同一份描述。该信息在后续读取 ID 时保持不变。对照固定版本的 `TextureWord::of`，191 种格式与每种格式的 1,296 种通道映射共 247,536 组格式字全部相符。
 
-[自检](../tools/reims/video_color_test.h)通过 `MTLArgumentEncoder` 把 144 个视频视图和 4 张普通纹理写入同一缓冲区的不同位置。普通纹理使用 R8Unorm、RGBA8Unorm、RG8Snorm 和 R16Unorm。每张 16 × 8 纹理执行两组双三次采样，逐通道比较间接绑定和直接绑定的 37,888 个结果，绝对误差上限为 1/2048。视频的直接绑定结果另与 CPU 参考值比较。
+[自检](../tools/reims/video_color_test.h)通过 `MTLArgumentEncoder` 把 144 个视频视图和 8 张普通纹理写入同一缓冲区的不同位置。普通纹理包括 R8Unorm、RGBA8Unorm、RG8Snorm、R16Unorm 和下文的四张 sRGB 纹理。每张 16 × 8 纹理执行两组双三次采样，逐通道比较间接绑定和直接绑定的 38,912 个结果，绝对误差上限为 1/2048。视频的直接绑定结果另与 CPU 参考值比较。
 
 输出缓冲区用 NaN 填充。即使同一张纹理在两条路径上都没执行，残留的初始值也会让比较失败。用 M4 Pro 故意跳过第 148 张纹理的两次派发，测试在该纹理的第一个像素报错。
 
 Android 15 ARM64 模拟器中，同一客体镜像配合 `d15c254` 的图形库在创建 `hakios_indirect` 管线时报告 `SamplerBicubicFilter`。更新两个图形库后，M4 Pro 原生 Metal 和 Android 两次 TCG 启动都通过了对照。第二次启动从缓存读入 11 份记录，新转译数为零。
 
-支持范围限于在同一基本块中从参数缓冲区加载后采样的二维纹理。跨块传递、条件选择后的纹理和使用双三次采样器的间接 `gather` 仍会被拒绝。未覆盖依赖父纹理尺寸的小 mip 视图、普通 RGBA8Unorm_sRGB 纹理或 Android 真机。当前直接绑定路径会拒绝 RGBA8Unorm_sRGB 的双三次采样。
+支持范围限于在同一基本块中从参数缓冲区加载后采样的二维纹理。跨块传递、条件选择后的纹理和使用双三次采样器的间接 `gather` 仍会被拒绝。尚未覆盖依赖父纹理尺寸的小 mip 视图或 Android 真机。
+
+#### RGBA8 和 BGRA8 的 sRGB 双三次采样
+
+[格式补丁](../tools/reims/srgb-bicubic.patch)允许直接绑定的 `RGBA8Unorm_sRGB` 和 `BGRA8Unorm_sRGB` 使用双三次采样。Vulkan 的 sRGB 视图在每次取样时把 RGB 代码值转换到线性空间，透明度保持线性。转译器对 4 × 4 个采样点加权求和，再把输出限制在 0 到 1。两种格式沿用归一化无符号纹理的范围和边界规则，求和时不使用普通 8 位 UNORM 纹理的定点舍入。其他 sRGB 格式的支持范围没有改变。
+
+每种格式使用两张 16 × 8 纹理，各通道在两张图中遍历 0 到 255。测试采用边缘钳位，以及横向重复、纵向零边界并加上 (1, −1) 偏移这两种组合。直接绑定和参数缓冲区共返回 2,048 个四通道样本。[CPU 参考计算](../tools/reims/video_color_test.h)从输入字节独立解码，按 Catmull-Rom 权重计算每个通道。两条路径各自与参考值的绝对误差上限为 1/512，彼此的误差上限为 1/2048。
+
+在 Apple M4 Pro 上，临时改用普通 UNORM 视图、交换红蓝通道或对透明度执行 sRGB 解码，三项对照实验都在首个像素触发错误。在 Android 15 ARM64 模拟器上，同一客体镜像使用 `8cd91cc` 的图形库时，直接绑定的 RGBA8 sRGB 纹理被拒绝，首个结果仍为 NaN。更新后原生 Metal 和两次 TCG + Vulkan 客体自检均通过。该测试覆盖单层二维纹理和计算着色器，未验证压缩纹理、跨 mip 采样或 Android 真机。
 
 ### AVC 解码与 Metal 回读
 

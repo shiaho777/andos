@@ -89,7 +89,13 @@ cd apk/com.hakios.vm
 
 跨队列等待期间，另一个只使用 CPU 的子进程会改写第二张 IOSurface。Android 依次核对等待、子进程退出、CPU 图案、队列恢复和[局部写回](reims-vgpu.md#等待期间的局部写回)。成功时日志包含 `reims: IOSurface partial blits, peer pixels and padding verified`。另两个子进程更新[四张双平面视频图像](reims-vgpu.md#nv12-和-p010-双平面写回)。自检还要验证亮度和色度分别作为渲染附件时不会覆盖另一平面，检查 CPU 局部更新，并用 GPU 回读全部八个平面。成功日志须包含 `reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes`。
 
-随后执行[双平面视频采样](reims-vgpu.md#双平面视频采样)，检查 8 位和 10 位的 4:2:0、4:2:2、4:4:4 纹理在 RGB、原始分量和 sRGB 三种视图中的直接读取、最近邻、双线性、混合过滤、各向异性、双三次采样和[四点读取](reims-vgpu.md#四点读取)。各向异性测试需要 Vulkan 设备支持 `samplerAnisotropy`，本次模拟器报告的上限为 16。[参数缓冲区测试](reims-vgpu.md#参数缓冲区中的双三次采样)还会比较同一纹理的两种绑定方式。成功日志须依次包含 `reims: 37888 argument buffer bicubic samples matched 148 direct textures` 和 `reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed, 73728 anisotropic, 36864 bicubic samples and 73728 gathers`。
+随后执行[双平面视频采样](reims-vgpu.md#双平面视频采样)，检查 8 位和 10 位的 4:2:0、4:2:2、4:4:4 纹理在 RGB、原始分量和 sRGB 三种视图中的直接读取、最近邻、双线性、混合过滤、各向异性、双三次采样和[四点读取](reims-vgpu.md#四点读取)。各向异性测试需要 Vulkan 设备支持 `samplerAnisotropy`，本次模拟器报告的上限为 16。[参数缓冲区测试](reims-vgpu.md#参数缓冲区中的双三次采样)还会比较同一纹理的两种绑定方式。对 [RGBA8 和 BGRA8 的 sRGB 纹理](reims-vgpu.md#rgba8-和-bgra8-的-srgb-双三次采样)，两种绑定方式还要分别与 CPU 在线性空间计算的结果比较。成功日志须依次包含以下三行。
+
+```text
+reims: 2048 RGBA8 and BGRA8 sRGB bicubic samples verified against linear-light reference
+reims: 38912 argument buffer bicubic samples matched 152 direct textures
+reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed, 73728 anisotropic, 36864 bicubic samples and 73728 gathers
+```
 
 最后运行 [AVC 解码与 Metal 回读](reims-vgpu.md#avc-解码与-metal-回读)。Android 端须提供能向 AImageReader 输出可读 YUV 420 888 的 H.264 解码器。这项单路自检与[双路 VideoToolbox 测试](reims-vgpu.md#通过系统媒体服务解码)分开运行。宿主依次打开和关闭四个会话，分别解码 6、6、6、2 帧，每帧 25,344 字节。第一组使用微秒时间戳，后三组使用帧编号，由客体恢复 [Core Media 样本](reims-vgpu.md#core-media-样本)的原始时间。最后两组验证[进程内 VideoToolbox 会话](reims-vgpu.md#进程内-videotoolbox-会话)的回调与图像生命周期。请同步更新 APK、客体驱动、`video.metallib` 和 `guest.bin`。成功时客体依次输出以下三行。
 
