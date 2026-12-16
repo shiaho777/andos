@@ -1076,6 +1076,7 @@ def verify_android(out, pipelines=False, draw_error=False):
     if "rt-unbuilt-iosurface-texture" in host:
         raise RuntimeError(f"Host refused an IOSurface texture, see {log}")
     frames = [line for line in results if "cross-queue" in line or "argument buffer bicubic" in line or
+              "argument buffer texture branch" in line or
               "sRGB bicubic samples" in line or
               line.startswith(("reims: IOSurface ", "reims: child ", "reims: exporter exiting "))]
     if frames != ["reims: IOSurface GPU frame 0 verified"] * 2 + [
@@ -1095,6 +1096,7 @@ def verify_android(out, pipelines=False, draw_error=False):
             "reims: 38912 argument buffer bicubic samples matched 152 direct textures",
             "reims: 77824 argument buffer bicubic gathers matched 152 direct textures",
             "reims: 58368 argument buffer bicubic selections matched 152 direct textures",
+            "reims: 77824 argument buffer texture branch results matched 152 direct textures",
             "reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed, 73728 anisotropic, 36864 bicubic samples and 73728 gathers",
             "reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels",
             "reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709",

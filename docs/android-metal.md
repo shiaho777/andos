@@ -89,13 +89,14 @@ cd apk/com.hakios.vm
 
 跨队列等待期间，另一个只使用 CPU 的子进程会改写第二张 IOSurface。Android 依次核对等待、子进程退出、CPU 图案、队列恢复和[局部写回](reims-vgpu.md#等待期间的局部写回)。成功时日志包含 `reims: IOSurface partial blits, peer pixels and padding verified`。另两个子进程更新[四张双平面视频图像](reims-vgpu.md#nv12-和-p010-双平面写回)。自检还要验证亮度和色度分别作为渲染附件时不会覆盖另一平面，检查 CPU 局部更新，并用 GPU 回读全部八个平面。成功日志须包含 `reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes`。
 
-随后执行[双平面视频采样](reims-vgpu.md#双平面视频采样)，检查 8 位和 10 位的 4:2:0、4:2:2、4:4:4 纹理在 RGB、原始分量和 sRGB 三种视图中的直接读取、最近邻、双线性、混合过滤、各向异性、双三次采样和[四点读取](reims-vgpu.md#四点读取)。各向异性测试需要 Vulkan 设备支持 `samplerAnisotropy`，本次模拟器报告的上限为 16。[参数缓冲区测试](reims-vgpu.md#参数缓冲区中的双三次采样)还会比较同一纹理的两种绑定方式。对 [RGBA8 和 BGRA8 的 sRGB 纹理](reims-vgpu.md#rgba8-和-bgra8-的-srgb-双三次采样)，两种绑定方式还要分别与 CPU 在线性空间计算的结果比较。[间接四点读取](reims-vgpu.md#参数缓冲区中的四点读取)会逐项核对相邻四个像素的通道值和顺序。[条件选择测试](reims-vgpu.md#按像素选择参数缓冲区纹理)让相邻像素使用不同纹理，验证采样时的格式和四点读取结果。成功日志须依次包含以下五行。
+随后执行[双平面视频采样](reims-vgpu.md#双平面视频采样)，检查 8 位和 10 位的 4:2:0、4:2:2、4:4:4 纹理在 RGB、原始分量和 sRGB 三种视图中的直接读取、最近邻、双线性、混合过滤、各向异性、双三次采样和[四点读取](reims-vgpu.md#四点读取)。各向异性测试需要 Vulkan 设备支持 `samplerAnisotropy`，本次模拟器报告的上限为 16。[参数缓冲区测试](reims-vgpu.md#参数缓冲区中的双三次采样)还会比较同一纹理的两种绑定方式。对 [RGBA8 和 BGRA8 的 sRGB 纹理](reims-vgpu.md#rgba8-和-bgra8-的-srgb-双三次采样)，两种绑定方式还要分别与 CPU 在线性空间计算的结果比较。[间接四点读取](reims-vgpu.md#参数缓冲区中的四点读取)会逐项核对相邻四个像素的通道值和顺序。[条件选择测试](reims-vgpu.md#按像素选择参数缓冲区纹理)让相邻像素使用不同纹理，验证采样时的格式和四点读取结果。[分支测试](reims-vgpu.md#分支汇合后的纹理采样)在部分像素改用第三张纹理，汇合后继续采样。成功日志须依次包含以下六行。
 
 ```text
 reims: 2048 RGBA8 and BGRA8 sRGB bicubic samples verified against linear-light reference
 reims: 38912 argument buffer bicubic samples matched 152 direct textures
 reims: 77824 argument buffer bicubic gathers matched 152 direct textures
 reims: 58368 argument buffer bicubic selections matched 152 direct textures
+reims: 77824 argument buffer texture branch results matched 152 direct textures
 reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed, 73728 anisotropic, 36864 bicubic samples and 73728 gathers
 ```
 

@@ -255,6 +255,8 @@ reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 plan
 reims: 2048 RGBA8 and BGRA8 sRGB bicubic samples verified against linear-light reference
 reims: 38912 argument buffer bicubic samples matched 152 direct textures
 reims: 77824 argument buffer bicubic gathers matched 152 direct textures
+reims: 58368 argument buffer bicubic selections matched 152 direct textures
+reims: 77824 argument buffer texture branch results matched 152 direct textures
 reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed, 73728 anisotropic, 36864 bicubic samples and 73728 gathers
 reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels
 reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709
@@ -436,7 +438,19 @@ Android 15 ARM64 模拟器中，同一客体镜像配合 `d15c254` 的图形库�
 
 [客体自检](../tools/reims/video_color_test.h)把第 `i` 张纹理和第 `(i + 76) % 152` 张配对。在每张纹理的 128 个坐标各执行两次双三次采样和一次四点读取。CPU 用坐标的奇偶性选择对应的直接绑定结果，逐通道比较 58,368 组输出，绝对误差上限为 1/2048。M4 Pro 原生 Metal 上，反转选择条件、固定使用第一张图或更改四点读取的偏移都能触发错误。
 
-在 Android 15 ARM64 模拟器上，使用相同客体镜像，仅更新两个 Vulkan 库及其构建记录，连续两次 TCG 启动都通过对照。第二次加载 11 份缓存记录，新增转译数为零。在单独的错误构建中，保留正确的纹理索引，只把两张纹理的格式信息对调，自检在纹理槽 69、像素 0 的通道 31 读到 1，预期为 0。尚未验证 Android 真机，跨基本块选择仍不支持。
+在 Android 15 ARM64 模拟器上，使用相同客体镜像，仅更新两个 Vulkan 库及其构建记录，连续两次 TCG 启动都通过对照。第二次加载 11 份缓存记录，新增转译数为零。在单独的错误构建中，保留正确的纹理索引，只把两张纹理的格式信息对调，自检在纹理槽 69、像素 0 的通道 31 读到 1，预期为 0。此轮验证覆盖同一基本块内的选择。
+
+#### 分支汇合后的纹理采样
+
+Metal 着色器可以在不同分支里选择纹理，汇合后再用同一个采样器读取。iOS 16.5 目标编译器会把这种写法编译为 AIR 的 `phi` 指令，按实际执行的分支取得纹理。[转译补丁](../tools/reims/texture-merge.patch)沿着纹理指针的 `phi` 和 `select` 追溯参数缓冲区加载。对双三次采样依赖的纹理，Vulkan 程序把处理后的纹理索引和格式字一起传入后续基本块。遇到循环时，每个指令只需追溯一次。补丁也处理来自分支的 64 位普通加载转指针，限同一基本块内仅有一次用途的整数值。混合直接绑定纹理与参数缓冲区纹理的选择仍会被拒绝。
+
+[着色器](../tools/reims/video.metal)在前述两张纹理之外绑定第 `(i + 37) % 152` 张纹理。每个像素根据坐标决定是否切换到第三张图。两个分支分别用不同的偏移和通道读取四点，汇合后再执行两次双三次采样和一次四点读取。[客体](../tools/reims/video_color_test.h)独立计算每个像素预期的纹理和通道，与直接绑定的结果对照。152 张纹理、每张 128 个坐标，共 77,824 组四通道结果，各通道绝对误差上限为 1/2048。
+
+在 Apple M4 Pro 原生 Metal 上，反转分支、选错纹理或改变偏移都会被检出。转译器测试另用包含回边的循环和两路分支检查编译、链接及 SPIR-V 有效性。循环尚未做逐像素的设备验证。
+
+在 Android 15 ARM64 模拟器上对照同一份客体启动镜像和四份着色器库，旧版在创建 `hakios_indirect` 管线时报告 `SamplerBicubicFilter`。新版连续两次用 TCG 启动并通过像素检查，第二次复用了 11 条缓存记录，无新增转译。单独的错误构建保留纹理索引，却把汇合处的格式字覆盖为索引值。自检在第 0 张纹理的第 0 个像素、第 45 个分量读到 −0.008082401，预期是 0。尚未验证 Android 真机。
+
+在 macOS 上额外运行转译器的动态偏移回归测试时，SPIRV-Cross 1.4.363.0 需要附加 `--msl-device-argument-buffer 1 --msl-force-native-arrays` 才能将测试产生的 SPIR-V 转回 MSL 并通过 Apple 编译器。默认参数下新旧版本均在 `gather_dynamic_offset` 失败，该用例的两份 SPIR-V 逐字节相同。此选项仅用于本地反向转译测试，Android 运行时直接使用 Vulkan。
 
 #### RGBA8 和 BGRA8 的 sRGB 双三次采样
 

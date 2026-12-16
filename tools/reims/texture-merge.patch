@@ -1,0 +1,277 @@
+diff --git a/crates/metal2vulkan-air/src/canon/texture_select.rs b/crates/metal2vulkan-air/src/canon/texture_select.rs
+index 800ba02..b777b4a 100644
+--- a/crates/metal2vulkan-air/src/canon/texture_select.rs
++++ b/crates/metal2vulkan-air/src/canon/texture_select.rs
+@@ -52,2 +52,5 @@ pub(super) fn restore(body: Body, parts: &ModuleParts, m: &mut Meter) -> Result<
+         let mut targets = filled(m, held, n, false)?;
++        let mut incoming_load = filled(m, held, n, false)?;
++        let mut work = filled(m, held, n, InstId::new(0))?;
++        work.clear();
+         for inst in body.insts.values() {
+@@ -60,3 +63,36 @@ pub(super) fn restore(body: Body, parts: &ModuleParts, m: &mut Meter) -> Result<
+             if let Some(i) = texture(&inst.kind) {
+-                targets[i.index()] = true;
++                if !targets[i.index()] {
++                    targets[i.index()] = true;
++                    work.push(i);
++                }
++            }
++        }
++        while let Some(id) = work.pop() {
++            m.tick(1)?;
++            let Some(inst) = body.insts.get(id) else {
++                continue;
++            };
++            let mut add = |v: Value| {
++                if let Value::Inst(src) = v {
++                    if !targets[src.index()] {
++                        targets[src.index()] = true;
++                        work.push(src);
++                    }
++                }
++            };
++            match &inst.kind {
++                InstKind::Phi { incoming, .. } => {
++                    m.tick(incoming.len() as u32)?;
++                    for (v, _) in incoming.iter() {
++                        if let Value::Inst(src) = v {
++                            incoming_load[src.index()] = true;
++                        }
++                        add(*v);
++                    }
++                }
++                InstKind::Select { t, f, .. } => {
++                    add(*t);
++                    add(*f);
++                }
++                _ => {}
+             }
+@@ -82,6 +118,7 @@ pub(super) fn restore(body: Body, parts: &ModuleParts, m: &mut Meter) -> Result<
+                         && convertible[v.index()]
+-                        && matches!(
+-                            body.insts.get(v).map(|x| &x.kind),
+-                            Some(InstKind::Select { .. })
+-                        )
++                        && match body.insts.get(v).map(|x| &x.kind) {
++                            Some(InstKind::Select { .. }) => true,
++                            Some(InstKind::Load { .. }) => incoming_load[id.index()],
++                            _ => false,
++                        }
+                     {
+diff --git a/crates/metal2vulkan/src/lower/access/handle.rs b/crates/metal2vulkan/src/lower/access/handle.rs
+index 9b8eac7..b84d650 100644
+--- a/crates/metal2vulkan/src/lower/access/handle.rs
++++ b/crates/metal2vulkan/src/lower/access/handle.rs
+@@ -1219,3 +1219,3 @@ pub fn emit(
+                 let id = |op: &HandleOperand| match op {
+-                    HandleOperand::Value(v) => cx.texture_ids.get(v).copied(),
++                    HandleOperand::Value(v) => cx.texture_pairs.get(v).copied(),
+                     _ => None,
+@@ -1225,3 +1225,6 @@ pub fn emit(
+                 };
+-                cx.texture_ids.insert(vid, fb.select(c, left, right)?);
++                let pair = fb.select(c, left, right)?;
++                cx.texture_pairs.insert(vid, pair);
++                cx.define(vid, fb.composite_extract(pair, &[0])?);
++                return Ok(());
+             }
+@@ -1363,3 +1366,5 @@ fn emit_identity_handle(
+     };
+-    cx.texture_ids.insert(vid, id);
++    if cx.plan.families.sampler.bicubic_handles.contains(&vid) {
++        cx.texture_pairs.insert(vid, fb.composite_insert(h, id, &[0])?);
++    }
+     cx.define(vid, h);
+diff --git a/crates/metal2vulkan/src/lower/emit.rs b/crates/metal2vulkan/src/lower/emit.rs
+index 46961f3..1e93fa3 100644
+--- a/crates/metal2vulkan/src/lower/emit.rs
++++ b/crates/metal2vulkan/src/lower/emit.rs
+@@ -173,3 +173,3 @@ pub struct EmitCx<'a> {
+     env: Vec<Option<SValue>>,
+-    pub(super) texture_ids: BTreeMap<ValueId, SValue>,
++    pub(super) texture_pairs: BTreeMap<ValueId, SValue>,
+     /// The values bound in `env` since the block opened, so opening the next block clears them.
+@@ -295,3 +295,3 @@ impl<'a> EmitCx<'a> {
+             env: Vec::new(),
+-            texture_ids: BTreeMap::new(),
++            texture_pairs: BTreeMap::new(),
+             bound: Vec::new(),
+@@ -881,3 +881,3 @@ impl<'a> EmitCx<'a> {
+         for v in later {
+-            self.texture_ids.remove(&v);
++            self.texture_pairs.remove(&v);
+             if let Some(slot) = self.env.get_mut(v.index()) {
+@@ -1006,3 +1006,3 @@ impl<'a> Emitter<'a> {
+                 env: vec![None; plan.values.len()],
+-                texture_ids: BTreeMap::new(),
++                texture_pairs: BTreeMap::new(),
+                 bound: Vec::new(),
+@@ -1063,2 +1063,21 @@ impl<'a> Emitter<'a> {
+
++    fn transport(&mut self, dst: ValueId, src: ValueId, x: SValue) -> BResult<SValue> {
++        if self.cx.plan.families.sampler.bicubic_handles.contains(&dst) {
++            return self.cx.texture_pairs.get(&src).copied()
++                .ok_or_else(|| self.cx.fail("missing texture format on a control flow edge"));
++        }
++        Ok(x)
++    }
++
++    fn bind_import(&mut self, fb: &mut FunctionBuilder<'_>, v: ValueId, x: SValue) -> BResult<()> {
++        let value = if self.cx.plan.families.sampler.bicubic_handles.contains(&v) {
++            self.cx.texture_pairs.insert(v, x);
++            fb.composite_extract(x, &[0])?
++        } else {
++            x
++        };
++        self.cx.define(v, value);
++        Ok(())
++    }
++
+     /// Emit instruction `id` (value `v`) and store its demoted variable after it.
+@@ -1075,4 +1094,5 @@ impl<'a> Emitter<'a> {
+             let x = self.cx.operand(fb, v)?;
++            let x = self.transport(v, v, x)?;
+             Self::store_var(fb, var, x)?;
+-            if fb.is_plain_const(x)? {
++            if !self.cx.texture_pairs.contains_key(&v) && fb.is_plain_const(x)? {
+                 self.constants.insert(v, x);
+@@ -1103,3 +1123,3 @@ impl<'a> Emitter<'a> {
+             if !copies_only {
+-                self.cx.define(v, x);
++                self.bind_import(fb, v, x)?;
+             }
+@@ -1169,3 +1189,3 @@ impl<'a> Emitter<'a> {
+                 let x = access::pointer::phi_incoming(&mut self.cx, fb, phi, src)?;
+-                copies.insert(var, x);
++                copies.insert(var, self.transport(phi, src, x)?);
+             }
+@@ -1193,3 +1213,3 @@ impl<'a> Emitter<'a> {
+             let x = Self::load_var(fb, var)?;
+-            self.cx.define(v, x);
++            self.bind_import(fb, v, x)?;
+         }
+@@ -1293,2 +1313,3 @@ impl<'a> Emitter<'a> {
+             let x = self.cx.operand(fb, v)?;
++            let x = self.transport(v, v, x)?;
+             let mark = self.cx.mark();
+@@ -1437,3 +1458,3 @@ impl CodeEmitter for Emitter<'_> {
+             };
+-            self.cx.define(v, x);
++            self.bind_import(fb, v, x)?;
+         }
+diff --git a/crates/metal2vulkan/src/lower/sampler/bicubic.rs b/crates/metal2vulkan/src/lower/sampler/bicubic.rs
+index 37be700..4ab68c2 100644
+--- a/crates/metal2vulkan/src/lower/sampler/bicubic.rs
++++ b/crates/metal2vulkan/src/lower/sampler/bicubic.rs
+@@ -1229,6 +1229,6 @@ pub(super) fn format_bits(
+         Bound::Handle(handle) => {
+-            let Some(&id) = cx.texture_ids.get(&handle) else {
++            let Some(&pair) = cx.texture_pairs.get(&handle) else {
+                 return Err(cx.fail("a bicubic texture handle without its resource ID"));
+             };
+-            return argument_bits(fb, id);
++            return argument_bits(fb, pair);
+         }
+diff --git a/crates/metal2vulkan/src/lower/sampler/select.rs b/crates/metal2vulkan/src/lower/sampler/select.rs
+index aa631f3..f6fc807 100644
+--- a/crates/metal2vulkan/src/lower/sampler/select.rs
++++ b/crates/metal2vulkan/src/lower/sampler/select.rs
+@@ -1491,4 +1491,2 @@ fn select_one(
+             if let ImageRef::Heap { handle, .. } = image {
+-                let block = cx.body.blocks.values().find(|b| b.start <= at && at < b.end)
+-                    .ok_or_else(bicubic_refused)?;
+                 let mut pending = vec![handle];
+@@ -1498,5 +1496,2 @@ fn select_one(
+                     };
+-                    if i < block.start || i >= at {
+-                        return Err(bicubic_refused());
+-                    }
+                     if !cx.families.sampler.bicubic_handles.insert(v) {
+@@ -1506,2 +1501,7 @@ fn select_one(
+                         Some(InstKind::Load { .. }) => {}
++                        Some(InstKind::Phi { incoming, .. }) => {
++                            for (value, _) in incoming.iter() {
++                                pending.push(id(cx, *value)?);
++                            }
++                        }
+                         Some(InstKind::Select { t, f, .. }) => {
+diff --git a/crates/metal2vulkan/src/lower/select.rs b/crates/metal2vulkan/src/lower/select.rs
+index 91226a7..c1fda82 100644
+--- a/crates/metal2vulkan/src/lower/select.rs
++++ b/crates/metal2vulkan/src/lower/select.rs
+@@ -1661,2 +1661,10 @@ fn finish(
+
++    for (v, ty) in sel.cross.iter_mut().chain(&mut sel.phis) {
++        if cx.families.sampler.bicubic_handles.contains(v) {
++            *ty = DemoteTy::Vector {
++                elem: crate::spirv::ids::ScalarTy::Int { bits: 32 },
++                len: 2,
++            };
++        }
++    }
+     let precision: Vec<PrecisionNote> = cx.precision.into_iter().collect();
+diff --git a/crates/metal2vulkan/src/tests/engine_bicubic.rs b/crates/metal2vulkan/src/tests/engine_bicubic.rs
+index 6303155..6a3c0c3 100644
+--- a/crates/metal2vulkan/src/tests/engine_bicubic.rs
++++ b/crates/metal2vulkan/src/tests/engine_bicubic.rs
+@@ -1384 +1384,60 @@ fn bicubic_selected_texture_preserves_handle_and_word() {
+ }
++
++#[test]
++fn bicubic_texture_control_flow_keeps_each_incoming_format() {
++    let text = std::fs::read_to_string(engine_dir().join("handles.ll")).expect("handles.ll");
++    let source = "  %15 = load ptr addrspace(1), ptr addrspace(2) %14, align 8, !tbaa !131, !alias.scope !171";
++    let text = text.replace(
++        "i64 34901797601020489,",
++        &format!("i64 {},", bicubic_words(1, false, 0)),
++    );
++    assert!(text.contains(source));
++    let entry = "  %first = load ptr addrspace(1), ptr addrspace(2) %14, align 8
++  %other = load i64, ptr addrspace(2) %14, align 8
++  %bits = ptrtoint ptr addrspace(1) %first to i64
++  %odd = icmp eq i32 %5, 8
++  %pick = select i1 %odd, i64 %bits, i64 %other
++  %chosen = inttoptr i64 %pick to ptr addrspace(1)
++  %a = icmp eq i32 %8, 4
++  br i1 %a, label %left, label %right
++left:
++  %word = load i64, ptr addrspace(2) %14, align 8
++  %third = inttoptr i64 %word to ptr addrspace(1)
++  br label %merge
++right:
++  br label %merge
++merge:";
++    let join = "  %15 = phi ptr addrspace(1) [ %third, %left ], [ %chosen, %right ]";
++    let looped = "  %initial = phi ptr addrspace(1) [ %third, %left ], [ %chosen, %right ]
++  br label %cycle
++cycle:
++  %counter = phi i32 [ 0, %merge ], [ %next, %cycle ]
++  %15 = phi ptr addrspace(1) [ %initial, %merge ], [ %which, %cycle ]
++  %next = add i32 %counter, 1
++  %keep = icmp ult i32 %counter, %5
++  %which = select i1 %keep, ptr addrspace(1) %15, ptr addrspace(1) %first
++  %again = icmp ult i32 %next, 3
++  br i1 %again, label %cycle, label %done
++done:";
++    let profiles = crate::spirv::testing::committed_profiles().expect("profiles");
++    let Some(control) = assemble_module("control", &text) else {
++        return;
++    };
++    for (name, tail) in [("merge", join), ("loop", looped)] {
++        let input = text.replace(source, &format!("{entry}\n{tail}"));
++        let Some(bc) = assemble_module(name, &input) else {
++            return;
++        };
++        let mut checked = 0;
++        for (stem, p) in &profiles {
++            if compile(&control, "argument_buffer_sample", p).is_err() {
++                continue;
++            }
++            let a = compile(&bc, "argument_buffer_sample", p)
++                .unwrap_or_else(|e| panic!("{name} on {stem}: {e:?}"));
++            link_and_validate(&a, p).unwrap_or_else(|e| panic!("{name} on {stem}: {e}"));
++            checked += 1;
++        }
++        assert!(checked > 0);
++    }
++}
