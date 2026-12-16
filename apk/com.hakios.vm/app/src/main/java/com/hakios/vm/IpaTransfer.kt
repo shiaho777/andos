@@ -15,9 +15,9 @@ import java.security.SecureRandom
 import kotlin.concurrent.thread
 
 internal data class IpaSelection(override val id: String, val sha256: String, val installBytes: Long? = null,
-                                 val openAfterInstall: Boolean = false) : AppAction {
+                                 val openAfterInstall: Boolean = false, val plan: InstallPlan? = null) : AppAction {
     init {
-        require(!openAfterInstall || installBytes != null)
+        require(installBytes != null || (!openAfterInstall && plan == null))
     }
 
     val install get() = installBytes != null

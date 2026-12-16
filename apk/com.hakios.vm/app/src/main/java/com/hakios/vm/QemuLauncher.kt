@@ -96,7 +96,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         UserspaceStorage(context.noBackupFilesDir).clear(bundle)
     }
 
-    internal fun installedApps(cancelled: () -> Boolean): List<SavedApp> = synchronized(runtimeLock) {
+    internal fun installedApps(cancelled: () -> Boolean): AppInventory = synchronized(runtimeLock) {
         val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
         val image = SystemImage(disk, cancelled = cancelled)
         val directory = context.noBackupFilesDir.resolve("ios")
@@ -104,7 +104,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         check(file.exists() || !directory.resolve(image.legacyName).exists()) { "请先启动 iOS 并选择如何处理旧版数据盘。" }
         val apps = SavedApps.read(file, image.sha256, cancelled)
         image.checkUnchanged()
-        apps
+        AppInventory(image.sha256, apps)
     }
 
     private fun openImage(uri: Uri) =
@@ -275,7 +275,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
 
     internal fun testMetalBoard(widgets: Boolean, action: AppAction?, scratch: File, verify: String?, luma: Boolean,
                                 onPauseChanged: ((Boolean, Process, MetalVm) -> Unit)?, recovery: MetalSessionLost?, mode: RenderMode,
-                                onStatus: (SessionStatus) -> Unit, onScanout: (SharedScanout?) -> Unit): String =
+                                testLibrary: IpaLibrary?, onStatus: (SessionStatus) -> Unit, onScanout: (SharedScanout?) -> Unit): String =
         synchronized(runtimeLock) {
             check(BuildConfig.DEBUG && BuildConfig.METAL_BOARD && available())
             val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
@@ -298,7 +298,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 scratch.resolve("luma.bin").also { require(it.isFile) }
             } else null
             val test = MetalBoardTest(kvmStatus() == null, widgets, fixture, onPauseChanged)
-            val result = runIos(state, mode, 60f, onStatus, {}, onScanout, action, boardTest = test)
+            val result = runIos(state, mode, 60f, onStatus, {}, onScanout, action, boardTest = test, testLibrary = testLibrary)
             if (!test.kvm && mode == RenderMode.METAL && result == "已保存 iOS 数据") {
                 val serial = context.cacheDir.resolve("qemu/guest.log")
                 Log.i("HakiOSMetal", serial.useLines { test.verifyTcgBoot(it) })
@@ -308,7 +308,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
 
     private fun runIos(state: QemuState, mode: RenderMode, refreshRate: Float?, onStatus: (SessionStatus) -> Unit,
                        onFrame: (Bitmap) -> Unit, onScanout: (SharedScanout?) -> Unit,
-                       action: AppAction?, boardTest: MetalBoardTest? = null): String {
+                       action: AppAction?, boardTest: MetalBoardTest? = null, testLibrary: IpaLibrary? = null): String {
         check(mode != RenderMode.METAL || BuildConfig.METAL_BOARD) { "此构建未包含 Metal 系统启动镜像。" }
         val directory = File(context.cacheDir, "qemu").apply { mkdirs() }
         return WifiRoute(context, directory).use { route ->
@@ -320,8 +320,13 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 fun launch(mapped: Boolean): String {
                     val transfer = when (action) {
                         is IpaSelection -> {
+                            action.plan?.let {
+                                onStatus(SessionStatus("正在核对 iOS 存档和应用版本…"))
+                                it.verify(state, action.id) { stopped || finishRequested }
+                            }
                             onStatus(SessionStatus("正在准备传入 ${action.id}…"))
-                            IpaLibrary(context.noBackupFilesDir.resolve("ipa")).serve(action, state.disk) { stopped || finishRequested }
+                            val library = testLibrary ?: IpaLibrary(context.noBackupFilesDir.resolve("ipa"))
+                            library.serve(action, state.disk) { stopped || finishRequested }
                         }
                         is SavedAppAction -> {
                             onStatus(SessionStatus("正在核对存档，准备${action.operation.label} ${action.id}…"))

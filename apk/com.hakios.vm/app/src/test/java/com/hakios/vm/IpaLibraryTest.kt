@@ -227,7 +227,7 @@ class IpaLibraryTest {
     @Test fun binaryAndXmlPreviewAndReplaceOnlyAfterConfirmation() {
         val original = ipa(binary)
         stage(original).use {
-            assertEquals(IpaInfo("org.hakios.orbit", "轨道 · Orbit", "1.0", "16.0"), it.info)
+            assertEquals(IpaInfo("org.hakios.orbit", "轨道 · Orbit", "1.0", "16.0", "1"), it.info)
             assertEquals(MessageDigest.getInstance("SHA-256").digest(original).hex(), it.sha256)
             assertNull(it.previous)
             assertTrue(store.items().isEmpty())
@@ -237,7 +237,7 @@ class IpaLibraryTest {
         val replacement = ipa()
         stage(replacement).use {
             assertEquals(old, it.previous)
-            assertEquals(IpaInfo("org.hakios.orbit", "Orbit & Sun", "2", null), it.info)
+            assertEquals(IpaInfo("org.hakios.orbit", "Orbit & Sun", null, null, "2"), it.info)
         }
         assertArrayEquals(original, old.file.readBytes())
         stage(replacement).use { it.save() }

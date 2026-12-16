@@ -27,6 +27,24 @@ import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.zip.ZipException
 
+internal fun Intent.putInstallPlan(plan: InstallPlan) = apply {
+    putExtra("installImage", plan.image)
+    putExtra("installKind", plan.kind.name)
+    putExtra("installContainer", plan.container)
+    putExtra("installGeneration", plan.generation)
+    putExtra("installRelease", plan.release)
+    putExtra("installBuild", plan.build)
+}
+
+internal fun Intent.installPlan(): InstallPlan? {
+    val image = getStringExtra("installImage") ?: return null
+    val kind = InstallKind.entries.singleOrNull { it.name == getStringExtra("installKind") } ?: return null
+    val container = getStringExtra("installContainer")
+    if ((kind == InstallKind.INSTALL) != (container == null)) return null
+    return InstallPlan(image, kind, container, getLongExtra("installGeneration", -1),
+        getStringExtra("installRelease"), getStringExtra("installBuild"))
+}
+
 class IpaActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val store by lazy { IpaLibrary(File(noBackupFilesDir, "ipa")) }
@@ -135,7 +153,7 @@ class IpaActivity : Activity() {
             review = pending
             val old = pending.previous
             val note = if (old == null) "请仅导入来源可信的应用包。"
-                else "已有同标识的应用包（${old.info?.version ?: size(old.bytes)}），确认后会替换本地副本。"
+                else "已有同标识的应用包（${old.info?.versionText ?: size(old.bytes)}），确认后会替换本地副本。"
             val info = pending.info
             show(AlertDialog.Builder(this).setTitle(if (old == null) "确认导入" else "替换应用包")
                 .setMessage("${info.name}\n${info.id}\n${description(info, pending.bytes)}\n\nSHA-256\n${pending.sha256}\n\n$note")
@@ -150,9 +168,10 @@ class IpaActivity : Activity() {
         }
     }
 
-    private fun select(file: IpaLibrary.Item, install: Boolean, userspace: Boolean = false, openAfterInstall: Boolean = false) {
-        runJob("正在核对应用包…", true, { request -> store.select(file, install) { request.cancelled } }) {
+    private fun select(file: IpaLibrary.Item, plan: InstallPlan? = null, userspace: Boolean = false, openAfterInstall: Boolean = false) {
+        runJob("正在核对应用包…", true, { request -> store.select(file, plan != null) { request.cancelled } }) {
             val data = Intent().putExtra("ipaId", it.id).putExtra("ipaDigest", it.sha256)
+            if (plan != null) data.putInstallPlan(plan)
             if (userspace) data.putExtra("userspace", true)
             if (openAfterInstall) data.putExtra("openAfterInstall", true)
             it.installBytes?.let { bytes -> data.putExtra("installBytes", bytes) }
@@ -161,10 +180,44 @@ class IpaActivity : Activity() {
         }
     }
 
+    private fun confirmInstall(file: IpaLibrary.Item, inventory: AppInventory) {
+        val local = checkNotNull(file.info)
+        val plan = try {
+            inventory.plan(local)
+        } catch (error: IllegalStateException) {
+            message(error.message.orEmpty(), true)
+            return
+        }
+        val kind = plan.kind
+        val details = buildString {
+            append("${local.name}\n${local.id}\n\n")
+            inventory.find(local.id)?.let { append("已安装  ${it.info.versionText}\n") }
+            append("本地包  ${local.versionText}\n\n")
+            append(when (kind) {
+                InstallKind.INSTALL -> "请仅安装可信来源的应用包。"
+                InstallKind.UPDATE -> "将用本地 IPA 更新已安装应用，无需先卸载。"
+                InstallKind.REINSTALL -> "版本号相同，重新安装会替换应用。"
+                InstallKind.OLDER -> "本地版本较旧，可能无法读取新版保存的数据。请先备份重要数据。"
+                InstallKind.REPLACE -> "无法判断新旧版本，继续会替换已安装应用。请先核对来源。"
+            })
+            append("完成后请保存并退出。")
+        }
+        val open = CheckBox(this).apply { text = "安装成功后自动打开" }
+        show(AlertDialog.Builder(this).setTitle(if (kind == InstallKind.INSTALL) "安装到当前 iOS？" else "${kind.label}？")
+            .setView(column().apply {
+                setPadding(dp(18), dp(4), dp(18), 0)
+                addView(open)
+            })
+            .setMessage(details)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("安排${kind.label}") { _, _ -> select(file, plan, openAfterInstall = open.isChecked) })
+    }
+
     private fun installed() {
         runJob("正在核对系统镜像和 iOS 存档…", true, { request ->
-            QemuLauncher(this).installedApps { request.cancelled }
-        }) { apps ->
+            QemuLauncher(this).installedApps { request.cancelled } to store.items().associateBy { it.info?.id }
+        }) { (inventory, files) ->
+            val apps = inventory.apps
             showingInstalled = true
             switchList.text = "返回本地 IPA 应用包"
             choose.visibility = View.GONE
@@ -196,8 +249,20 @@ class IpaActivity : Activity() {
                 })
                 card.addView(line)
                 card.addView(label(info.id, 14f))
-                info.version?.let { card.addView(label("版本 $it", 14f, primary), row(6)) }
+                card.addView(label(info.versionText, 14f, primary), row(6))
                 card.addView(action("下次启动时打开", true) { selectApp(AppOperation.OPEN) }, row(10))
+                files[info.id]?.let { file ->
+                    val local = checkNotNull(file.info)
+                    val kind = InstallKind.forPackage(local, info)
+                    val note = when (kind) {
+                        InstallKind.UPDATE -> "可更新"
+                        InstallKind.OLDER -> "本地版本较旧"
+                        InstallKind.REINSTALL -> "版本相同"
+                        else -> "本地 IPA"
+                    }
+                    card.addView(label("$note · ${local.versionText}", 14f, primary), row(12))
+                    card.addView(action("下次启动时${kind.label}") { confirmInstall(file, inventory) }, row(4))
+                }
                 items.addView(card, row(10))
             }
         }
@@ -241,28 +306,19 @@ class IpaActivity : Activity() {
                     val window = catalog.singleOrNull { it.bundle == info.id }
                     if (window != null) {
                         card.addView(action("核对并运行 · 无 KVM（实验）", true) {
-                            if (window.sample) select(file, install = false, userspace = true)
+                            if (window.sample) select(file, userspace = true)
                             else show(AlertDialog.Builder(this).setTitle("运行已登记的开发应用？")
                                 .setMessage("${window.title}\n${window.bundle}\n\n此应用与 HakiOS 共享 Android 权限，可以访问应用内数据。请仅运行自己构建并信任的版本。应用文件按包标识保留，可在应用包列表底部清除。")
                                 .setNegativeButton("取消", null)
-                                .setPositiveButton("核对并运行") { _, _ -> select(file, install = false, userspace = true) })
+                                .setPositiveButton("核对并运行") { _, _ -> select(file, userspace = true) })
                         }, row(12))
                     }
                     card.addView(action("下次启动时安装", window == null) {
-                        val open = CheckBox(this).apply {
-                            text = "安装成功后自动打开"
-                            isChecked = false
-                        }
-                        show(AlertDialog.Builder(this).setTitle("安装到当前 iOS？")
-                            .setView(column().apply {
-                                setPadding(dp(18), dp(4), dp(18), 0)
-                                addView(open)
-                            })
-                            .setMessage("${info.name}\n${info.id}\n\n可能替换同标识的已安装应用。请仅安装可信来源的应用包，安装后选择“保存并退出”以保留应用。")
-                            .setNegativeButton("取消", null)
-                            .setPositiveButton("安排安装") { _, _ -> select(file, true, openAfterInstall = open.isChecked) })
+                        runJob("正在核对已安装应用版本…", true, { request ->
+                            QemuLauncher(this).installedApps { request.cancelled }
+                        }) { confirmInstall(file, it) }
                     }, row(12))
-                    card.addView(action("仅传入临时目录") { select(file, false) }, row(6))
+                    card.addView(action("仅传入临时目录") { select(file) }, row(6))
                 }
                 items.addView(card, row(10))
             }
@@ -349,7 +405,7 @@ class IpaActivity : Activity() {
     }
 
     private fun description(info: IpaInfo?, bytes: Long) = listOfNotNull(
-        info?.version?.let { "版本 $it" }, info?.minimumOS?.let { "iOS $it+" }, size(bytes)).joinToString("  ·  ")
+        info?.versionText, info?.minimumOS?.let { "iOS $it+" }, size(bytes)).joinToString("  ·  ")
 
     private fun size(bytes: Long) = Formatter.formatFileSize(this, bytes)
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

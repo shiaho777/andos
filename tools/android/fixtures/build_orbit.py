@@ -44,7 +44,7 @@ def icon(size, name="Orbit"):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
 
 
-def build_fixture(output, sdk, name, *, renderer_library=None, step_luma=False):
+def build_fixture(output, sdk, name, *, renderer_library=None, step_luma=False, previous_orbit=False):
     here = Path(__file__).resolve().parent
     with TemporaryDirectory() as work:
         bundle = Path(work) / f"Payload/{name}.app"
@@ -54,6 +54,8 @@ def build_fixture(output, sdk, name, *, renderer_library=None, step_luma=False):
                     CFBundlePackageType="APPL", CFBundleShortVersionString="2.1",
                     CFBundleSupportedPlatforms=["iPhoneOS"], CFBundleVersion="3",
                     LSRequiresIPhoneOS=True, MinimumOSVersion="16.0", UIDeviceFamily=[1], UILaunchScreen={})
+        if previous_orbit:
+            info.update(CFBundleShortVersionString="2.0", CFBundleVersion="2")
         frameworks = []
         if name == "Prism":
             source = here.parents[1] / "reims/avc_mp4.m"
@@ -102,8 +104,11 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--sdk", type=Path, default=theos / "sdks/iPhoneOS16.5.sdk")
     parser.add_argument("--app", choices=("Orbit", "Pulse", "Swatch", "Postcard", "Prism", "Luma"), default="Orbit")
+    parser.add_argument("--previous-orbit", action="store_true", help="Build Orbit 2.0 for the IPA update test")
     args = parser.parse_args()
-    build_fixture(args.output, args.sdk, args.app)
+    if args.previous_orbit and args.app != "Orbit":
+        parser.error("--previous-orbit requires Orbit")
+    build_fixture(args.output, args.sdk, args.app, previous_orbit=args.previous_orbit)
 
 
 if __name__ == "__main__":

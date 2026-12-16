@@ -73,6 +73,32 @@ class SavedAppsTest {
         }
     }
 
+    @Test fun newInstallDoesNotSilentlyReplaceANewlyInstalledApp() {
+        val item = IpaInfo(id, "Orbit", "2.1", "16.0", "3")
+        val plan = AppInventory(image.sha256, apps()).plan(item)
+        assertEquals(InstallKind.INSTALL, plan.kind)
+        plan.verify(state, id) { false }
+        save(1, path to info())
+        assertThrows(IllegalStateException::class.java) { plan.verify(state, id) { false } }
+    }
+
+    @Test fun updateRechecksImageGenerationContainerAndInstalledVersion() {
+        save(1, path to info())
+        val item = IpaInfo(id, "Orbit", "2.1", "16.0", "3")
+        val plan = AppInventory(image.sha256, apps()).plan(item)
+        assertEquals(InstallKind.UPDATE, plan.kind)
+        plan.verify(state, id) { false }
+        assertThrows(InterruptedIOException::class.java) { plan.verify(state, id) { true } }
+        for (changed in listOf(plan.copy(image = "different"), plan.copy(container = "different"),
+            plan.copy(release = "1.0"), plan.copy(build = "2"))) {
+            assertThrows(IllegalStateException::class.java) { changed.verify(state, id) { false } }
+        }
+        save(2, path to info())
+        assertThrows(IllegalStateException::class.java) { plan.verify(state, id) { false } }
+        save(3)
+        assertThrows(IllegalStateException::class.java) { plan.verify(state, id) { false } }
+    }
+
     @Test fun newestValidSaveWinsIncludingAnEmptyInventory() {
         assertTrue(apps().isEmpty())
         save(1, path to info())

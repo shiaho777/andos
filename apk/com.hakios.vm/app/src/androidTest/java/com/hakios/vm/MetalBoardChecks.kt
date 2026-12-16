@@ -14,7 +14,7 @@ import kotlin.math.abs
 
 internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, install: Boolean, uninstall: Boolean, launchOrbit: Boolean,
                                              luma: Boolean = false, pause: Boolean = false, interrupt: MetalLossCheck? = null,
-                                             openAfterInstall: Boolean = false) {
+                                             openAfterInstall: Boolean = false, updateOrbit: Boolean = false) {
     val ipa = ipaId?.let { id ->
         val library = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
         val item = library.items().single { it.info?.id == id }
@@ -43,6 +43,10 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
             interrupt.saveCheck?.finish(restored)
             check(restored.generation > saved.generation && restored.container == saved.container)
             Log.i("HakiOSMetal", "Luma restored and saved again, generation ${saved.generation} -> ${restored.generation}")
+            return
+        }
+        if (updateOrbit) {
+            verifyOrbitUpdate(scratch, checkNotNull(ipa))
             return
         }
         bootBoard(widgets, ipa, scratch, null, launchOrbit = openAfterInstall, luma = luma, pause = pause)
@@ -74,10 +78,49 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
     }
 }
 
+private fun Instrumentation.verifyOrbitUpdate(scratch: File, selected: IpaSelection) {
+    val cache = targetContext.cacheDir
+    val previous = IpaLibrary(scratch.resolve("previous"))
+    cache.resolve("orbit-2.0.ipa").inputStream().use { input ->
+        previous.prepare(input, InstallRequest()).use {
+            require(it.info.id == selected.id && it.info.release == "2.0" && it.info.build == "2")
+            it.save()
+        }
+    }
+    val initial = previous.select(previous.items().single(), true) { false }
+    bootBoard(false, initial, scratch, null, testLibrary = previous)
+    cache.resolve("qemu/guest.log").copyTo(cache.resolve("before-update.log"), overwrite = true)
+    val disk = scratch.listFiles()!!.single { it.extension == "state" }
+    val image = disk.nameWithoutExtension.removePrefix("ios-v2-")
+    fun inventory() = AppInventory(image, SavedApps.read(disk, image) { false })
+    val before = inventory()
+    val old = checkNotNull(before.find(selected.id))
+    check(old.info.release == "2.0" && old.info.build == "2")
+    val local = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
+    val file = local.items().single { it.info?.id == selected.id }
+    val info = checkNotNull(file.info)
+    check(info.release == "2.1" && info.build == "3")
+    val plan = before.plan(info)
+    check(plan.kind == InstallKind.UPDATE)
+    val intent = Intent().putInstallPlan(plan)
+    val update = local.select(file, true) { false }.copy(openAfterInstall = true, plan = intent.installPlan())
+    check(update == selected.copy(plan = plan))
+    bootBoard(false, update, scratch, null, launchOrbit = true)
+    cache.resolve("qemu/guest.log").copyTo(cache.resolve("installed.log"), overwrite = true)
+    cache.resolve("springboard.png").copyTo(cache.resolve("installed.png"), overwrite = true)
+    val updated = checkNotNull(inventory().find(selected.id))
+    check(updated.info == info && updated.generation > old.generation)
+    bootBoard(false, null, scratch, selected.id)
+    val restored = checkNotNull(inventory().find(selected.id))
+    check(restored.info == info && restored.container == updated.container && restored.generation > updated.generation)
+    Log.i("HakiOSMetal", "Orbit ${old.info.versionText} -> ${restored.info.versionText}, generations " +
+        "${old.generation} -> ${updated.generation} -> ${restored.generation}")
+}
+
 private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch: File, verify: String?, launchOrbit: Boolean = false,
                                       luma: Boolean = false, pause: Boolean = false, interrupt: MetalLossCheck? = null,
                                       recovery: MetalSessionLost? = null, mode: RenderMode = RenderMode.METAL,
-                                      launcher: QemuLauncher = QemuLauncher(targetContext)) {
+                                      launcher: QemuLauncher = QemuLauncher(targetContext), testLibrary: IpaLibrary? = null) {
     val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val activity = startActivitySync(intent) as MainActivity
     val orbit = if (launchOrbit) OrbitCheck(launcher, targetContext.cacheDir, ipa != null) else null
@@ -108,7 +151,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
         }
     }
     try {
-        val result = launcher.testMetalBoard(widgets, ipa, scratch, verify, luma, onPause, recovery, mode, { status ->
+        val result = launcher.testMetalBoard(widgets, ipa, scratch, verify, luma, onPause, recovery, mode, testLibrary, { status ->
             Log.i("HakiOSMetal", status.text)
             if (status.phase == SessionPhase.READY) {
                 check(mode.label in status.text)

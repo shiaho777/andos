@@ -14,7 +14,12 @@ import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
-internal data class IpaInfo(val id: String, val name: String, val version: String?, val minimumOS: String?) {
+internal data class IpaInfo(val id: String, val name: String, val release: String?, val minimumOS: String?,
+                           val build: String? = null) {
+    val version get() = release ?: build
+    val versionText get() = listOfNotNull(release?.let { "版本 $it" }, build?.let { "构建 $it" })
+        .joinToString(" · ").ifEmpty { "版本未知" }
+
     companion object {
         fun parse(fields: Map<String, String>): IpaInfo {
             require(fields["CFBundlePackageType"] == "APPL") { "请选择 iOS 应用包。" }
@@ -26,7 +31,7 @@ internal data class IpaInfo(val id: String, val name: String, val version: Strin
                 text.length in 1..128 && text.none { it.isISOControl() || it.category == CharCategory.FORMAT }
             }
             return IpaInfo(id, label("CFBundleDisplayName") ?: label("CFBundleName") ?: id,
-                label("CFBundleShortVersionString") ?: label("CFBundleVersion"), label("MinimumOSVersion"))
+                label("CFBundleShortVersionString"), label("MinimumOSVersion"), label("CFBundleVersion"))
         }
     }
 }

@@ -39,6 +39,7 @@ class LayerReplayTest : Instrumentation() {
     private var uninstallIpa = false
     private var launchOrbit = false
     private var openAfterInstall = false
+    private var updateOrbit = false
     private var benchmark = false
     private var collectSamples = false
     private val measurements = mutableListOf<String>()
@@ -86,6 +87,8 @@ class LayerReplayTest : Instrumentation() {
         if (uninstallIpa) require(installIpa)
         launchOrbit = arguments?.getString("launchOrbit") == "true"
         openAfterInstall = arguments?.getString("openAfterInstall") == "true"
+        updateOrbit = arguments?.getString("updateOrbit") == "true"
+        require(!updateOrbit || openAfterInstall)
         require(!openAfterInstall || (!launchOrbit && !uninstallIpa))
         if (launchOrbit || openAfterInstall) require(installIpa && ipaId == "org.hakios.orbit" && metalChecks == "springboard")
         refreshCycle = arguments?.getString("refreshCycle")?.split(',')?.map {
@@ -189,7 +192,7 @@ class LayerReplayTest : Instrumentation() {
                     verifyMetalBoard(false, null, false, false, false, luma = true, interrupt =
                         MetalLossCheck(checkNotNull(metalChecks)))
                 metalChecks == "springboard" || metalChecks == "widgets" ->
-                    verifyMetalBoard(metalChecks == "widgets", ipaId, installIpa, uninstallIpa, launchOrbit, openAfterInstall = openAfterInstall)
+                    verifyMetalBoard(metalChecks == "widgets", ipaId, installIpa, uninstallIpa, launchOrbit, openAfterInstall = openAfterInstall, updateOrbit = updateOrbit)
                 metalChecks == "guest" -> repeat(2) {
                     val mode = QemuLauncher(targetContext).verifyMetalGuest()
                     android.util.Log.i("HakiOSMetal", "iOS GPU readback passed with $mode")
@@ -210,6 +213,7 @@ class LayerReplayTest : Instrumentation() {
                 immersiveChecks -> "Immersive session and touch checks passed"
                 softwareChecks -> "Software scanout pixel checks passed"
                 metalChecks == "unsupported" -> "Vulkan device rejection and software scanout passed"
+                updateOrbit -> "Orbit 2.0 to 2.1 update, automatic launch, touch, save and restart passed"
                 openAfterInstall -> "Orbit install, automatic first launch, touch, save and registration after restart passed"
                 launchOrbit -> "Orbit icon and scheduled launches, UIKit rendering and touch after restart passed"
                 uninstallIpa -> "IPA installation, restored inventory, uninstall and saved removal passed"
