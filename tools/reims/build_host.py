@@ -25,7 +25,7 @@ def build_luma_test(work, board, sdk, output):
     (work / "kernel").write_bytes(kernel)
     (work / "test.apfs").write_bytes(ramdisk)
     add_media_client(work, sdk, "luma-xpc", work, step_luma=True)
-    output.mkdir()
+    output.mkdir(exist_ok=True)
     run("python3", ROOT / "xnuloader/mkpayload.py", "-o", output / "luma.bin",
         f"kernel={work / 'kernel'}", f"ramdisk={work / 'test.apfs'}", "--cmdline", bytes(cmdline[:-1]).decode())
     (output / "luma-source.sha256").write_text(hashlib.sha256(source).hexdigest())
@@ -116,9 +116,16 @@ def build(work, args):
         disk = work / "guest.apfs"
         run("python3", "-B", APFS / "mkapfs.py", "-z", "-o", disk, f"Bootstrap={bootstrap}")
         payload = assets / "guest.bin"
+        command = "serial=3 -v cpus=1 apk_boot=1 virtio_blk=1 apk_scanout=1 fb_filter=0"
         run("python3", ROOT / "xnuloader/mkpayload.py", "-o", payload, f"kernel={args.guest_kernel}",
-            f"ramdisk={disk}", "--cmdline", "serial=3 -v cpus=1 apk_boot=1 virtio_blk=1 apk_scanout=1 fb_filter=0")
+            f"ramdisk={disk}", "--cmdline", command)
         artifacts.append(payload)
+        if args.long_wait_test:
+            tests = work / "runtime/androidTestAssets"
+            tests.mkdir()
+            run("python3", ROOT / "xnuloader/mkpayload.py", "-o", tests / "long-wait.bin",
+                f"kernel={args.guest_kernel}", f"ramdisk={disk}", "--cmdline", command + " hk_queue_test=1 hk_reims_stats=1")
+            (tests / "long-wait-source.sha256").write_text(hashlib.sha256(payload.read_bytes()).hexdigest())
         if args.springboard_root:
             board = assets / "springboard.bin"
             run("bash", ROOT / "userland/build-disk-boot.sh", board, args.springboard_root, args.guest_kernel,
@@ -154,10 +161,13 @@ def main():
     parser.add_argument("--springboard-root", type=Path, help="Include a Metal boot image built from a SHARE=1 userland")
     parser.add_argument("--luma-test", action="store_true", help="Build a six-frame NSXPC payload for the Android test APK")
     parser.add_argument("--queue-stall-test", action="store_true", help="Build a test-only Vulkan host with a submission gate")
+    parser.add_argument("--long-wait-test", action="store_true", help="Package a prolonged cross-queue wait in the test APK")
     parser.add_argument("--sdk16", type=Path, default=ROOT / "xnu-deps/theos-mac/sdks/iPhoneOS16.5.sdk")
     args = parser.parse_args()
     if args.queue_stall_test and args.guest_kernel:
         parser.error("--queue-stall-test requires a standalone test host without a guest image")
+    if args.long_wait_test and not args.guest_kernel:
+        parser.error("--long-wait-test requires --guest-kernel and --guest-apk")
     if args.luma_test and not args.springboard_root:
         parser.error("--luma-test requires --springboard-root")
     if args.springboard_root and (not args.guest_kernel or not (args.springboard_root / "LaunchDaemons/com.apple.backboardd.plist").is_file()):

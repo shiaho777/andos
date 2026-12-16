@@ -581,6 +581,8 @@ iOS 16.5 的 XNU 将 IOKit 连接端口标记为不可转交。[客体适配](..
 
 [客体自检](../tools/reims/probe.m)在同一进程中创建一个初值为 0 的共享事件。主队列先提交等待值 31 的缓冲区拷贝，然后提交一次填充。经过 150 毫秒，两个命令都应尚未完成，事件值仍为 0。第二条队列将输入缓冲区填成 `0x68` 并发出值 31 的信号。主队列应先复制 4,096 字节，再将中间 2,048 字节改为 `0xb4`。检查全部字节可以区分过早读取、漏写和队列内顺序错误。不同队列的完成回调可以交错。
 
+Android 的[长等待测试](android-metal.md#跨队列长等待)把信号延后 135 秒，覆盖空闲检查间隔调整、等待期间的数据完整性和信号发出后的回读。
+
 原有 HVF 转发程序在第一条命令完成前无法转交信号，测试会报 `queue progress timeout`。现在 [转发程序](../tools/reims/relay_queue.hpp)按队列保留未完成的命令对象 ID 和序号。提交环已被取走且消费者进入休眠后，如果短暂等待仍无结果，程序便继续接收其他请求。[HVF 工作线程](../tools/hvf-boot/xnu_boot.c)只对仍有未完成命令的会话发起额外轮询。验证脚本要求在本次测试的首次完成前看到主队列的 `pending=2` 记录。
 
 这项测试已在 HVF 连接 Android 模拟器及 Android 本机 QEMU TCG 两条路径通过。进程退出后由另一进程发信号的路径见上节。无人发信号且虚拟机已停止时，宿主会[释放遗留事件](android-metal.md#退出时清理遗留的共享事件)。尚未覆盖 KVM 真机和长时间挂起。运行中的虚拟机不会强制推进仍由其他进程持有的事件。
@@ -653,6 +655,6 @@ reims: probe finished
 
 1. 在支持 KVM 的设备上复测 Android 本机自检，验证多队列并发、虚拟机暂停和恢复。
 2. 补齐跨进程资源共享相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属。Android 已有[进程退出后的存档恢复测试](android-metal.md#metal-连接中断后重新启动)、[通信无响应测试](android-metal.md#检测进程存活但通信中断)、[写入存档时的中断恢复测试](android-metal.md#保存期间-metal-通信中断)和[宿主仍能应答时的 Vulkan 队列停顿测试](android-metal.md#检测-vulkan-队列停顿)，还需验证真机重启。
-3. 测试 IOSurface 的多平面采样、色彩转换和着色器并发访问、长时间跨队列事件等待和 SpringBoard 的连续显示。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
+3. 测试 IOSurface 的多平面采样、色彩转换和着色器并发访问、真机长时间跨队列事件等待和 SpringBoard 的连续显示。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
 
 默认构建不向 APK 添加第三方驱动。集成时要分别核对 [HakiOS 的目录许可](../LICENSE)、[reims-vgpu 的许可](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/LICENSE) 和 [iDroid 的 GPU 实现](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/README.md)，保留组件边界和相应的源码及构建说明。

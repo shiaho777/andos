@@ -109,3 +109,34 @@ internal fun Instrumentation.verifyMetalQueueStall() {
     check(!session.host.isAlive && !session.bridge.isAlive && !session.directory.exists())
     Log.i("HakiOSMetal", "Queue stall detected after $elapsed ms, both children gone: ${failure.message}")
 }
+
+internal fun Instrumentation.verifyMetalLongWait() {
+    val manifest = targetContext.assets.open("reims/build.json").bufferedReader().use { it.readText() }
+    val digest = org.json.JSONObject(manifest).getJSONObject("sha256").getString("guest.bin")
+    check(context.assets.open("long-wait-source.sha256").bufferedReader().use { it.readText() } == digest) {
+        "长等待测试镜像与主 APK 版本不一致。"
+    }
+    val begin = "reims: extended event wait started"
+    val end = "reims: extended event wait preserved 4096 bytes"
+    var start = 0L
+    var elapsed = 0L
+    var serial = ""
+    val mode = context.assets.open("long-wait.bin").use { image ->
+        QemuLauncher(targetContext).verifyMetalGuest(QemuLauncher.LongWaitTest(image) { text ->
+            serial = text
+            if (start == 0L && begin in text) {
+                start = SystemClock.elapsedRealtime()
+                Log.i("HakiOSMetal", "Waiting for the other Metal queue")
+            }
+            if (start != 0L && elapsed == 0L && end in text) elapsed = SystemClock.elapsedRealtime() - start
+        })
+    }
+    val resumed = serial.indexOf("reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes")
+    check(start != 0L && elapsed >= 130_000 && serial.indexOf(end) > serial.indexOf(begin) && resumed > serial.indexOf(end)) {
+        "未确认跨队列长等待和恢复后的顺序回读，等待时间 ${elapsed}ms。"
+    }
+    val waits = Regex("""MiniReims: context=\d+ idle waits=(\d+)""")
+        .findAll(serial.substring(serial.indexOf(begin), resumed)).map { it.groupValues[1].toInt() }.toList()
+    Log.i("HakiOSMetal", "Extended Metal event wait ${elapsed}ms on $mode, idle waits=$waits")
+    check(waits.size == 1 && waits.single() in 512..9500) { "空闲等待次数异常，记录为 $waits。" }
+}

@@ -538,13 +538,16 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         "-numa", "node,nodeid=0,memdev=scanout-ram",
         "-numa", "node,nodeid=1,memdev=guest-ram,cpus=0-${cpus - 1}")
 
-    internal fun verifyMetalGuest(onPanel: (Bitmap) -> Unit = {}): String = synchronized(runtimeLock) {
+    internal class LongWaitTest(val image: java.io.InputStream, val observe: (String) -> Unit)
+
+    internal fun verifyMetalGuest(test: LongWaitTest? = null, onPanel: (Bitmap) -> Unit = {}): String = synchronized(runtimeLock) {
         check(BuildConfig.METAL_GUEST && available()) { "此构建未包含 Metal 客体自检。" }
         val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
         val kvm = kvmStatus() == null
         MetalHost.withVm(context, verifySessions = true) { metal ->
             val directory = metal.directory
             val assets = prepareAssets(directory, "guest.bin")
+            if (test != null) assets.resolve("guest.bin").outputStream().use { test.image.copyTo(it) }
             check(!stopped) { "自检已停止。" }
             val args = mutableListOf(executable.absolutePath, "-L", assets.name,
                 "-M", "virt,gic-version=3,nvdimm=on", "-m", "${RAM_MIB}M,slots=2,maxmem=12288M",
@@ -563,7 +566,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             args.addAll(metal.memory.arguments())
             SharedRam(directory, SCANOUT_MIB.toLong() shl 20, RenderMode.SOFTWARE).use { ram ->
                 args.addAll(scanoutArguments(ram, 1))
-                runMetalGuest(args, metal, ram, kvm, onPanel)
+                runMetalGuest(args, metal, ram, kvm, test, onPanel)
             }
         }
         if (kvm) "KVM" else "TCG"
@@ -580,7 +583,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     }
 
     private fun runMetalGuest(args: List<String>, metal: MetalVm, ram: SharedRam,
-                              kvm: Boolean, onPanel: (Bitmap) -> Unit) {
+                              kvm: Boolean, test: LongWaitTest?, onPanel: (Bitmap) -> Unit) {
         val directory = metal.directory
         val errors = directory.resolve("qemu.log")
         val serial = directory.resolve("guest.log")
@@ -591,7 +594,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         process.set(vm)
         val timeout = Thread {
             try {
-                if (!vm.waitFor(150, java.util.concurrent.TimeUnit.SECONDS)) vm.destroyForcibly()
+                if (!vm.waitFor(if (test == null) 150 else 300, java.util.concurrent.TimeUnit.SECONDS)) vm.destroyForcibly()
             } catch (_: InterruptedException) {
                 return@Thread
             }
@@ -607,6 +610,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 metal.control.poll()
                 if (serial.isFile) {
                     val text = serial.readText()
+                    test?.observe?.invoke(text)
                     if ("=== init: done ===" in text || "panic(" in text) break
                 }
                 Thread.sleep(100)

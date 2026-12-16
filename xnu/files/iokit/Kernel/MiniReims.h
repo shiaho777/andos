@@ -45,6 +45,8 @@ public:
 	IOLock *lock;
 	bool closed;
 	uint64_t completions;
+	uint32_t idleWaits;
+	void resetWaits();
 	uint64_t context;
 	uint64_t listenQueue;
 	IOReturn textureMethod(uint32_t, IOExternalMethodArguments *);
@@ -293,6 +295,17 @@ MiniReimsClient::revoke(uint64_t offset)
 	return kIOReturnBadArgument;
 }
 
+void
+MiniReimsClient::resetWaits()
+{
+	if (idleWaits >= 512) {
+		int stats = 0;
+		if (PE_parse_boot_argn("hk_reims_stats", &stats, sizeof(stats)) && stats)
+			IOLog("MiniReims: context=%llu idle waits=%u\n", context, idleWaits);
+	}
+	idleWaits = 0;
+}
+
 IOReturn
 MiniReimsClient::waitForCompletion(IOExternalMethodArguments *args)
 {
@@ -302,8 +315,11 @@ MiniReimsClient::waitForCompletion(IOExternalMethodArguments *args)
 	if (native) completions = __atomic_load_n(&mailbox->wakes, __ATOMIC_ACQUIRE);
 	if (args->scalarInput[0] == completions) {
 		uint64_t deadline;
-		clock_interval_to_deadline(native ? 2 : (listenQueue ? 20 : 100), NSEC_PER_MSEC, &deadline);
-		IOLockSleepDeadline(lock, &completions, deadline, THREAD_ABORTSAFE);
+		uint32_t interval = listenQueue ? 20 : 100;
+		if (native) interval = idleWaits < 64 ? 2 : idleWaits < 96 ? 4 : idleWaits < 128 ? 8 : 16;
+		clock_interval_to_deadline(interval, NSEC_PER_MSEC, &deadline);
+		int result = IOLockSleepDeadline(lock, &completions, deadline, THREAD_ABORTSAFE);
+		if (native && result == THREAD_TIMED_OUT && idleWaits != UINT32_MAX) idleWaits++;
 	}
 	if (closed) return kIOReturnNotOpen;
 	if (native) completions = __atomic_load_n(&mailbox->wakes, __ATOMIC_ACQUIRE);
@@ -316,6 +332,7 @@ MiniReimsClient::waitForCompletion(IOExternalMethodArguments *args)
 		if (m.words[0]) completions++;
 	}
 	if (args->scalarInput[0] == completions) return kIOReturnAborted;
+	if (native) resetWaits();
 	args->scalarOutput[0] = completions;
 	return kIOReturnSuccess;
 }
@@ -470,7 +487,10 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 		uint64_t size = (args->scalarInput[0] + HK_REIMS_PAGE - 1) & ~(uint64_t)(HK_REIMS_PAGE - 1);
 		if (m.mapOffset != m.words[0] || m.mapSize != size) return kIOReturnBadArgument;
 		if (auto result = grant(m.mapOffset, size)) return result;
-	} else if (selector == kReimsDoorbell && !native) {
+	} else if (native && (selector == kReimsDoorbell || selector == kReimsSubmit)) {
+		if (idleWaits >= 64) IOLockWakeup(lock, &completions, false);
+		resetWaits();
+	} else if (selector == kReimsDoorbell) {
 		completions++;
 		IOLockWakeup(lock, &completions, false);
 	} else if (selector == kReimsFeatures) {

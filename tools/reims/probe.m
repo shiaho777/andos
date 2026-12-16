@@ -6,7 +6,9 @@
 #include <mach/mach.h>
 #include <stdio.h>
 #include <spawn.h>
+#include <sys/sysctl.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include "RgfxUserClientABI.hpp"
 #include "texture_test.h"
@@ -295,7 +297,26 @@ static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
     [write encodeSignalEvent:gate value:31];
     [read commit];
     [tail commit];
-    usleep(150000);
+    char arguments[1024] = {};
+    size_t length = sizeof(arguments) - 1;
+    BOOL prolonged = sysctlbyname("kern.bootargs", arguments, &length, NULL, 0) == 0 &&
+        strstr(arguments, "hk_queue_test=1") != NULL;
+    if (prolonged) {
+        printf("reims: extended event wait started\n");
+        uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        for (;;) {
+            if (gate.signaledValue || read.status < MTLCommandBufferStatusCommitted ||
+                read.status >= MTLCommandBufferStatusCompleted || tail.status < MTLCommandBufferStatusCommitted ||
+                tail.status >= MTLCommandBufferStatusCompleted) return NO;
+            const uint8_t *pending = output.contents;
+            for (unsigned i = 0; i < 4096; i++) if (pending[i] != 0x92) return NO;
+            if (clock_gettime_nsec_np(CLOCK_MONOTONIC) - start >= 135000000000ull) break;
+            usleep(500000);
+        }
+        printf("reims: extended event wait preserved 4096 bytes\n");
+    } else {
+        usleep(150000);
+    }
     if (read.status >= MTLCommandBufferStatusCompleted || tail.status >= MTLCommandBufferStatusCompleted ||
         gate.signaledValue) return NO;
     printf("reims: two commands waiting before cross-queue signal\n");
