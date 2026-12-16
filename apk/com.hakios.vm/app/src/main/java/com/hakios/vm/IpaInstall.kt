@@ -53,7 +53,7 @@ internal data class InstallPlan(val image: String, val kind: InstallKind, val co
     }
 }
 
-internal class AppInventory(val image: String, val apps: List<SavedApp>) {
+internal class AppInventory(val image: String, val apps: List<SavedApp>, val storage: SaveStorage? = null) {
     fun find(id: String): SavedApp? {
         val matches = apps.filter { it.info.id.equals(id, ignoreCase = true) }
         check(matches.isEmpty() || matches.singleOrNull()?.info?.id == id) {

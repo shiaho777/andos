@@ -83,6 +83,68 @@ class SavedAppsTest {
         "$directory/.com.apple.mobile_container_manager.metadata.plist" to
             "<plist version=\"1.0\"><dict><key>MCMMetadataIdentifier</key><string>$identifier</string></dict></plist>".toByteArray()
 
+    private fun inventory() = SavedApps.inventory(state.disk, image.sha256) { false }
+
+    @Test fun countsRegularFilesInTheVerifiedBundleAndPrivateContainerOnly() {
+        val meta = owner(root)
+        val appDir = path.substringBeforeLast('/')
+        val link = "$root/Documents/shortcut"
+        val hard = "$root/Library/Caches/mirror"
+        val large = ByteArray(1048577)
+        save(1, "$root/Documents/work/file" to large, "$appDir/Frameworks/Engine" to large,
+            "$root/Documents2/a" to ByteArray(11), "$root/Library/Caches/b" to ByteArray(23),
+            "$root/Library/Caches2/b" to ByteArray(37), "$other/Documents/secret" to large,
+            "$root/tmp/state" to ByteArray(3), "$appDir/PlugIns/Ext.appex/Info.plist" to ByteArray(8),
+            link to "target".toByteArray(), hard to "target".toByteArray(),
+            owner(other, "org.other"), path to info(), meta, kinds = mapOf(link to 3, hard to 4))
+        val inventory = inventory()
+        assertEquals(apps(), inventory.apps)
+        val storage = checkNotNull(inventory.storage)
+        val usage = storage[inventory.apps.single()]
+        assertEquals(large.size + info().size + 8L, usage.bundle)
+        assertEquals(AppDataSize(large.size.toLong(), 23L, meta.second.size + 51L), usage.data)
+        assertEquals(usage.bundle!! + usage.data!!.total, usage.total)
+        val head = SavedApps.documentTarget(state.disk, inventory.apps.single(), InstallRequest()).first
+        assertEquals(head.size, storage.used)
+        assertEquals(SavedApps.SLOT - SavedApps.BLOCK - head.size, storage.free)
+    }
+
+    @Test fun ranksCompleteSizesFirstAndLeavesUnconfirmedDataUnknown() {
+        val second = path.replace(uuid, root.substringAfterLast('/'))
+        val third = path.replace(uuid, "EE0124C2-A9AF-44F0-87EE-8AE1F61F3FA7")
+        save(1, path to info(), second to info("org.second"), third to info("org.third"),
+            owner(other, "org.second"), owner(root), "$other/Documents/large" to ByteArray(8000))
+        val inventory = inventory()
+        val storage = checkNotNull(inventory.storage)
+        val order = storage.largestFirst(inventory.apps.reversed())
+        assertEquals(listOf("org.second", id, "org.third"), order.map { it.info.id })
+        assertNull(storage[order.last()].total)
+        assertEquals(info("org.third").size.toLong(), storage[order.last()].bundle)
+        for (owners in listOf(listOf(owner(root), owner(other)), listOf(owner(root, id.uppercase())),
+            listOf(owner(root), owner(root, "org.other")))) {
+            save(2, path to info(), *owners.toTypedArray())
+            val ambiguous = inventory()
+            assertNull(ambiguous.storage!![ambiguous.apps.single()].data)
+        }
+        save(3, path to info(), second to info(id.uppercase()), owner(root))
+        val duplicate = inventory()
+        for (app in duplicate.apps) assertNull(duplicate.storage!![app].data)
+    }
+
+    @Test fun storageFollowsTheSameValidGenerationAndSupportsCancellation() {
+        assertNull(inventory().storage)
+        save(1, path to info(), owner(root), "$root/Documents/test" to ByteArray(45))
+        save(2, path to info(), owner(root), "$root/Documents/test" to ByteArray(76543), invalid = true)
+        val fallback = inventory()
+        val storage = checkNotNull(fallback.storage)
+        assertEquals(1L, storage.generation)
+        assertEquals(45L, storage[fallback.apps.single()].data?.documents)
+        assertThrows(InterruptedIOException::class.java) { SavedApps.inventory(state.disk, image.sha256) { true } }
+        save(3)
+        assertEquals(0L, inventory().storage!!.used)
+        assertTrue(inventory().apps.isEmpty())
+    }
+
     private fun export(app: SavedApp, request: InstallRequest = InstallRequest()) =
         SavedApps.documents(state.disk, app, folder.root, request)
 
@@ -343,6 +405,27 @@ class SavedAppsTest {
             }
         }
         return files
+    }
+
+    @Test fun remeasuresDocumentsAfterReplacementAndRollback() {
+        documentSave()
+        fun current(): Pair<SaveStorage, AppStorage> {
+            val inventory = inventory()
+            val storage = checkNotNull(inventory.storage)
+            return storage to storage[inventory.apps.single()]
+        }
+        val (first, before) = current()
+        assertEquals(7L, before.data!!.documents)
+        review(archive("Documents/Orbit.txt" to ByteArray(1_000_003))).use { it.save(state.disk, InstallRequest()) }
+        val (second, after) = current()
+        assertEquals(2L, second.generation)
+        assertEquals(first.free - 1_000_000, second.free)
+        assertEquals(before.total!! + 1_000_000, after.total)
+        assertEquals(before.copy(data = before.data.copy(documents = 1_000_007L)), after)
+        RandomAccessFile(state.disk, "rw").use { it.seek(SavedApps.SLOT + 8192); it.write(99) }
+        val (restored, usage) = current()
+        assertEquals(first.free, restored.free)
+        assertEquals(before, usage)
     }
 
     @Test fun mergesDocumentsPreservingOtherEntriesAndPreviousSlot() {

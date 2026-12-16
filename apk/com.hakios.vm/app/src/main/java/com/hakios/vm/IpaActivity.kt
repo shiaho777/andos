@@ -57,6 +57,7 @@ class IpaActivity : Activity() {
     private lateinit var choose: Button
     private lateinit var switchList: Button
     private var showingInstalled = false
+    private var largestFirst = false
     private lateinit var cancel: Button
     private lateinit var meter: ProgressBar
     private var job: InstallRequest? = null
@@ -324,59 +325,104 @@ class IpaActivity : Activity() {
 
     private fun installed(notice: String? = null) {
         runJob("正在核对系统镜像和 iOS 存档…", true, { request ->
-            QemuLauncher(this).installedApps { request.cancelled } to store.items().associateBy { it.info?.id }
+            QemuLauncher(this).installedApps(measure = true) { request.cancelled } to store.items().associateBy { it.info?.id }
         }) { (inventory, files) ->
             notice?.let { message(it) }
-            val apps = inventory.apps
             showingInstalled = true
             switchList.text = "返回本地 IPA 应用包"
             choose.visibility = View.GONE
-            title.text = "已安装 · ${apps.size}"
-            items.removeAllViews()
-            items.addView(label(if (apps.isEmpty()) "当前系统存档中没有用户应用。"
-                else "来自当前系统最后一次成功保存的用户数据，不包含系统应用。"), row(10))
-            for (app in apps) {
-                val info = app.info
-                val card = column().apply {
-                    background = shape(panel)
-                    setPadding(dp(16), dp(14), dp(16), dp(12))
-                }
-                val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-                line.addView(label(info.name, 18f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
-                fun selectApp(operation: AppOperation) {
-                    setResult(RESULT_OK, Intent().putExtra("ipaId", info.id).putExtra("appOperation", operation.name)
-                        .putExtra("appContainer", app.container).putExtra("appImage", app.image)
-                        .putExtra("appGeneration", app.generation).putExtra("requiresMetal", info.requiresMetal))
-                    finish()
-                }
-                line.addView(action("卸载") {
-                    show(AlertDialog.Builder(this).setTitle("下次启动时卸载？")
-                        .setMessage("${info.name}\n${info.id}\n\n将删除当前 iOS 中的应用和应用数据。Android 本地 IPA 会保留。")
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("安排卸载") { _, _ ->
-                            selectApp(AppOperation.REMOVE)
-                        })
-                })
-                card.addView(line)
-                card.addView(label(info.id, 14f))
-                card.addView(label(info.versionText + if (info.requiresMetal) " · 需要 Metal" else "", 14f, primary), row(6))
-                card.addView(action("下次启动时打开", true) { selectApp(AppOperation.OPEN) }, row(10))
-                card.addView(action("导出文档") { exportDocuments(app) }, row(6))
-                card.addView(action("导入文档") { chooseDocuments(app) }, row(6))
-                files[info.id]?.let { file ->
-                    val local = checkNotNull(file.info)
-                    val kind = InstallKind.forPackage(local, info)
-                    val note = when (kind) {
-                        InstallKind.UPDATE -> "可更新"
-                        InstallKind.OLDER -> "本地版本较旧"
-                        InstallKind.REINSTALL -> "版本相同"
-                        else -> "本地 IPA"
-                    }
-                    card.addView(label("$note · ${local.versionText}", 14f, primary), row(12))
-                    card.addView(action("下次启动时${kind.label}") { confirmInstall(file, inventory) }, row(4))
-                }
-                items.addView(card, row(10))
+            renderInstalled(inventory, files)
+        }
+    }
+
+    private fun storageDetails(app: SavedApp, usage: AppStorage, local: Long?) {
+        val details = buildString {
+            appendLine("${app.info.name} · 第 ${app.generation} 代存档")
+            appendLine(app.info.id)
+            appendLine()
+            appendLine("应用包　${usage.bundle?.let(::size) ?: "无法确认"}")
+            val data = usage.data
+            if (data != null) {
+                appendLine("文档　　${size(data.documents)}")
+                appendLine("缓存　　${size(data.caches)}")
+                appendLine("其他数据　${size(data.other)}")
+            } else appendLine("无法唯一确认数据目录，未统计应用数据。")
+            usage.total?.let { appendLine("合计　　${size(it)}（$it 字节）") }
+            appendLine()
+            append("仅计入存档中应用包和私有数据目录的普通文件。")
+            if (local != null) append("\nAndroid 本地 IPA 另占 ${size(local)}。")
+        }
+        show(AlertDialog.Builder(this).setTitle("存储明细").setMessage(details).setPositiveButton("知道了", null))
+    }
+
+    private fun renderInstalled(inventory: AppInventory, files: Map<String?, IpaLibrary.Item>) {
+        val storage = inventory.storage
+        val apps = if (largestFirst && storage != null) storage.largestFirst(inventory.apps) else inventory.apps
+        title.text = "已安装 · ${apps.size}"
+        items.removeAllViews()
+        if (storage != null) {
+            items.addView(label("第 ${storage.generation} 代存档 · 剩余 ${size(storage.free)}", 16f, Color.WHITE, true), row(8))
+            items.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 1000
+                progress = (storage.used * max / storage.capacity).toInt()
+                progressTintList = ColorStateList.valueOf(primary)
+            }, row(6))
+            items.addView(label("已用 ${size(storage.used)} / ${size(storage.capacity)}，含系统数据和存档记录。", 14f), row(4))
+        }
+        if (apps.isEmpty()) items.addView(label("当前系统存档中没有用户应用。"), row(10))
+        if (apps.size > 1 && storage != null) {
+            items.addView(action(if (largestFirst) "按名称排序" else "按占用从大到小排序") {
+                largestFirst = !largestFirst
+                renderInstalled(inventory, files)
+            }, row(8))
+        }
+        for (app in apps) {
+            val info = app.info
+            val card = column().apply {
+                background = shape(panel)
+                setPadding(dp(16), dp(14), dp(16), dp(12))
             }
+            val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            line.addView(label(info.name, 18f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+            fun selectApp(operation: AppOperation) {
+                setResult(RESULT_OK, Intent().putExtra("ipaId", info.id).putExtra("appOperation", operation.name)
+                    .putExtra("appContainer", app.container).putExtra("appImage", app.image)
+                    .putExtra("appGeneration", app.generation).putExtra("requiresMetal", info.requiresMetal))
+                finish()
+            }
+            line.addView(action("卸载") {
+                show(AlertDialog.Builder(this).setTitle("下次启动时卸载？")
+                    .setMessage("${info.name}\n${info.id}\n\n将删除当前 iOS 中的应用和应用数据。Android 本地 IPA 会保留。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("安排卸载") { _, _ ->
+                        selectApp(AppOperation.REMOVE)
+                    })
+            })
+            card.addView(line)
+            card.addView(label(info.id, 14f))
+            card.addView(label(info.versionText + if (info.requiresMetal) " · 需要 Metal" else "", 14f, primary), row(6))
+            storage?.get(app)?.let { usage ->
+                val total = usage.total?.let(::size) ?: "未能完整统计"
+                card.addView(action("占用 $total · 查看明细") {
+                    storageDetails(app, usage, files[info.id]?.bytes)
+                }, row(4))
+            }
+            card.addView(action("下次启动时打开", true) { selectApp(AppOperation.OPEN) }, row(10))
+            card.addView(action("导出文档") { exportDocuments(app) }, row(6))
+            card.addView(action("导入文档") { chooseDocuments(app) }, row(6))
+            files[info.id]?.let { file ->
+                val local = checkNotNull(file.info)
+                val kind = InstallKind.forPackage(local, info)
+                val note = when (kind) {
+                    InstallKind.UPDATE -> "可更新"
+                    InstallKind.OLDER -> "本地版本较旧"
+                    InstallKind.REINSTALL -> "版本相同"
+                    else -> "本地 IPA"
+                }
+                card.addView(label("$note · ${local.versionText}", 14f, primary), row(12))
+                card.addView(action("下次启动时${kind.label}") { confirmInstall(file, inventory) }, row(4))
+            }
+            items.addView(card, row(10))
         }
     }
 

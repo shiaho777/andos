@@ -41,10 +41,16 @@ internal object SavedApps {
     internal data class Record(val name: String, val kind: Int, val uid: Int, val gid: Int, val flags: Int,
                                val start: Long, val data: Long, val size: Long, val link: String?)
 
-    private class Snapshot(val head: Header, val apps: List<SavedApp>, val owners: Map<String, String?>)
+    private class Snapshot(val head: Header, val apps: List<SavedApp>, val owners: Map<String, String?>,
+                           val storage: SaveStorage?)
 
     fun read(disk: File, image: String, cancelled: () -> Boolean): List<SavedApp> =
-        snapshot(disk, image, false, cancelled)?.apps.orEmpty()
+        snapshot(disk, image, false, cancelled = cancelled)?.apps.orEmpty()
+
+    fun inventory(disk: File, image: String, cancelled: () -> Boolean): AppInventory {
+        val current = snapshot(disk, image, true, measure = true, cancelled = cancelled)
+        return AppInventory(image, current?.apps.orEmpty(), current?.storage)
+    }
 
     fun documents(disk: File, app: SavedApp, cache: File, request: InstallRequest): DocumentExport {
         val (head, root) = documentTarget(disk, app, request)
@@ -62,7 +68,8 @@ internal object SavedApps {
         return current.head to root
     }
 
-    private fun snapshot(disk: File, image: String, owners: Boolean, cancelled: () -> Boolean): Snapshot? {
+    private fun snapshot(disk: File, image: String, owners: Boolean, measure: Boolean = false,
+                         cancelled: () -> Boolean): Snapshot? {
         if (!disk.exists()) return null
         check(disk.length() == BLOCK + 2 * SLOT) { "iOS 数据盘大小无效。" }
         var populated = false
@@ -87,7 +94,7 @@ internal object SavedApps {
         }
         for (header in headers.sortedByDescending { it.generation }) {
             try {
-                return scan(disk, header, image, cancelled, owners)
+                return scan(disk, header, image, cancelled, owners, counter = if (measure) StorageCounter() else null)
             } catch (_: IllegalArgumentException) {
                 continue
             }
@@ -101,7 +108,8 @@ internal object SavedApps {
     }
 
     private fun scan(disk: File, head: Header, image: String, cancelled: () -> Boolean,
-                     identify: Boolean, docs: AppDocuments? = null, visitor: ((Record) -> Unit)? = null): Snapshot =
+                     identify: Boolean, docs: AppDocuments? = null, visitor: ((Record) -> Unit)? = null,
+                     counter: StorageCounter? = null): Snapshot =
         disk.inputStream().use { input ->
             input.channel.position(head.offset)
             val crc = CRC32()
@@ -139,10 +147,12 @@ internal object SavedApps {
                 val size = entry.getLong(40)
                 require(kind in 1..5 && length in 0..1023 && attributes in 0..4096)
                 read(scratch, length)
-                val name = if (visitor != null || (kind == 2 && (docs != null || size in 1..1048576)))
+                val name = if (visitor != null || (kind == 2 && (docs != null || counter != null || size in 1..1048576)))
                     String(scratch, 0, length, Charsets.UTF_8) else null
-                val match = if (name != null && docs == null && visitor == null) path.matchEntire(name) else null
-                val root = if (name != null && identify) metadata.matchEntire(name)?.groupValues?.get(1) else null
+                if (name != null) counter?.count(name, size)
+                val plist = name?.takeIf { docs == null && visitor == null && size in 1..1048576 && it.endsWith(".plist") }
+                val match = plist?.let(path::matchEntire)
+                val root = if (identify && plist != null) metadata.matchEntire(plist)?.groupValues?.get(1) else null
                 repeat(attributes) {
                     read(scratch, 8)
                     val key = entry.getInt(0)
@@ -187,6 +197,6 @@ internal object SavedApps {
                 consume((8 - (head.size - remaining) % 8) % 8)
             }
             require(remaining == 0L && crc.value.toInt() == head.crc)
-            Snapshot(head, apps.sortedBy { it.info.name }, owners)
+            Snapshot(head, apps.sortedBy { it.info.name }, owners, counter?.finish(head, apps, owners))
         }
 }
