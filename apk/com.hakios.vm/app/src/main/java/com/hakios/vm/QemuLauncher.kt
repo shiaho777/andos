@@ -113,7 +113,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         inventory
     }
 
-    private fun <T> withDocuments(app: SavedApp, request: InstallRequest,
+    private fun <T> withSavedApp(app: SavedApp, request: InstallRequest,
                                   action: (File, SystemImage) -> T): T = synchronized(runtimeLock) {
         val file = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
         val image = SystemImage(file, cancelled = { request.cancelled })
@@ -122,18 +122,23 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         action(disk, image)
     }
 
+    internal fun clearCache(app: SavedApp, storage: SaveStorage, request: InstallRequest) =
+        withSavedApp(app, request) { disk, image ->
+            AppCache.clear(disk, app, storage, request, image::checkUnchanged)
+        }
+
     internal fun exportDocuments(app: SavedApp, request: InstallRequest) =
-        withDocuments(app, request) { disk, _ -> SavedApps.documents(disk, app, context.cacheDir, request) }
+        withSavedApp(app, request) { disk, _ -> SavedApps.documents(disk, app, context.cacheDir, request) }
 
     internal fun inspectDocuments(app: SavedApp, uri: Uri, request: InstallRequest) =
-        withDocuments(app, request) { disk, _ ->
+        withSavedApp(app, request) { disk, _ ->
             checkNotNull(context.contentResolver.openInputStream(uri)) { "无法读取文档 ZIP。" }.use {
                 DocumentImport.prepare(disk, app, context.cacheDir, it, request)
             }
         }
 
     internal fun importDocuments(prepared: DocumentImport, request: InstallRequest) =
-        withDocuments(prepared.app, request) { disk, image -> prepared.save(disk, request, image::checkUnchanged) }
+        withSavedApp(prepared.app, request) { disk, image -> prepared.save(disk, request, image::checkUnchanged) }
 
     private fun openImage(uri: Uri) =
         checkNotNull(context.contentResolver.openInputStream(uri)) { "无法打开系统镜像。" }

@@ -135,6 +135,8 @@ internal object SavedApps {
             }
             val apps = mutableListOf<SavedApp>()
             val owners = mutableMapOf<String, String?>()
+            val ambiguous = mutableSetOf<String>()
+            val metadataPaths = mutableMapOf<String, String>()
             repeat(head.entries.toInt()) {
                 val start = head.size - remaining
                 read(scratch, 48)
@@ -147,12 +149,12 @@ internal object SavedApps {
                 val size = entry.getLong(40)
                 require(kind in 1..5 && length in 0..1023 && attributes in 0..4096)
                 read(scratch, length)
-                val name = if (visitor != null || (kind == 2 && (docs != null || counter != null || size in 1..1048576)))
+                val name = if (visitor != null || identify || (kind == 2 && (docs != null || size in 1..1048576)))
                     String(scratch, 0, length, Charsets.UTF_8) else null
-                if (name != null) counter?.count(name, size)
-                val plist = name?.takeIf { docs == null && visitor == null && size in 1..1048576 && it.endsWith(".plist") }
+                if (name != null && kind == 2) counter?.count(name, size)
+                val plist = name?.takeIf { kind == 2 && docs == null && visitor == null && size in 1..1048576 && it.endsWith(".plist") }
                 val match = plist?.let(path::matchEntire)
-                val root = if (identify && plist != null) metadata.matchEntire(plist)?.groupValues?.get(1) else null
+                val root = if (identify && name != null) metadata.matchEntire(name)?.groupValues?.get(1) else null
                 repeat(attributes) {
                     read(scratch, 8)
                     val key = entry.getInt(0)
@@ -172,14 +174,24 @@ internal object SavedApps {
                     }
                     visitor(Record(checkNotNull(name), kind, uid, gid, flags, start, data, size, link))
                 } else if (root != null) {
-                    val bytes = ByteArray(size.toInt())
-                    read(bytes, bytes.size)
-                    val owner = try {
-                        IpaPlist.read(bytes)["MCMMetadataIdentifier"]
-                    } catch (_: IllegalArgumentException) {
+                    val owner = if (plist == null) {
+                        consume(size)
                         null
+                    } else {
+                        val bytes = ByteArray(size.toInt())
+                        read(bytes, bytes.size)
+                        try {
+                            IpaPlist.read(bytes)["MCMMetadataIdentifier"]
+                        } catch (_: IllegalArgumentException) {
+                            null
+                        }
                     }
-                    owners[root] = if (root in owners) null else owner
+                    val first = metadataPaths.getOrPut(root.lowercase()) { root }
+                    if (first in owners) {
+                        owners[first]?.let { ambiguous.add(it.lowercase()) }
+                        owner?.let { ambiguous.add(it.lowercase()) }
+                        owners[first] = null
+                    } else owners[first] = owner
                 } else if (match == null) {
                     consume(size, if (name != null) docs?.begin(name, size) else null)
                 } else {
@@ -197,6 +209,7 @@ internal object SavedApps {
                 consume((8 - (head.size - remaining) % 8) % 8)
             }
             require(remaining == 0L && crc.value.toInt() == head.crc)
+            if (ambiguous.isNotEmpty()) owners.entries.removeAll { it.value?.lowercase() in ambiguous }
             Snapshot(head, apps.sortedBy { it.info.name }, owners, counter?.finish(head, apps, owners))
         }
 }

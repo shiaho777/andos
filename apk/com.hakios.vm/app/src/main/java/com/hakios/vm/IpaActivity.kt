@@ -335,7 +335,8 @@ class IpaActivity : Activity() {
         }
     }
 
-    private fun storageDetails(app: SavedApp, usage: AppStorage, local: Long?) {
+    private fun storageDetails(app: SavedApp, storage: SaveStorage, local: Long?) {
+        val usage = storage[app]
         val details = buildString {
             appendLine("${app.info.name} · 第 ${app.generation} 代存档")
             appendLine(app.info.id)
@@ -352,7 +353,27 @@ class IpaActivity : Activity() {
             append("仅计入存档中应用包和私有数据目录的普通文件。")
             if (local != null) append("\nAndroid 本地 IPA 另占 ${size(local)}。")
         }
-        show(AlertDialog.Builder(this).setTitle("存储明细").setMessage(details).setPositiveButton("知道了", null))
+        val builder = AlertDialog.Builder(this).setTitle("存储明细").setMessage(details).setPositiveButton("知道了", null)
+        val caches = usage.data?.caches ?: 0L
+        if (caches > 0) builder.setNeutralButton("清理缓存") { _, _ ->
+            confirmCacheClear(app, storage, caches)
+        }
+        show(builder)
+    }
+
+    private fun confirmCacheClear(app: SavedApp, storage: SaveStorage, bytes: Long) {
+        show(AlertDialog.Builder(this).setTitle("清理「${app.info.name}」的缓存？")
+            .setMessage("${app.info.id} · 第 ${app.generation} 代存档\n\n" +
+                "将删除 Library/Caches 中的普通文件，共 ${size(bytes)}。离线内容可能需要重新下载。文档和设置会保留。\n\n" +
+                "清理后会生成新存档，已安排的应用操作需重新选择。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确认清理") { _, _ ->
+                runJob("正在清理缓存并校验新存档…", true, { request ->
+                    QemuLauncher(this).clearCache(app, storage, request)
+                }) { count ->
+                    installed("已清理「${app.info.name}」的 ${count} 个缓存文件，共 ${size(bytes)}。")
+                }
+            })
     }
 
     private fun renderInstalled(inventory: AppInventory, files: Map<String?, IpaLibrary.Item>) {
@@ -404,7 +425,7 @@ class IpaActivity : Activity() {
             storage?.get(app)?.let { usage ->
                 val total = usage.total?.let(::size) ?: "未能完整统计"
                 card.addView(action("占用 $total · 查看明细") {
-                    storageDetails(app, usage, files[info.id]?.bytes)
+                    storageDetails(app, storage, files[info.id]?.bytes)
                 }, row(4))
             }
             card.addView(action("下次启动时打开", true) { selectApp(AppOperation.OPEN) }, row(10))
@@ -503,6 +524,7 @@ class IpaActivity : Activity() {
 
     private fun show(builder: AlertDialog.Builder) {
         dialog = builder.setOnDismissListener {
+            if (dialog !== it) return@setOnDismissListener
             review?.close()
             review = null
             dialog = null

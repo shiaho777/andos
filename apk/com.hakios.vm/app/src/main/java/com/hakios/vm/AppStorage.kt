@@ -8,7 +8,9 @@ internal data class AppStorage(val bundle: Long?, val data: AppDataSize?) {
     val total get() = if (bundle != null && data != null) bundle + data.total else null
 }
 
-internal class SaveStorage(val generation: Long, val used: Long, private val sizes: Map<SavedApp, AppStorage>) {
+internal class SaveStorage(val head: SavedApps.Header, private val sizes: Map<SavedApp, AppStorage>) {
+    val generation get() = head.generation
+    val used get() = head.size
     val capacity = SavedApps.SLOT - SavedApps.BLOCK
     val free get() = capacity - used
 
@@ -50,7 +52,7 @@ internal class StorageCounter {
         val roots = owners.entries.groupBy { it.value?.lowercase() }
         val ids = apps.groupingBy { it.info.id.lowercase() }.eachCount()
         val containers = apps.groupingBy { it.container.lowercase() }.eachCount()
-        return SaveStorage(head.generation, head.size, apps.associateWith { app ->
+        return SaveStorage(head, apps.associateWith { app ->
             val id = app.info.id.lowercase()
             val root = roots[id]?.singleOrNull()?.takeIf { ids[id] == 1 && it.value == app.info.id }
             val contents = root?.let { data[it.key] }

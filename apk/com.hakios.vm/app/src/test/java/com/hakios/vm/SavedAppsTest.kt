@@ -33,12 +33,13 @@ class SavedAppsTest {
     private fun crc(bytes: ByteArray) = CRC32().apply { update(bytes) }.value.toInt()
     private fun buffer(size: Int) = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
     private fun save(generation: Long, vararg files: Pair<String, ByteArray>, invalid: Boolean = false,
-                     kinds: Map<String, Int> = emptyMap()) {
+                     kinds: Map<String, Int> = emptyMap(), flags: Map<String, Int> = emptyMap()) {
         val slot = ((generation - 1) % 2).toInt()
         val content = ByteArrayOutputStream()
         for ((name, data) in files) {
             val bytes = name.toByteArray()
-            val entry = buffer(48).putInt(kinds[name] ?: 2).putInt(20, bytes.size).putInt(24, 1).putLong(40, data.size.toLong())
+            val entry = buffer(48).putInt(kinds[name] ?: 2).putInt(16, flags[name] ?: 0)
+                .putInt(20, bytes.size).putInt(24, 1).putLong(40, data.size.toLong())
             content.write(entry.array())
             content.write(bytes)
             content.write(buffer(8).putInt(1).putInt(4).array())
@@ -368,6 +369,100 @@ class SavedAppsTest {
             }
             assertArrayEquals(ByteArray(1024), file.readFullyAt(1536, 1024))
         }
+    }
+
+    private val cache = "$root/Library/Caches"
+
+    private fun cacheSave(generation: Long = 1, value: Int = 7, extra: List<Pair<String, ByteArray>> = emptyList(),
+                          kinds: Map<String, Int> = emptyMap(), flags: Map<String, Int> = emptyMap()) {
+        val dirs = generateSequence("$cache/web") { it.substringBeforeLast('/', "").ifEmpty { null } }.toList().reversed()
+        val files = dirs.map { it to byteArrayOf() } + listOf(
+            path to info(), owner(root), owner(other, "org.other"),
+            "$cache/web/body" to ByteArray(90000) { value.toByte() },
+            "$cache/empty" to byteArrayOf(), "$cache/shortcut" to "../../Documents/keep".toByteArray(),
+            "$root/Library/Caches2/keep" to byteArrayOf(5), "$root/Library/Preferences/state" to byteArrayOf(4),
+            "$root/Documents/keep" to byteArrayOf(3), "$root/tmp/file" to byteArrayOf(2),
+            "$other/Library/Caches/keep" to byteArrayOf(1)) + extra
+        save(generation, *files.toTypedArray(), kinds = dirs.associateWith { 1 } + ("$cache/shortcut" to 3) + kinds, flags = flags)
+    }
+
+    private fun records(storage: SaveStorage): Map<String, List<Byte>> {
+        val records = mutableMapOf<String, List<Byte>>()
+        RandomAccessFile(state.disk, "r").use { file ->
+            SavedApps.visit(state.disk, storage.head, InstallRequest()) {
+                val length = SaveEditor.aligned(it.data + it.size) - it.start
+                records[it.name] = file.readFullyAt(storage.head.offset + it.start, length.toInt()).asList()
+            }
+        }
+        return records
+    }
+
+    @Test fun clearsOnlyPrivateCacheFilesPreservingPreviousGenerationAndRawEntries() {
+        cacheSave()
+        val before = inventory()
+        val app = before.apps.single()
+        val storage = checkNotNull(before.storage)
+        val contents = records(storage)
+        assertEquals(2, AppCache.clear(state.disk, app, storage, InstallRequest()))
+        val current = inventory()
+        val next = checkNotNull(current.storage)
+        assertEquals(listOf(app.copy(generation = 2)), current.apps)
+        assertEquals(contents - "$cache/web/body" - "$cache/empty", records(next))
+        assertEquals(contents, records(storage))
+        assertEquals(storage.head.entries - 2, next.head.entries)
+        assertEquals(storage.free + contents.getValue("$cache/web/body").size + contents.getValue("$cache/empty").size, next.free)
+        val newApp = current.apps.single()
+        assertEquals(0L, next[newApp].data!!.caches)
+        assertThrows(IllegalStateException::class.java) { AppCache.clear(state.disk, newApp, next, InstallRequest()) }
+        assertThrows(IllegalStateException::class.java) { AppCache.clear(state.disk, app, storage, InstallRequest()) }
+        assertEquals(2L, inventory().storage!!.generation)
+    }
+
+    @Test fun invalidPathsProtectedFilesAndLinkedTargetsAbortCacheClear() {
+        fun reject() {
+            val before = inventory()
+            assertThrows(IllegalStateException::class.java) {
+                AppCache.clear(state.disk, before.apps.single(), before.storage!!, InstallRequest())
+            }
+            assertEquals(before.storage!!.head, inventory().storage!!.head)
+            assertFalse(folder.root.listFiles()!!.any { it.extension == "part" })
+        }
+        val link = "$other/Documents/alias"
+        cacheSave(extra = listOf(link to "$cache/web/body".toByteArray()), kinds = mapOf(link to 4))
+        reject()
+        cacheSave(kinds = mapOf("$cache/web" to 3))
+        reject()
+        for (name in listOf("$cache/../Documents/keep", "$cache/web/Body", "$cache/web/body", "$cache/missing/file")) {
+            cacheSave(extra = listOf(name to byteArrayOf(5)))
+            reject()
+        }
+        for (name in listOf("$root/Library", "$cache/web", "$cache/web/body")) {
+            cacheSave(flags = mapOf(name to 2))
+            reject()
+        }
+        cacheSave(extra = listOf(owner(other)))
+        reject()
+    }
+
+    @Test fun cacheClearRechecksSameGenerationCancellationAndImageBeforeCommit() {
+        cacheSave()
+        val before = inventory()
+        val storage = checkNotNull(before.storage)
+        val app = before.apps.single()
+        cacheSave(value = 8)
+        assertThrows(IllegalStateException::class.java) { AppCache.clear(state.disk, app, storage, InstallRequest()) }
+        val updated = inventory().storage!!
+        val original = records(updated)
+        val request = InstallRequest()
+        assertThrows(InterruptedIOException::class.java) {
+            AppCache.clear(state.disk, app, updated, request) { request.cancel() }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            AppCache.clear(state.disk, app, updated, InstallRequest()) { error("image changed") }
+        }
+        assertEquals(updated.head, inventory().storage!!.head)
+        assertEquals(original, records(updated))
+        assertFalse(folder.root.listFiles()!!.any { it.extension == "part" })
     }
 
     private fun documentSave(gen: Long = 1, extra: List<Pair<String, ByteArray>> = emptyList(),
