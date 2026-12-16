@@ -157,6 +157,7 @@ static TUNABLE(uint32_t, gFilter, "fb_filter", 1);
 static TUNABLE(uint32_t, gRefreshHz, "fb_hz", kFBRefreshHz);
 static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 1);
 static TUNABLE(uint32_t, gApkScanout, "apk_scanout", 0);
+static TUNABLE(uint32_t, gMetalScanout, "hk_reims", 0);
 static TUNABLE(uint32_t, gApkLatency, "apk_latency", 0);
 static TUNABLE(uint32_t, gApkGpuEvents, "apk_gpu_events", 0);
 /*
@@ -366,7 +367,7 @@ public:
 	void presenter(void);
 	static void presenterMain(void * self, wait_result_t result);
 	void reportFrameTimes(void);
-	void drawLayer(MiniIOSurface * s, const int32_t * src, const int32_t * dst, bool trackBands = false);
+	void drawLayer(MiniIOSurface * s, const int32_t * src, const int32_t * dst, bool trackBands = false, bool over = false);
 	void drawRow(const struct RowJob *job, int32_t y, uint32_t *to, uint32_t *blendRow);
 	void drawRows(const struct RowJob * job, int32_t y0, int32_t y1, uint32_t * blendRow, unsigned worker);
 	static void helperMain(void * self, wait_result_t result);
@@ -703,11 +704,27 @@ struct RowJob {
 	const uint8_t * pixels;
 	uint32_t        stride;
 	int32_t         sx, sy, sw, sh, px0, py0, px1, py1, cx0, cx1;
-	bool            filter, unscaled, half, trackBands, rgba;
+	bool            filter, unscaled, half, trackBands, rgba, over;
 
 	uint32_t panelColor(uint32_t pixel) const
 	{
 		return rgba ? (pixel & 0xff00ff00u) | ((pixel & 0xffu) << 16) | ((pixel >> 16) & 0xffu) : pixel;
+	}
+
+	void store(uint32_t &dst, uint32_t pixel) const
+	{
+		uint32_t src = panelColor(pixel), alpha = src >> 24;
+		if (!over || alpha == 255) {
+			dst = src;
+			return;
+		}
+		if (!alpha) return;
+		uint32_t result = 0;
+		for (unsigned shift = 0; shift < 32; shift += 8) {
+			uint32_t value = ((src >> shift) & 255) + (((dst >> shift) & 255) * (255 - alpha) + 127) / 255;
+			result |= (value > 255 ? 255 : value) << shift;
+		}
+		dst = result;
 	}
 };
 
@@ -724,8 +741,8 @@ IOMobileFramebuffer::drawRow(const RowJob *job, int32_t y, uint32_t *to, uint32_
 	if (job->unscaled) {
 		/* not scaled at all */
 		from = (const uint32_t *)(pixels + (size_t)(sy + y - py0) * stride) + sx;
-		if (job->rgba) {
-			for (int32_t x = 0; x < sw; x++) to[px0 + x] = job->panelColor(from[x]);
+		if (job->rgba || job->over) {
+			for (int32_t x = 0; x < sw; x++) job->store(to[px0 + x], from[x]);
 		} else {
 			memcpy(to + px0, from, (size_t)sw * 4);
 		}
@@ -734,7 +751,7 @@ IOMobileFramebuffer::drawRow(const RowJob *job, int32_t y, uint32_t *to, uint32_
 	if (job->half) {
 		from = (const uint32_t *) (pixels + (size_t) (sy + 2 * (y - py0)) * stride) + sx;
 		for (int32_t x = px0; x < px1; x++) {
-			to[x] = job->panelColor(from[2 * (x - px0)]);
+			job->store(to[x], from[2 * (x - px0)]);
 		}
 		return;
 	}
@@ -783,11 +800,11 @@ IOMobileFramebuffer::drawRow(const RowJob *job, int32_t y, uint32_t *to, uint32_
 		for (uint32_t i = 0, n = (uint32_t) (cx1 - cx0); i < n; i++) {
 			uint32_t c = column[i], w = weights[i], a = from[c];
 
-			out[i] = job->panelColor(w == 0 || a == from[c + 1] ? a : blend(a, from[c + 1], w));
+			job->store(out[i], w == 0 || a == from[c + 1] ? a : blend(a, from[c + 1], w));
 		}
 	} else {
 		for (int32_t x = cx0; x < cx1; x++) {
-			to[x] = job->panelColor(from[fColumn[x]]);
+			job->store(to[x], from[fColumn[x]]);
 		}
 	}
 }
@@ -878,7 +895,7 @@ IOMobileFramebuffer::helperMain(void * self, wait_result_t result __unused)
  * step, bilinear (or nearest neighbour: fb_filter=0).
  */
 void
-IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int32_t * dst, bool trackBands)
+IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int32_t * dst, bool trackBands, bool over)
 {
 	int32_t sx = src[0], sy = src[1], sw = src[2], sh = src[3];
 	int32_t dx = dst[0], dy = dst[1], dw = dst[2], dh = dst[3];
@@ -959,6 +976,7 @@ IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int
 	job.cx1 = cx1;
 	job.filter = filter;
 	job.trackBands = trackBands;
+	job.over = over;
 	job.unscaled = px1 - px0 == sw && py1 - py0 == sh && px0 >= 0 && (uint32_t) px1 <= fPanelWidth;
 	job.half = !filter && !fDiff && px0 == cx0 && px1 == cx1 &&
 	    sw == 2 * (px1 - px0) - 1 && sh == 2 * (py1 - py0);
@@ -1325,7 +1343,7 @@ IOMobileFramebuffer::updateApkLayers(const uint8_t *swap, MiniIOSurface **surfac
 		}
 		memcpy(fApkSource[i], swap + SWAP_SOURCE(i), sizeof(fApkSource[i]));
 		memcpy(fApkDest[i], swap + SWAP_DEST(i), sizeof(fApkDest[i]));
-		fApkContent[i] = content[i];
+		fApkContent[i] = content ? content[i] : MiniApkSurfaceContent{};
 		fApkVersion[i]++;
 	}
 }
@@ -1334,7 +1352,7 @@ void
 IOMobileFramebuffer::prepareApkScene(struct hakios_apk_scene *scene)
 {
 	scene->sequence = ++fDrawSequence;
-	scene->generation = __atomic_load_n(fDrawCtrl + HAKIOS_APKGPU_GENERATION_OFFSET / 4, __ATOMIC_ACQUIRE);
+	scene->generation = fDrawCtrl ? __atomic_load_n(fDrawCtrl + HAKIOS_APKGPU_GENERATION_OFFSET / 4, __ATOMIC_ACQUIRE) : 0;
 	scene->width = fPanelWidth;
 	scene->height = fPanelHeight;
 	scene->linear = gFilter != 0;
@@ -1428,7 +1446,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 	    (__atomic_load_n(fDrawCtrl + HAKIOS_APKGPU_HOST_CAPS_OFFSET / 4, __ATOMIC_ACQUIRE) & HAKIOS_APKGPU_LAYER_CAP);
 	struct hakios_apk_scene scene = {};
 	bool directScene = false;
-	if (channel) updateApkLayers(swap, surfaces, content);
+	const bool composite = gMetalScanout && !apk_gpu && !gHakiosGpu;
+	if (channel || composite) updateApkLayers(swap, surfaces, composite ? nullptr : content);
+	if (composite) prepareApkScene(&scene);
 	if (layered) {
 		prepareApkScene(&scene);
 		auto &base = scene.layers[0];
@@ -1465,9 +1485,14 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 	uint64_t began = mach_absolute_time(), nanos, ready, shown, drawn;
 	uint32_t layers = 0;
 	MiniIOSurface * recorded = NULL;
-	bool report;
-
+	bool report, metalReady = true;
+	uint64_t metalDeadline = 0;
+	if (composite) clock_interval_to_deadline(SWAP_GPU_MS * SWAP_LAYERS, NSEC_PER_MSEC, &metalDeadline);
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+		if (composite && metalReady && fApkSurface[layer] && !fApkSurface[layer]->waitForMetal(metalDeadline)) {
+			metalReady = false;
+			IOLog("MiniIOMobileFramebuffer: Metal write timeout on surface %u\n", fApkSurface[layer]->sid);
+		}
 		if (surfaces[layer] != NULL && !MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS)) {
 			IOLog("MiniIOMobileFramebuffer: swap %u: the GPU is not done with surface %u after %u ms; shown as it is\n",
 			    swapWord(swap, SWAP_ID), swapWord(swap, SWAP_SURFACE(layer)), SWAP_GPU_MS);
@@ -1544,7 +1569,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 		}
 		if (sid == 0) {
 			/* the bottom layer taken away: nothing is shown, the screen is black */
-			if (!layered && layer == 0 && (set & 1) && fGraphics &&
+			if (!composite && !layered && layer == 0 && (set & 1) && fGraphics &&
 			    !(gHakiosGpu && gGpuReady && hkgpu_frame(NULL, swapWord(swap, SWAP_ID)))) {
 				for (uint32_t y = 0; y < fPanelHeight; y++) {
 					volatile uint32_t *row = (volatile uint32_t *)(fBase + (size_t)y * fRowBytes);
@@ -1590,12 +1615,23 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 					handed = hkgpu_frame(s, swapWord(swap, SWAP_ID));
 				}
 			}
-			if (!layered && !handed && !(apk_gpu_drawing && layer == 0)) {
+			if (!composite && !layered && !handed && !(apk_gpu_drawing && layer == 0)) {
 				drawLayer(s, src, dst);
 			}
 			if (layer == 0) {
 				recorded = s;   /* (recorded once the frame is in the panel's memory: see below) */
 			}
+		}
+	}
+	if (composite && fGraphics && metalReady) {
+		const auto &base = scene.layers[0];
+		if (!base.surface || base.destination[0] || base.destination[1] ||
+		    (uint32_t)base.destination[2] != fPanelWidth || (uint32_t)base.destination[3] != fPanelHeight) {
+			for (uint32_t y = 0; y < fPanelHeight; y++) bzero(fBase + (size_t)y * fRowBytes, fPanelWidth * 4);
+		}
+		for (unsigned i = 0; i < SWAP_LAYERS; i++) {
+			const auto &l = scene.layers[i];
+			if (l.surface) drawLayer(fApkSurface[i], l.source, fApkDest[i], false, i != 0);
 		}
 	}
 	if (layered && !directScene) {

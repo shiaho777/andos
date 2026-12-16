@@ -231,12 +231,20 @@ class MetalMemoryTest {
             fill(red, 140, 281)
             fill(green, 281, 422)
         }
-        for (y in listOf(0, 303, 913, 1217)) MetalPanel.verifyRow(y, base)
-        for (y in listOf(304, 912)) MetalPanel.verifyRow(y, composed)
+        val blended = base.copyOf().apply {
+            fill(0xff007f80.toInt(), 140, 282)
+            fill(0xff7f0080.toInt(), 282, 422)
+        }
+        for (y in listOf(0, 303, 457, 608, 913, 1217)) MetalPanel.verifyRow(y, base)
+        for (y in listOf(304, 456, 761, 912)) MetalPanel.verifyRow(y, composed)
+        for (y in listOf(609, 760)) MetalPanel.verifyRow(y, blended)
+        assertThrows(IllegalStateException::class.java) { MetalPanel.verifyRow(457, composed) }
+        assertThrows(IllegalStateException::class.java) { MetalPanel.verifyRow(609, base) }
+        assertThrows(IllegalStateException::class.java) { MetalPanel.verifyRow(760, composed) }
         assertThrows(IllegalStateException::class.java) { MetalPanel.verifyRow(304, base) }
         assertThrows(IllegalStateException::class.java) { MetalPanel.verifyRow(913, composed) }
         for (x in listOf(0, 139, 140, 280, 281, 421, 422, 562)) {
-            val corrupted = composed.copyOf().apply { this[x] = 0xff0000ff.toInt() }
+            val corrupted = blended.copyOf().apply { this[x] = 0xff0000ff.toInt() }
             assertThrows(IllegalStateException::class.java) { MetalPanel.verifyRow(609, corrupted) }
         }
     }

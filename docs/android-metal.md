@@ -130,7 +130,7 @@ API 35 ARM64 模拟器在 TCG 下连续两次完成该测试。两次关闭都�
 
 自检将两张 IOSurface 提交给 [iOS 显示驱动](reims-vgpu.md#双图层显示)，先显示底图，再叠加第二个图层。QEMU 和常规启动一样，把客体内存开头的 128 MiB 映射到应用私有的临时文件，启动前删除文件名。Android 从加载器报告的地址映射帧缓冲，用现有的 [SharedScanout](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/SharedScanout.kt) 读取画面。
 
-[显示校验](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/MetalPanel.kt)要求两次提交均已完成，复制前后帧序号都为 4，并检查最终画面全部 563 × 1218 个像素。通过后，应用显示刚刚校验过的位图。背景左绿右红，中央矩形左红右绿。日志包含 `Verified Metal panel 563x1218 with two layers`。
+[显示校验](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/MetalPanel.kt)要求两次提交均已完成，复制前后帧序号都为 4，并检查最终画面全部 563 × 1218 个像素。通过后，应用显示刚刚校验过的位图。背景左绿右红。第二次提交只更新中央矩形，保留上一帧背景。矩形上下两段左红右绿，第二段露出背景，第三段叠加半透明蓝色。请同步重建 XNU、客体自检、着色器和 APK。日志包含 `Verified Metal panel 563x1218 with two layers`。
 
 API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连续启动、异步通知、缓冲区填充、计算、绘制和双图层显示。尚未在提供 KVM 的 Android 真机上验证。
 
@@ -151,6 +151,8 @@ QEMU 与 Android Vulkan 宿主在同一台设备上运行。加载器从 `opt/ha
 使用 `AVPlayer` 播放本地 H.264 文件时，应用可以获取 `AVPlayerLayer` 的就绪状态并读取 `AVPlayerItemVideoOutput` 的像素。运行[播放器测试](reims-vgpu.md#用-avplayer-播放本地-mp4)检查正常速率播放、暂停、精确跳转和片尾通知。该测试使用无声视频。
 
 要检查应用窗口中的实际画面，可以[构建并安装 Prism](android-install.md#验证传输和安装)，或在 Apple Silicon 上运行[前台播放测试](reims-vgpu.md#验证前台应用中的-avplayerlayer)。后者由 HVF 启动 iOS，通过 Android 完成解码和 Vulkan 渲染，逐帧核对显示缓冲中的颜色。
+
+要检查单帧 Metal 绘制和透明 UIKit 窗口的合成，请运行 [Luma 前台图层测试](reims-vgpu.md#在前台应用中验证-cametallayer)。它同时检查图层交换中的 IOSurface 编号和最终屏幕的像素。
 
 ### 在调试构建中验证桌面
 

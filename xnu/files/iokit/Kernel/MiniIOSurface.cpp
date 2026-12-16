@@ -737,6 +737,33 @@ surfaceUnhold(MiniIOSurface * s)
 	s->release();
 }
 
+void
+MiniIOSurface::beginMetalWrite()
+{
+	IOLockLock(gSurfaceLock);
+	metalWrites++;
+	IOLockUnlock(gSurfaceLock);
+}
+
+void
+MiniIOSurface::endMetalWrite()
+{
+	IOLockLock(gSurfaceLock);
+	if (--metalWrites == 0) IOLockWakeup(gSurfaceLock, &metalWrites, false);
+	IOLockUnlock(gSurfaceLock);
+}
+
+bool
+MiniIOSurface::waitForMetal(uint64_t deadline)
+{
+	IOLockLock(gSurfaceLock);
+	while (metalWrites && mach_absolute_time() < deadline)
+		IOLockSleepDeadline(gSurfaceLock, &metalWrites, deadline, THREAD_UNINT);
+	bool done = !metalWrites;
+	IOLockUnlock(gSurfaceLock);
+	return done;
+}
+
 MiniIOSurface *
 MiniIOSurfaceCopy(uint32_t sid)
 {

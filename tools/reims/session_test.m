@@ -29,6 +29,18 @@ static uint8_t *allocatePage(io_connect_t client, unsigned depth)
     count = 1;
     if (IOConnectCallScalarMethod(client, kRgfxAccelMethodAlloc, allocation, 2, &offset, &count) ||
         count != 1 || offset > context[4] - HK_REIMS_PAGE) return NULL;
+    if (!depth) {
+        uint64_t writes[][5] = {{1, 1, 0, offset, 1}, {1, 1, 2, offset, 1},
+                                {1, 1, 1, UINT64_MAX, 1}, {1, 1, 1, offset, 0}};
+        for (unsigned i = 0; i < sizeof(writes) / sizeof(writes[0]); i++)
+            if (IOConnectCallStructMethod(client, kRgfxAccelMethodSurfaceWrites, writes[i], sizeof(writes[i]),
+                                          NULL, NULL) != kIOReturnBadArgument) return NULL;
+        uint64_t retire[][2] = {{0, 1}, {1, 0}};
+        for (unsigned i = 0; i < 2; i++)
+            if (IOConnectCallScalarMethod(client, kRgfxAccelMethodSurfaceRetire, retire[i], 2,
+                                          NULL, NULL) != kIOReturnBadArgument) return NULL;
+        printf("reims: invalid surface write requests rejected\n");
+    }
     uint8_t *page = (uint8_t *)(context[3] + offset);
     for (unsigned i = 0; i < HK_REIMS_PAGE; i++) if (page[i]) return NULL;
     memset(page, depth + 1, HK_REIMS_PAGE);

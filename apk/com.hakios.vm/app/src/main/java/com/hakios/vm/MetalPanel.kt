@@ -26,10 +26,15 @@ internal object MetalPanel {
 
     fun verifyRow(y: Int, row: IntArray) {
         require(y in 0 until HEIGHT && row.size == WIDTH)
-        val middle = y in TOP until BOTTOM
+        val band = if (y in TOP until BOTTOM) 4 * (y - TOP) / (BOTTOM - TOP) else -1
         for (x in row.indices) {
-            val isGreen = if (middle && x in LEFT until RIGHT) 2 * (x - LEFT) >= RIGHT - LEFT else 2 * x < WIDTH
-            val expected = if (isGreen) green else red
+            val base = if (2 * x < WIDTH) green else red
+            val expected = when {
+                x !in LEFT until RIGHT || band == -1 || band == 1 -> base
+                band == 2 -> if (base == green) 0xff007f80.toInt() else 0xff7f0080.toInt()
+                2 * (x - LEFT) >= RIGHT - LEFT -> green
+                else -> red
+            }
             check(row[x] == expected) {
                 "Metal 合成像素 ($x, $y) 应为 ${expected.toUInt().toString(16)}，实际为 ${row[x].toUInt().toString(16)}。"
             }

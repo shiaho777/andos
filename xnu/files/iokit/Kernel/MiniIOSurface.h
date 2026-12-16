@@ -125,6 +125,10 @@ public:
 	uint32_t                        drawn;          /* the GPU's last submission that names the pixels (0: none; hakios.gpu.cpp) */
 
 	MiniApkSurfaceContent           apkContent;
+	uint32_t                        metalWrites;
+	void beginMetalWrite();
+	void endMetalWrite();
+	bool waitForMetal(uint64_t deadline);
 	struct minisurf_result          info;           /* addresses not filled in */
 	struct minisurf_plane           planes[MINISURF_MAX_PLANES];
 	OSDictionary *                  values;

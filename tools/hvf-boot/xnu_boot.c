@@ -171,6 +171,7 @@ static int reims_stopping;
 static int widgets;
 static int player_pending;
 static int prism_pending;
+static int luma_pending;
 static uint8_t ring_progress;
 static uint8_t *reims_data;
 static int reims_waiting[HK_REIMS_SESSIONS + 1];
@@ -1458,6 +1459,10 @@ disk_boot_result(void)
 	}
 	line = uart_log + line_start;
 	line_start = uart_len;
+	if (luma_pending) {
+		if (strstr(line, "reims: luma failed") || strstr(line, "userabort: Luma[")) return -1;
+		if (strstr(line, "reims: luma rendered")) luma_pending = 0;
+	}
 	if (prism_pending) {
 		if (strstr(line, "reims: prism failed") || strstr(line, "userabort: Prism[")) return -1;
 		if (strstr(line, "reims: prism playback ended")) prism_pending = 0;
@@ -1494,6 +1499,7 @@ main(int argc, char **argv)
 	player_pending = metal_board && getenv("HAKIOS_REIMS_PLAYER");
 	int prism = metal_board && getenv("HAKIOS_REIMS_PRISM");
 	prism_pending = prism;
+	luma_pending = metal_board && getenv("HAKIOS_REIMS_LUMA");
 	unsigned prism_frames = 0;
 	uint64_t prism_refresh = 0;
 	unsigned fb_row = FB_ROW + (metal_board ? 8 : 0);
@@ -1841,7 +1847,7 @@ main(int argc, char **argv)
 					prism_refresh = first ? now + 150000000ULL : 0;
 				}
 			}
-			capture = stable && !player_pending && !prism_pending && hk_panel_ready(colored_frames, widgets, rings);
+			capture = stable && !player_pending && !prism_pending && !luma_pending && hk_panel_ready(colored_frames, widgets, rings);
 			if (widgets && colored_frames >= 3 && rings != HK_RINGS_READY && !waiting_for_rings) {
 				fprintf(stderr, "\n[widgets] waiting for ActivityRingsUI readbacks empty=%d filled=%d\n",
 				    !!(rings & HK_RING_EMPTY), !!(rings & HK_RING_FILL));

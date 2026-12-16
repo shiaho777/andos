@@ -95,6 +95,12 @@ python3 tools/android/fixtures/build_orbit.py out/Orbit.ipa
 python3 tools/android/fixtures/build_orbit.py --app Prism out/Prism.ipa
 ```
 
+要检查 UIKit 窗口里的 Metal 绘制，可在装有 Xcode Metal 工具链的 Mac 上生成 [Luma](../tools/android/fixtures/Luma.m)。在 Metal 桌面安装并打开 `org.hakios.luma`，点击 Dawn、Sunset 和 Night，观察山水画面的颜色和光源位置是否变化。也可以运行[前台图层测试](reims-vgpu.md#在前台应用中验证-cametallayer)核对初始画面。
+
+```sh
+python3 tools/android/fixtures/build_orbit.py --app Luma out/Luma.ipa
+```
+
 安装配套的调试 APK 和测试 APK，导入系统镜像及 IPA 后，用应用包的实际标识符替换示例中的 `org.hakios.orbit`。以下命令使用临时用户数据盘，检查客体回读的 SHA-256、桌面首帧和保存应答。将 `springboard` 改成 `widgets` 可一并检查小组件。
 
 ```sh

@@ -18,7 +18,15 @@ def icon(size, name="Orbit"):
         pixels.append(0)
         for column in range(size):
             x, y = (column + .5) / size - .5, (row + .5) / size - .5
-            if name == "Prism":
+            if name == "Luma":
+                if y < .09:
+                    color = (255, 239, 175) if x*x + (y + .06)**2 < .044 else (99, 72, 146)
+                elif y < .16:
+                    color = (255, 155, 115)
+                else:
+                    color = (37, 31, 79) if abs(x) > .11 or y > .25 else (255, 185, 133)
+                pixels.extend(color)
+            elif name == "Prism":
                 u = x * .95 + y * .31
                 v = y * .95 - x * .31
                 color = (16, 17, 26)
@@ -53,8 +61,16 @@ def build_fixture(output, sdk, name):
             subprocess.run(["xcrun", "clang", "-fobjc-arc", "-Os", "-Wall", "-Werror", "-framework", "Foundation",
                             "-framework", "CoreVideo", *frameworks, source, "-o", Path(work) / "movie"], check=True)
             subprocess.run([Path(work) / "movie", bundle / "clip.mp4", "--prism"], check=True)
+        elif name == "Luma":
+            frameworks = ["-framework", "Metal", "-framework", "QuartzCore"]
+            air = Path(work) / "Luma.air"
+            subprocess.run(["xcrun", "-sdk", "iphoneos", "metal", "-target", "air64-apple-ios16.5",
+                            "-c", here / "Luma.metal", "-o", air], check=True)
+            subprocess.run(["xcrun", "-sdk", "iphoneos", "metallib", air, "-o", bundle / "default.metallib"],
+                           check=True)
+        if name in ("Prism", "Luma"):
             info["UISupportedInterfaceOrientations"] = ["UIInterfaceOrientationPortrait"]
-        if name in ("Orbit", "Prism"):
+        if name in ("Orbit", "Prism", "Luma"):
             for scale in (2, 3):
                 (bundle / f"{name}60@{scale}x.png").write_bytes(icon(60 * scale, name))
             info["CFBundleIcons"] = dict(CFBundlePrimaryIcon=dict(CFBundleIconFiles=[f"{name}60"]))
@@ -81,7 +97,7 @@ def main():
     parser = argparse.ArgumentParser(description="Build a HakiOS test IPA on macOS.")
     parser.add_argument("output", type=Path)
     parser.add_argument("--sdk", type=Path, default=theos / "sdks/iPhoneOS16.5.sdk")
-    parser.add_argument("--app", choices=("Orbit", "Pulse", "Swatch", "Postcard", "Prism"), default="Orbit")
+    parser.add_argument("--app", choices=("Orbit", "Pulse", "Swatch", "Postcard", "Prism", "Luma"), default="Orbit")
     args = parser.parse_args()
     build_fixture(args.output, args.sdk, args.app)
 

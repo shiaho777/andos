@@ -158,6 +158,15 @@ diff --git a/guest/bundle/src/RgfxIOSurface.mm b/guest/bundle/src/RgfxIOSurface.
 +                           NSUInteger slice, NSUInteger level, MTLRegion region)
 +{
 +	rgfxNoteTextureWrite(enc, texture, slice, level, &region);
+@@ -2311 +2395 @@ RgfxRegion *rgfxIOSurfaceWritesRegion(const std::vector<std::shared_ptr<void>> &writes)
+-		if (s->shared && s->region != nullptr && s->region->hasSurfaceWrites()) {
++		if (s->region != nullptr && s->region->hasSurfaceWrites()) {
+@@ -2328 +2412 @@ void rgfxIOSurfaceWritesPosted(RgfxRegion *region, const std::vector<std::shared_ptr<void>> &writes,
+-		if (!s->shared || s->region != region ||
++		if (s->region != region ||
+@@ -2341 +2425 @@ void rgfxIOSurfaceWritesPosted(RgfxRegion *region, const std::vector<std::shared_ptr<void>> &writes,
+-		if (s->inPlace) {
++		if (!s->shared || s->inPlace) {
 @@ -2431 +2515 @@ bool rgfxIOSurfaceWritesInPlace(const std::vector<std::shared_ptr<void>> &writes
 -void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
 +void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes, const RgfxEncoder *enc)

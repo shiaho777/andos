@@ -203,12 +203,13 @@ def add_media_client(work, sdk, mode, out):
         raise ValueError("Expected a Metal image with mediaserverd and no preinstalled media test")
     frameworks = ["-framework", "Foundation", "-framework", "CoreMedia", "-framework", "CoreVideo"]
     flags = ["-fobjc-arc", "-Os", "-Wall", "-Werror"]
-    if mode == "prism":
-        archive = client.with_name("Prism.ipa")
+    app = mode.capitalize() if mode in ("prism", "luma") else None
+    if app:
+        archive = client.with_name(f"{app}.ipa")
         if archive.exists():
-            raise ValueError("Unexpected preinstalled Prism archive")
+            raise ValueError(f"Unexpected preinstalled {app} archive")
         build_fixture = runpy.run_path(str(ROOT / "tools/android/fixtures/build_orbit.py"))["build_fixture"]
-        build_fixture(archive, sdk, "Prism")
+        build_fixture(archive, sdk, app)
         (out / archive.name).write_bytes(archive.read_bytes())
     elif mode in ("asset", "player"):
         clip = client.with_name("clip.mp4")
@@ -220,13 +221,14 @@ def add_media_client(work, sdk, mode, out):
         frameworks.extend(["-framework", "QuartzCore" if mode == "player" else "Metal"])
     else:
         frameworks.extend(["-framework", "VideoToolbox"])
-    source = HERE / f"{mode}_test.m"
+    source = HERE / ("app_test.m" if app else f"{mode}_test.m")
     run("xcrun", "clang", *TARGET, "-isysroot", sdk, *flags, *frameworks, source, "-o", client)
     settings = dict(Label="com.hakios.media-test", ProgramArguments=["/redwood/bin/media-test"],
                     StandardErrorPath="/dev/console", StandardOutPath="/dev/console",
                     RunAtLoad=True, POSIXSpawnType="Interactive")
     signing = []
-    if mode == "prism":
+    if app:
+        settings["ProgramArguments"].append(app)
         signing = ["--entitlements", ROOT / "userland/src/apk_install.entitlements"]
     else:
         settings["UserName"] = "mobile"
@@ -343,7 +345,10 @@ done
         if args.media:
             guest = (args.out / "guest.log").read_text(errors="replace")
             host = log.read_text(errors="replace")
-            if args.media == "prism":
+            if args.media == "luma":
+                verify_luma(args.out, guest)
+                print("Verified foreground CAMetalLayer drawable and UIKit overlay")
+            elif args.media == "prism":
                 verify_prism(args.out, guest, host)
                 print("Verified foreground AVPlayerLayer across six displayed frames and 396 BT.709 blocks")
             elif args.media == "player":
@@ -495,6 +500,46 @@ def verify_media(guest, host):
     verify_decodes(host, (6, 6))
 
 
+def verify_luma(out, guest):
+    events = [line for line in guest.splitlines() if line.startswith("reims: luma ")]
+    if events != ["reims: luma installed org.hakios.luma", "reims: luma open requested", "reims: luma rendered"]:
+        raise RuntimeError(f"Unexpected Luma results {events}")
+    clients = re.findall(r"UIKitApplication:org\.hakios\.luma\[.*?Successfully spawned Luma\[(\d+)\]", guest)
+    states = re.findall(r"<sceneID:org\.hakios\.luma-default> .* -> (\w+)", guest)
+    if (len(clients) != 1 or not states or states[-1] != "foreground" or
+            re.search(r"userabort: (Luma|media-test)\[|UIKitApplication:org\.hakios\.luma.*exited due to", guest)):
+        raise RuntimeError("Luma did not remain in the foreground")
+    created = rf"MiniIOSurface: Luma\[{clients[0]}\] created surface ([1-9]\d*): 670x730 'BGRA'"
+    surfaces = {match[1]: match.start() for match in re.finditer(created, guest)}
+    swaps = re.finditer(r"MiniIOMobileFramebuffer: swap #\d+: surfaces in layers 0x3 now .*?: (\d+) ([1-9]\d*) 0 0", guest)
+    if not any(s[1] != s[2] and s[1] in surfaces and surfaces[s[1]] < s.start() for s in swaps):
+        raise RuntimeError("Luma drawable was not presented beneath a UIKit layer")
+    panel = (out / "springboard.ppm").read_bytes()
+    header = b"P6\n1125 2436\n255\n"
+    if len(panel) != len(header) + 1125 * 2436 * 3 or not panel.startswith(header):
+        raise RuntimeError("Invalid Luma screenshot")
+
+    def check(x, y, expected):
+        for dy in (-3, 0, 3):
+            for dx in (-3, 0, 3):
+                offset = len(header) + ((y + dy) * 1125 + x + dx) * 3
+                pixel = tuple(panel[offset:offset + 3])
+                if any(abs(a - b) > 3 for a, b in zip(pixel, expected)):
+                    raise RuntimeError(f"Luma at ({x+dx}, {y+dy}): expected {expected}, got {pixel}")
+
+    for x, y in ((45, 850), (1080, 850), (600, 630), (600, 1760)):
+        check(x, y, (20, 19, 33))
+    for x, y, tint in ((0.24, 0.46, 0.28), (0.16, 0.55, 0.54), (0.35, 0.56, 0.78), (0.45, 0.62, 1.0)):
+        expected = tuple(round(a + (b - a) * tint) for a, b in zip((255, 155, 115), (37, 31, 79)))
+        check(60 + round(x * 1005), 648 + round(y * 1095), expected)
+    for x in (90, 562, 1035):
+        check(x, 664, (81, 60, 148))
+    for x in (660, 713, 766):
+        check(x, 998, (255, 239, 175))
+    for x in (105, 1000):
+        check(x, 1705, (21, 18, 46))
+
+
 def prism_rgb(frame, block):
     while frame and (frame * 13 + 3) % 66 != block:
         frame -= 1
@@ -620,7 +665,8 @@ def verify_springboard(out, widgets=False):
     required = ["Darwin Bootstrapper Version", "MiniIOSurface: SpringBoard[", "MiniIOSurface: backboardd[",
                 "reims: QuartzCore named pipeline created:",
                 "hakios: the server has an accelerated renderer"]
-    failed = ["Metal failed to build render pipeline", "OS_REASON_COREANIMATION", "panic(cpu ",
+    failed = ["Metal write timeout", "refused the naming",
+              "Metal failed to build render pipeline", "OS_REASON_COREANIMATION", "panic(cpu ",
               "Metal failed to load pipeline library", "hakios: no accelerated renderer"]
     if widgets:
         required.extend(["MiniIOSurface: chronod[", "reims: RenderBox named pipeline created:",
@@ -667,18 +713,21 @@ def verify_panels(out, results):
     green, red = b"\x00\xff\x00", b"\xff\x00\x00"
     base = green * 563 + red * 562
     overlay = green * 281 + red * 282 + green * 281 + red * 281
+    blended = green * 281 + bytes((0, 127, 128)) * 282 + bytes((127, 0, 128)) * 281 + red * 281
     for index in (1, 2):
         path = out / f"panel-{index}.ppm"
         with path.open("rb") as image:
             if [image.readline() for _ in range(3)] != [b"P6\n", b"1125 2436\n", b"255\n"]:
                 raise RuntimeError(f"Unexpected display format in {path}")
             for y in range(2436):
-                expected = overlay if index == 2 and 609 <= y < 1827 else base
+                expected = base
+                if index == 2 and 609 <= y < 1827:
+                    expected = (overlay, base, blended, overlay)[4 * (y - 609) // 1218]
                 if image.read(len(expected)) != expected:
                     raise RuntimeError(f"Display row {y} did not match in {path}")
             if image.read(1):
                 raise RuntimeError(f"Extra display data in {path}")
-    print("Verified RGBA scanout and BGRA overlay across both 1125x2436 frames")
+    print("Verified retained RGBA scanout and premultiplied BGRA overlay across both 1125x2436 frames")
 
 
 def verify_deferred_close(host, abrupt, normal):
@@ -729,6 +778,8 @@ def verify_android(out, pipelines=False):
     log = out / "android.log"
     host = log.read_text(errors="replace")
     results = (out / "guest.log").read_text(errors="replace").splitlines()
+    if any("Metal write timeout" in line or "refused the naming" in line for line in results):
+        raise RuntimeError(f"Metal surface write synchronization failed, see {out}")
     if pipelines:
         misses = verify_bgra("\n".join(results), host, True)
         states = 24 - misses
@@ -798,7 +849,8 @@ def verify_android(out, pipelines=False):
     if not all(line in results for line in ["reims: event survived exporter exit at 7",
                                             "reims: peer imported event at 7",
                                             "reims: cross-process GPU event notification at 19 verified",
-                                            "reims: invalid event requests rejected"]):
+                                            "reims: invalid event requests rejected",
+                                            "reims: invalid surface write requests rejected"]):
         raise RuntimeError(f"Missing guest event verification, see {out}")
     verify_deferred_close(host, abrupt, normal)
     if "rt-unbuilt-iosurface-texture" in host:
@@ -879,10 +931,12 @@ def run_guest(args, work, link):
             extra["env"]["HAKIOS_REIMS_SPRINGBOARD"] = "1"
         else:
             extra["env"].pop("HAKIOS_REIMS_SPRINGBOARD", None)
-        if args.media == "prism":
-            extra["env"]["HAKIOS_REIMS_PRISM"] = "1"
-        else:
-            extra["env"].pop("HAKIOS_REIMS_PRISM", None)
+        for name in ("prism", "luma"):
+            key = f"HAKIOS_REIMS_{name.upper()}"
+            if args.media == name:
+                extra["env"][key] = "1"
+            else:
+                extra["env"].pop(key, None)
         if args.media == "player":
             extra["env"]["HAKIOS_REIMS_PLAYER"] = "1"
         else:
@@ -934,6 +988,8 @@ def main():
     parser.add_argument("--android", metavar="SERIAL", help="Run Metal commands and verify Vulkan readback via adb")
     parser.add_argument("--springboard", action="store_true", help="Boot the packaged Metal SpringBoard image via HVF")
     media = parser.add_mutually_exclusive_group()
+    media.add_argument("--luma", action="store_const", dest="media", const="luma",
+                       help="Install a Metal IPA and check its CAMetalLayer under UIKit")
     media.add_argument("--prism", action="store_const", dest="media", const="prism",
                        help="Install a UIKit IPA and verify AVPlayerLayer in the iOS framebuffer")
     media.add_argument("--player", action="store_const", dest="media", const="player",
@@ -952,12 +1008,12 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--archives", type=Path, help="Directory of pinned iDroid.tar.gz and reims-vgpu.tar.gz")
     args = parser.parse_args()
-    if args.widgets and args.media == "prism":
-        parser.error("--prism opens a foreground app and cannot capture --widgets")
+    if args.widgets and args.media in ("prism", "luma"):
+        parser.error(f"--{args.media} opens a foreground app and cannot capture --widgets")
     if args.widgets or args.media:
         args.springboard = True
     if args.pipelines and (not args.android or args.springboard):
-        parser.error("--pipelines requires --android and runs separately from --springboard, --widgets, --media, --asset, --player and --prism")
+        parser.error("--pipelines requires --android and runs separately from desktop tests")
     for path in (args.apk, args.system_disk, args.sdk16 if args.media or not args.springboard else None, args.ndk, args.kernel):
         if path is not None and not path.exists():
             parser.error(f"Missing input: {path}")

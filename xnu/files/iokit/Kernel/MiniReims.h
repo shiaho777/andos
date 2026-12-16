@@ -10,6 +10,8 @@ enum : uint32_t {
 	kReimsClient = 0x52474658,
 	kReimsContextSpan = 1u << 5,
 	kReimsSharedEvents = 1u << 6,
+	kReimsSurfaceRetire = 9,
+	kReimsSurfaceWrites = 0x10c,
 };
 
 class IOAcceleratorES;
@@ -50,6 +52,14 @@ public:
 		IOMemoryMap *mapping;
 	};
 	Grant grants[HK_REIMS_MAX_BLOCKS];
+	struct Write {
+		MiniIOSurface *surface;
+		uint64_t queue, seqno;
+	};
+	Write writes[HK_REIMS_MAX_BLOCKS];
+	unsigned writeCount;
+	IOReturn noteWrites(const void *, size_t);
+	void retireWrites(uint64_t, uint64_t);
 	uint64_t mappedBytes;
 	unsigned mappedCount;
 	bool contains(uint64_t, uint64_t) const;
@@ -188,6 +198,7 @@ void
 MiniReimsClient::disconnect()
 {
 	if (!mailbox) return;
+	retireWrites(0, 0);
 	for (auto &g : grants) {
 		if (g.mapping) {
 			g.mapping->unmap();
@@ -307,6 +318,42 @@ MiniReimsClient::waitForCompletion(IOExternalMethodArguments *args)
 }
 
 IOReturn
+MiniReimsClient::noteWrites(const void *data, size_t size)
+{
+	const auto *words = (const uint64_t *)data;
+	if (!words || size < 5 * sizeof(uint64_t) || !words[0] || !words[1] || words[2] > HK_REIMS_MAX_BLOCKS ||
+	    size != (3 + 2 * words[2]) * sizeof(uint64_t)) return kIOReturnBadArgument;
+	if (writeCount + words[2] > HK_REIMS_MAX_BLOCKS) return kIOReturnNoResources;
+	for (unsigned i = 0; i < words[2]; i++) {
+		uint64_t sid = words[4 + 2 * i];
+		if (!contains(words[3 + 2 * i], 1) || !sid || sid > UINT32_MAX) return kIOReturnBadArgument;
+	}
+	for (unsigned i = 0; i < words[2]; i++) {
+		auto *surface = MiniIOSurfaceCopy((uint32_t)words[4 + 2 * i]);
+		if (!surface) continue;
+		surface->beginMetalWrite();
+		writes[writeCount++] = {surface, words[0], words[1]};
+	}
+	return kIOReturnSuccess;
+}
+
+void
+MiniReimsClient::retireWrites(uint64_t queue, uint64_t seqno)
+{
+	unsigned kept = 0;
+	for (unsigned i = 0; i < writeCount; i++) {
+		const auto &w = writes[i];
+		if (!queue || (w.queue == queue && w.seqno <= seqno)) {
+			w.surface->endMetalWrite();
+			MiniIOSurfaceDrop(w.surface);
+		} else {
+			writes[kept++] = w;
+		}
+	}
+	writeCount = kept;
+}
+
+IOReturn
 MiniReimsClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
     IOExternalMethodDispatch *, OSObject *, void *)
 {
@@ -334,6 +381,11 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 		if (!selector) memcpy((uint8_t *)args->structureOutput + 0x20, &regionSize, sizeof(regionSize));
 		return kIOReturnSuccess;
 	}
+	if (selector == kReimsSurfaceWrites) {
+		if (!window || input || output || capacity || args->scalarInputCount || args->scalarOutputCount)
+			return kIOReturnBadArgument;
+		return noteWrites(args->structureInput, size);
+	}
 	if (selector != kReimsSubmit && (size || (capacity && selector != kReimsDeviceInfo)))
 		return kIOReturnBadArgument;
 	const uint64_t *in = args->scalarInput;
@@ -347,6 +399,11 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 		return eventMethod(selector, args);
 	case kReimsWait:
 		return waitForCompletion(args);
+	case kReimsSurfaceRetire:
+		if (!window || args->scalarInputCount != 2 || args->scalarOutputCount || !in[0] || !in[1])
+			return kIOReturnBadArgument;
+		retireWrites(in[0], in[1]);
+		return kIOReturnSuccess;
 	case kReimsAlloc:
 		if (mappedCount == HK_REIMS_MAX_BLOCKS) return kIOReturnNoResources;
 		if (!window || args->scalarInputCount != 2 || args->scalarOutputCount != 1 ||
@@ -367,6 +424,7 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 		break;
 	case kReimsQueueDestroy:
 		if (args->scalarInputCount != 1 || args->scalarOutputCount || !window) return kIOReturnBadArgument;
+		if (in[0]) retireWrites(in[0], UINT64_MAX);
 		if (in[0] == listenQueue) listenQueue = 0;
 		break;
 	case kReimsDoorbell:

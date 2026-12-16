@@ -237,7 +237,7 @@ reims: IOSurface VideoToolbox verified 6 retained frames, 2 synchronous handlers
 reims: probe finished
 reims: session limit 8 verified
 reims: session reopen and zero fill verified
-Verified RGBA scanout and BGRA overlay across both 1125x2436 frames
+Verified retained RGBA scanout and premultiplied BGRA overlay across both 1125x2436 frames
 Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, AVC, Core Media and VideoToolbox decode, deferred context close, cross-queue GPU events, three Metal clients, 32 Vulkan completions and the 8-session limit
 ```
 
@@ -475,11 +475,31 @@ adb shell rmdir "$remote"
 
 ## 双图层显示
 
-父进程在绘制命令缓冲区中直接向 BGRA8 格式的 IOSurface 绘制左红右绿的图案。命令完成后，探针通过 IOKit 打开 IOMobileFramebuffer，按[共享的交换请求布局](../xnu/files/bsd/sys/hakios.panel.h)提交两帧。第一帧只显示第二个子进程写回的 RGBA8 底图。第二帧在相同底图上放置父进程的 BGRA8 图层，覆盖逻辑屏幕中心的 563 × 1218 区域。
+探针通过 IOKit 打开 IOMobileFramebuffer，按[交换请求布局](../xnu/files/bsd/sys/hakios.panel.h)提交两帧。第一帧只显示第二个子进程写回的 RGBA8 底图，左绿右红。第二次只提交父进程的 BGRA8 图层，底图的标识符和更新位都置零。叠加层位于逻辑屏幕中心的 563 × 1218 区域。上、下两段不透明，左红右绿。第二段全透明。第三段为预乘蓝色，透明度通道值为 128，合成后的左右两侧 RGB 应分别为 (0, 127, 128) 和 (127, 0, 128)。
 
 [显示驱动](../xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp)在写入面板时将 RGBA 转换成 BGRA。每次入队都在当前连接记录交换 ID 和排队顺序。传入单个交换 ID 的 `SwapWait` 等待对应提交完成，最多等待 5 秒。普通启动的其他等待参数沿用原行为。
 
-HVF 联合测试关闭插值，分别把实际帧缓冲保存为输出目录下的 `panel-1.ppm` 和 `panel-2.ppm`。[验证脚本](../tools/reims/probe.py)逐行比对两帧全部 1125 × 2436 个像素，检查背景、覆盖范围和颜色通道。Android 本机自检会检查缩放后的最终画面。两条路径都用 Vulkan 绘制纹理，随后由 XNU 在 CPU 上缩放并覆盖不透明图层。尚未验证半透明混合、持续刷新和 SpringBoard 的 Metal 显示。
+HVF 联合测试关闭插值，分别把实际帧缓冲保存为输出目录下的 `panel-1.ppm` 和 `panel-2.ppm`。[验证脚本](../tools/reims/probe.py)逐行比对两帧全部 1125 × 2436 个像素，检查背景、覆盖范围和颜色通道。Android 本机自检会检查缩放后的最终画面。两条路径都用 Vulkan 绘制纹理，随后由 XNU 在 CPU 上缩放并混合。启用 hk_reims 时，显示驱动保留本次没有更新的图层，按图层顺序重新合成。上层透明像素保留下层颜色，半透明像素按预乘 Alpha 合成。这样，UIKit 窗口的透明区域就能显示下方的 Metal 画面。原有的 Android GLES 图层通道独立处理合成。
+
+### 在前台应用中验证 CAMetalLayer
+
+[Luma](../tools/android/fixtures/Luma.m) 在 UIKit 窗口下方放置一个 670 × 730 的 BGRA8 图层。它从应用包加载 [Metal 着色器](../tools/android/fixtures/Luma.metal)，通过 `nextDrawable` 取得纹理，绘制一次后调用 `presentDrawable:`。打开时显示日落，点击 Dawn 或 Night 可重新绘制。只提交一次也应出现完整画面，不依赖后续刷新。
+
+按[桌面测试](#用-android-vulkan-绘制-springboard)准备 Apple Silicon、iOS 16.5 SDK 和 ARM64 Android Vulkan 宿主。请用当前 XNU 覆盖文件和配套的 reims 驱动重新构建 Metal APK，确保 Xcode 的 Metal 工具链可用。请替换下方的设备、系统盘和 APK 路径。
+
+```sh
+work=$(mktemp -d)
+python3 -B tools/reims/probe.py --luma \
+  --apk apk/com.hakios.vm/app/build/outputs/apk/debug/app-debug.apk \
+  --ndk "$HOME/Library/Android/sdk/ndk/28.2.13676358" \
+  --system-disk userland/system.apfs --android emulator-5574 \
+  --out "$work/luma"
+open "$work/luma/springboard.ppm"
+```
+
+探针把生成的 `Luma.ipa` 放入临时启动镜像，复用 Prism 的安装和启动流程。它核对前台进程创建的 IOSurface 是否出现在双图层交换的底层，再从最终帧缓冲读取边框、天空、太阳和山体等 16 处的 144 个像素。测试只检查初始日落画面，不能同时运行 `--widgets`。
+
+Metal 命令提交后，驱动按队列和序号登记待写入的 IOSurface，写回完成后解除登记。队列销毁或客户端断开时也会释放引用。合成前各图层共用两秒的等待期限。超时会保留上一帧并记录 `Metal write timeout`，联合测试将其判为失败。
 
 ## 跨进程 Metal 共享事件
 

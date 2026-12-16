@@ -316,9 +316,11 @@ static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay)
             return NO;
         }
         swap.id = (uint32_t)ticket;
+        swap.surface[0] = 0;
+        swap.enabled[0] = 0;
         swap.surface[i] = IOSurfaceGetID(i ? overlay : base);
         swap.enabled[i] = 1;
-        swap.set |= 1u << i;
+        swap.set = 1u << i;
         result = IOConnectCallStructMethod(fb, kFBMethodSwapEnd, &swap, sizeof(swap), NULL, NULL);
         if (!result) result = IOConnectCallScalarMethod(fb, kFBMethodSwapWait, &ticket, 1, NULL, NULL);
         if (result) break;
@@ -452,6 +454,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         CFRelease(layer);
         if (!overlay || overlay.iosurface != layer || IOSurfaceGetID(layer) == IOSurfaceGetID(surface)) return NO;
         pipeline.colorAttachments[0].pixelFormat = overlay.pixelFormat;
+        pipeline.fragmentFunction = [library newFunctionWithName:@"hakios_overlay"];
         id<MTLRenderPipelineState> bgra = [metal newRenderPipelineStateWithDescriptor:pipeline error:&error];
         if (!bgra) return NO;
         drawFrame(command, overlay, bgra);
