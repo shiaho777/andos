@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <utility>
 #include <vector>
 #include <unistd.h>
 #include "../../xnu/files/bsd/sys/hakios.reims.h"
@@ -50,7 +51,10 @@ class AvcDecoder {
     }
 
 public:
-    AvcDecoder() = default;
+    const uint64_t session;
+    const char *const prefix;
+
+    AvcDecoder(uint64_t id, bool peer) : session(id), prefix(peer ? "reims AVC peer" : "reims AVC") {}
     AvcDecoder(const AvcDecoder &) = delete;
     AvcDecoder &operator=(const AvcDecoder &) = delete;
 
@@ -82,10 +86,10 @@ public:
         started = true;
         char *name = nullptr;
         if (!AMediaCodec_getName(codec, &name) && name) {
-            fprintf(stderr, "reims AVC decoder=%s size=%dx%d\n", name, width, height);
+            fprintf(stderr, "%s decoder=%s size=%dx%d\n", prefix, name, width, height);
             AMediaCodec_releaseName(codec, name);
         } else {
-            fprintf(stderr, "reims AVC decoder=unknown size=%dx%d\n", width, height);
+            fprintf(stderr, "%s decoder=unknown size=%dx%d\n", prefix, width, height);
         }
         return true;
     }
@@ -154,7 +158,7 @@ public:
         cursor += bytes;
         if (cursor == frame.size()) {
             if (logged < 6) {
-                fprintf(stderr, "reims AVC frame pts=%lld bytes=%zu\n", (long long)timestamp, cursor);
+                fprintf(stderr, "%s frame pts=%lld bytes=%zu\n", prefix, (long long)timestamp, cursor);
                 ++logged;
             }
             frame.clear();
@@ -165,31 +169,51 @@ public:
 };
 
 class AvcChannel {
-    std::unique_ptr<AvcDecoder> decoder;
+    std::unique_ptr<AvcDecoder> slots[2];
+    uint64_t next = 1;
+
+    HkAvcStatus open(uint64_t width, uint64_t height, bool legacy, uint64_t &session)
+    {
+        if (!hkAvcDimensions(width, height) || next > INT64_MAX) return HkAvcInvalid;
+        if ((legacy && (slots[0] || slots[1])) || (slots[0] && !slots[0]->session)) return HkAvcInvalid;
+        unsigned index = slots[0] ? 1 : 0;
+        if (slots[index]) return HkAvcInvalid;
+        auto decoder = std::make_unique<AvcDecoder>(legacy ? 0 : next++, index != 0);
+        if (!decoder->open(int(width), int(height))) return HkAvcFailed;
+        session = decoder->session;
+        slots[index] = std::move(decoder);
+        return HkAvcOK;
+    }
+
+    HkAvcStatus dispatch(AvcDecoder &decoder, HkReimsMessage &m, uint32_t length, uint64_t &pts)
+    {
+        uint64_t a = m.words[2];
+        switch (m.words[1]) {
+        case HkAvcAppend: return decoder.append(m.data, length, a);
+        case HkAvcQueue: return decoder.queue(a, false);
+        case HkAvcDrain: return decoder.queue(0, true);
+        case HkAvcReceive: return decoder.receive(pts);
+        case HkAvcRead: return decoder.read(a, m.data, m.capacity, m.bytes);
+        case HkAvcClose:
+            fprintf(stderr, "%s closed\n", decoder.prefix);
+            return HkAvcOK;
+        default: return HkAvcInvalid;
+        }
+    }
 
     HkAvcStatus execute(HkReimsMessage &m, uint32_t length, uint64_t &pts)
     {
         uint64_t op = m.words[1], a = m.words[2], b = m.words[3];
         if (m.inputs != 4 || m.outputs != 2 || length > sizeof(m.data) || m.capacity > sizeof(m.data) ||
             (length && op != HkAvcAppend) || (m.capacity && op != HkAvcRead)) return HkAvcInvalid;
-        if (op == HkAvcOpen) {
-            if (decoder || !hkAvcDimensions(a, b)) return HkAvcInvalid;
-            decoder = std::make_unique<AvcDecoder>();
-            return decoder->open(int(a), int(b)) ? HkAvcOK : HkAvcFailed;
+        if (op == HkAvcOpen || op == HkAvcOpenSession) return open(a, b, op == HkAvcOpen, pts);
+        for (auto &decoder : slots) {
+            if (!decoder || decoder->session != b) continue;
+            auto result = dispatch(*decoder, m, length, pts);
+            if (result == HkAvcFailed || op == HkAvcClose) decoder.reset();
+            return result;
         }
-        if (!decoder) return HkAvcInvalid;
-        switch (op) {
-        case HkAvcAppend: return decoder->append(m.data, length, a);
-        case HkAvcQueue: return decoder->queue(a, false);
-        case HkAvcDrain: return decoder->queue(0, true);
-        case HkAvcReceive: return decoder->receive(pts);
-        case HkAvcRead: return decoder->read(a, m.data, m.capacity, m.bytes);
-        case HkAvcClose:
-            decoder.reset();
-            fprintf(stderr, "reims AVC closed\n");
-            return HkAvcOK;
-        default: return HkAvcInvalid;
-        }
+        return HkAvcInvalid;
     }
 
 public:
@@ -200,7 +224,6 @@ public:
         m.bytes = 0;
         uint64_t pts = 0;
         auto status = execute(m, length, pts);
-        if (status == HkAvcFailed) decoder.reset();
         m.result = 0;
         m.words[0] = status;
         m.words[1] = pts;

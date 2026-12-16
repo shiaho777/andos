@@ -76,8 +76,7 @@ static BOOL avcRoundTrip(id<MTLCommandQueue> queue, id<MTLLibrary> library, IOSu
     Class<HKAVCDecoding> type = NSClassFromString(@"HKAVCDecoder");
     if (!type || [type decoderWithWidth:175 height:96]) return NO;
     id<HKAVCDecoding> decoder = [type decoderWithWidth:AvcWidth height:AvcHeight];
-    if (!decoder || [type decoderWithWidth:AvcWidth height:AvcHeight] ||
-        [decoder enqueueAnnexB:[NSData data] presentationTimeUs:0] != HkAvcInvalid) {
+    if (!decoder || [decoder enqueueAnnexB:[NSData data] presentationTimeUs:0] != HkAvcInvalid) {
         printf("reims: AVC decoder setup failed\n");
         return NO;
     }

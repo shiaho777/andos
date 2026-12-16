@@ -171,6 +171,7 @@ static pthread_t reims_thread;
 static int reims_stopping;
 static int widgets;
 static int player_pending;
+static int media_pending;
 static int prism_pending;
 static int luma_pending;
 static uint8_t ring_progress;
@@ -1485,6 +1486,10 @@ disk_boot_result(void)
 		if (strstr(line, "reims: prism failed") || strstr(line, "userabort: Prism[")) return -1;
 		if (strstr(line, "reims: prism playback ended")) prism_pending = 0;
 	}
+	if (media_pending) {
+		if (strstr(line, "userabort: media-test[") || strstr(line, "userabort: mediaserverd[")) return -1;
+		if (strstr(line, "reims: media default VideoToolbox sessions verified")) media_pending = 0;
+	}
 	if (player_pending) {
 		if (strstr(line, "reims: player failed") || strstr(line, "userabort: media-test[")) return -1;
 		if (strstr(line, "reims: player playback verified")) player_pending = 0;
@@ -1514,6 +1519,7 @@ main(int argc, char **argv)
 	const char *panel_dir = reims ? getenv("HAKIOS_REIMS_PANEL") : NULL;
 	int metal_board = panel_dir && getenv("HAKIOS_REIMS_SPRINGBOARD");
 	widgets = metal_board && getenv("HAKIOS_REIMS_WIDGETS");
+	media_pending = metal_board && getenv("HAKIOS_REIMS_MEDIA");
 	player_pending = metal_board && getenv("HAKIOS_REIMS_PLAYER");
 	int prism = metal_board && getenv("HAKIOS_REIMS_PRISM");
 	prism_pending = prism;
@@ -1788,6 +1794,7 @@ main(int argc, char **argv)
 	    : "debug=0x8 serial=3 -v cpus=1 rd=md0 virtio_blk=1");
 	if (metal_board) {
 		strlcat(ba->commandLine, " apk_scanout=1 fbscale=2 fb_beat=0", sizeof(ba->commandLine));
+		if (media_pending) strlcat(ba->commandLine, " surftrace=64", sizeof(ba->commandLine));
 	}
 	if (reims) {
 		reims_start(reims);
@@ -1875,7 +1882,7 @@ main(int argc, char **argv)
 					prism_refresh = first ? now + 150000000ULL : 0;
 				}
 			}
-			capture = stable && !player_pending && !prism_pending && !luma_pending &&
+			capture = stable && !media_pending && !player_pending && !prism_pending && !luma_pending &&
 			    (luma ? snapped >= 3 && luma_visible(fb, fb_row) : hk_panel_ready(colored_frames, widgets, rings));
 			if (widgets && colored_frames >= 3 && rings != HK_RINGS_READY && !waiting_for_rings) {
 				fprintf(stderr, "\n[widgets] waiting for ActivityRingsUI readbacks empty=%d filled=%d\n",

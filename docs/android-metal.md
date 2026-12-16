@@ -91,7 +91,7 @@ cd apk/com.hakios.vm
 
 随后执行[双平面视频采样](reims-vgpu.md#双平面视频采样)，检查 8 位和 10 位的 4:2:0、4:2:2、4:4:4 纹理的直接读取、最近邻和双线性采样。成功日志须包含 `reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples`。
 
-最后运行 [AVC 解码与 Metal 回读](reims-vgpu.md#avc-解码与-metal-回读)。Android 端须提供能向 AImageReader 输出可读 YUV 420 888 的 H.264 解码器。宿主依次打开和关闭四个会话，分别解码 6、6、6、2 帧，每帧 25,344 字节。第一组使用微秒时间戳，后三组使用帧编号，由客体恢复 [Core Media 样本](reims-vgpu.md#core-media-样本)的原始时间。最后两组验证[进程内 VideoToolbox 会话](reims-vgpu.md#进程内-videotoolbox-会话)的回调与图像生命周期。请同步更新 APK、客体驱动、`video.metallib` 和 `guest.bin`。成功时客体依次输出以下三行。
+最后运行 [AVC 解码与 Metal 回读](reims-vgpu.md#avc-解码与-metal-回读)。Android 端须提供能向 AImageReader 输出可读 YUV 420 888 的 H.264 解码器。这项单路自检与[双路 VideoToolbox 测试](reims-vgpu.md#通过系统媒体服务解码)分开运行。宿主依次打开和关闭四个会话，分别解码 6、6、6、2 帧，每帧 25,344 字节。第一组使用微秒时间戳，后三组使用帧编号，由客体恢复 [Core Media 样本](reims-vgpu.md#core-media-样本)的原始时间。最后两组验证[进程内 VideoToolbox 会话](reims-vgpu.md#进程内-videotoolbox-会话)的回调与图像生命周期。请同步更新 APK、客体驱动、`video.metallib` 和 `guest.bin`。成功时客体依次输出以下三行。
 
 ```text
 reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels
@@ -178,6 +178,8 @@ adb exec-out run-as com.hakios.vm cat cache/video-play.png > video-play.png
 | 18、20 | 4、5 | 同时更新视频和顶部图层，再只更新视频 |
 
 [Android 验证程序](../apk/com.hakios.vm/app/src/androidTest/java/com/hakios/vm/MetalPlayback.kt)按显示序号抓取八次画面，复制前后序号必须一致。程序根据编码前的色块、色度插值和预乘透明度独立计算期望值。API 35 ARM64 模拟器使用 TCG 时，八次合计 5,485,872 个像素均不透明，RGB 各通道最大误差为 1。每次提交后客体留出 500 毫秒供测试读取画面，结果仅验证合成正确性，未测量实时播放帧率。
+
+双路 AVC 变更后在同一 API 35 模拟器上复测。Android 本机用 TCG 连续两次通过单路自检，合计解码 40 帧。另跑两次单路播放测试，每次 8 次画面更新的最大通道误差均为 1。双路交错解码另由 Apple Silicon HVF 中的 iOS 16.5 媒体服务连接 Android MediaCodec 验证，未测双视频同时上屏。
 
 ## 用 Metal 启动 iOS
 

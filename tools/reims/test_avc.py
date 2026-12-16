@@ -50,17 +50,23 @@ class MediaServiceTest(unittest.TestCase):
             "reims: media client pid=8",
             "hakios: mediaserverd: MediaCodec AVC registration status=0",
             "hakios: mediaserverd: AVC pid=30 MediaCodec=1",
+            "hakios: mediaserverd: AVC pid=30 MediaCodec=1",
             "hakios: mediaserverd: AVC pid=30 MediaCodec=0",
-            "reims: media fallback verified 6 frames with first session open",
+            "reims: media fallback verified 6 frames with both sessions open",
+            "reims: media session 2 verified 6 frames, 152064 NV12 bytes, timing and BT.709",
             "reims: media session 1 verified 6 frames, 152064 NV12 bytes, timing and BT.709",
             "hakios: mediaserverd: AVC pid=30 MediaCodec=1",
-            "reims: media session 2 verified 6 frames, 152064 NV12 bytes, timing and BT.709",
+            "reims: media session 3 verified 6 frames, 152064 NV12 bytes, timing and BT.709",
             "reims: media default VideoToolbox sessions verified",
         ]
-        self.host = ["reims AVC decoder=c2.test.decoder size=176x96"]
-        self.host.extend(f"reims AVC frame pts={i} bytes=25344" for i in range(1, 7))
-        self.host.append("reims AVC closed")
-        self.host *= 2
+        main = ["reims AVC decoder=c2.test.decoder size=176x96"]
+        main.extend(f"reims AVC frame pts={i} bytes=25344" for i in range(1, 7))
+        main.append("reims AVC closed")
+        peer = [line.replace("reims AVC ", "reims AVC peer ") for line in main]
+        self.host = [main[0], peer[0]]
+        for i in range(1, 6):
+            self.host.extend([peer[i], main[i]])
+        self.host.extend(peer[6:] + main[6:] + main)
 
     def verify(self):
         verify_media("\n".join(self.guest), "\n".join(self.host))
@@ -76,7 +82,8 @@ class MediaServiceTest(unittest.TestCase):
 
     def test_separate_stable_service(self):
         for index, old, new in [(0, "pid=8", "pid=30"), (1, "status=0", "status=1"),
-                                (6, "pid=30", "pid=31"), (3, "MediaCodec=0", "MediaCodec=1")]:
+                                (8, "pid=30", "pid=31"), (4, "MediaCodec=0", "MediaCodec=1"),
+                                (3, "MediaCodec=1", "MediaCodec=0")]:
             original = self.guest[index]
             self.guest[index] = original.replace(old, new)
             with self.subTest(index=index), self.assertRaises(RuntimeError):
@@ -90,12 +97,23 @@ class MediaServiceTest(unittest.TestCase):
             self.guest.pop()
 
     def test_fallback_before_first_session_close(self):
-        self.guest[4], self.guest[5] = self.guest[5], self.guest[4]
+        self.guest[5], self.guest[6] = self.guest[6], self.guest[5]
         with self.assertRaises(RuntimeError):
             self.verify()
 
+    def test_rejects_serial_frames_and_premature_completion(self):
+        original = self.host
+        main = [line for line in original if "peer" not in line]
+        peer = [line for line in original if "peer" in line]
+        for order in (main[:1] + peer + main[1:],
+                      main[:1] + peer[:1] + main[1:6] + peer[1:] + main[6:],
+                      original[:13] + [original[14], original[13]] + original[15:]):
+            self.host = order
+            with self.subTest(order=order), self.assertRaises(RuntimeError):
+                self.verify()
+
     def test_each_session_has_six_distinct_complete_frames(self):
-        for index in (2, 10):
+        for index in (2, 3, 10, 18):
             original = self.host[index]
             for line in [self.host[index - 1], original.replace("25344", "25343"), self.host[-1]]:
                 self.host[index] = line

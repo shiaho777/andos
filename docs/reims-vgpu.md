@@ -375,7 +375,7 @@ xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Me
 
 ### AVC 解码与 Metal 回读
 
-参考 [iDroid 的 AVC 实验](https://github.com/tiann/iDroid/tree/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/spikes/avc)，HakiOS 在 Android 本机和 HVF 转发两条路径上通过 MediaCodec 解码 H.264。iOS 进程先创建设备以加载图形驱动，再用 `NSClassFromString(@"HKAVCDecoder")` 取得实现 [HKAVCDecoding](../tools/reims/avc_guest.h) 的类。XNU 每个进程只允许一个图形连接，[客体驱动](../tools/reims/avc_guest.mm)复用 Metal 设备的连接。每个连接同时只能打开一个解码器。
+参考 [iDroid 的 AVC 实验](https://github.com/tiann/iDroid/tree/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/spikes/avc)，HakiOS 在 Android 本机和 HVF 转发两条路径上通过 MediaCodec 解码 H.264。iOS 进程先创建设备以加载图形驱动，再用 `NSClassFromString(@"HKAVCDecoder")` 取得实现 [HKAVCDecoding](../tools/reims/avc_guest.h) 的类。XNU 每个进程只允许一个图形连接，[客体驱动](../tools/reims/avc_guest.mm)复用 Metal 设备的连接。每条连接最多同时打开两个 Android AVC 解码器。实际数量还取决于设备可提供的 MediaCodec 实例和资源。
 
 1. 用 `decoderWithWidth:height:` 指定实际画面尺寸。两边须为偶数，介于 16 和 1,920 之间，总像素数不超过 1,920 × 1,080。具体支持的分辨率取决于设备解码器。
 2. 在同一串行队列上按解码顺序调用 `enqueueAnnexB:presentationTimeUs:`，每次提交一个完整的 Annex B 访问单元，首个关键帧包含 SPS 和 PPS。时间戳为非负微秒数。单个访问单元上限为 4 MiB，仍须能放入 MediaCodec 提供的输入缓冲区。
@@ -388,7 +388,7 @@ xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Me
 
 #### Core Media 样本
 
-加载 Metal 设备后，可通过 `NSClassFromString(@"HKAVCSampleDecoder")` 取得实现 [HKAVCSampleDecoding](../tools/reims/avc_samples.h) 的类。它和上面的 Annex B 接口共用同一个解码器名额。应用可以直接使用此接口，也可以通过下文的 VideoToolbox 会话提交样本。
+加载 Metal 设备后，可通过 `NSClassFromString(@"HKAVCSampleDecoder")` 取得实现 [HKAVCSampleDecoding](../tools/reims/avc_samples.h) 的类。它和上面的 Annex B 接口共用每条连接的两个解码器名额。应用可以直接使用此接口，也可以通过下文的 VideoToolbox 会话提交样本。
 
 1. 调用 `decoderWithFormatDescription:`，传入含 SPS 和 PPS 的 H.264 视频格式描述。当前支持固定尺寸、视频范围的 8 位 4:2:0 输入。格式变更时关闭并重建会话。
 2. 按解码顺序调用 `enqueueSampleBuffer:`。每个就绪的 `CMSampleBuffer` 只含一个压缩样本，须带有效的显示时间戳。首帧须为 IDR。[适配器](../tools/reims/avc_samples.mm)按格式描述读取 1、2 或 4 字节的大端 NAL 长度，在 IDR 前插入参数集。支持多个内存块组成的 `CMBlockBuffer`，不接受样本内更新参数集。转换前后均受 4 MiB 限制。
@@ -430,12 +430,22 @@ OSStatus result = VTDecompressionSessionCreate(NULL, format, NULL, NULL, callbac
 
 [启动镜像构建脚本](../userland/build-disk-boot.sh)为系统盘上的 `/usr/sbin/mediaserverd` 配置按需启动的解码、Core Media 管理和系统声音服务端口。[媒体注入库](../userland/src/inject_media.c)在服务进程加载图形驱动，为 H.264 注册优先级为 100 的 MediaCodec 解码器。它不声明硬件加速，实际实现由 Android 选择。在没有相机设备且方法地址与 20F66 匹配时，跳过会因缺少相机着色器而中止服务的 `CVAVideoPipelineLibrary` 预热。
 
-Android 通道目前只允许一个活动解码器。占用期间新建会话时，系统可尝试其他解码器。已验证在首个会话保持打开时，第二个会话请求带 IOSurface 的 `420v` 输出仍能解码，首个会话继续工作，关闭后新会话可再次使用 MediaCodec。尚未验证其他 iOS 版本、第三方播放器、音视频同步或设备端硬件加速。
+Android 端为同一连接上的两路 H.264 分别创建 MediaCodec 和 AImageReader。每路单独保存输入分块、排空状态、输出像素、读出位置和时间戳。控制消息仍经过同一条连接，两个解码器可以交错收发。第三个请求或设备无法提供的实例会被拒绝，VideoToolbox 可以尝试其他解码器。此时已打开的会话仍可继续工作。
 
-将[桌面测试](#用-android-vulkan-绘制-springboard)命令里的 `--springboard` 换为 `--media`，也可以同时传入 `--widgets`。需要 iOS 16.5 SDK。探针只在临时启动镜像中加入[独立客户端](../tools/reims/media_test.m)和启动任务，保留 APK 里的驱动及服务配置。客户端只链接系统框架。检查包括不同的客户端和服务 PID、同一服务内的两次 Android 解码及一次并发回退、18 帧的回调引用、时间戳、时长与会话销毁后的 NV12 像素。两个 Android 会话还检查 BT.709 附件和逐帧编号。成功时输出以下结果。
+[客体](../tools/reims/avc_guest.mm)用 `HkAvcOpenSession` 请求解码器，成功时从第二个返回值取得非零会话编号。后续请求的第四个输入值携带该编号。编号只在当前图形连接内有效，关闭后重新打开会分配新编号。解码失败只释放发生错误的实例。旧版客体使用 `HkAvcOpen` 时仍独占连接的解码通道，编号为零。请同时更新宿主控制程序和客体驱动。
+
+将[桌面测试](#用-android-vulkan-绘制-springboard)命令里的 `--springboard` 换为 `--media`，也可以同时传入 `--widgets`。需要 iOS 16.5 SDK。探针只在临时启动镜像中加入[独立客户端](../tools/reims/media_test.m)和启动任务，保留 APK 里的驱动及服务配置。客户端只链接系统框架。测试要求客户端和媒体服务使用不同的 PID，在同一媒体服务内完成下列检查。
+
+1. 通过标准接口创建两路解码会话，交错送入 H.264 样本。两路各自从编号 1 开始回读，逐帧检查 Android 返回的 25,344 字节帧长度。
+2. 两路保持打开时再请求一次 `420v` 输出，验证回退解码得到的六帧 IOSurface。第二路完成并关闭后，第一路再提交并读回最后一帧。
+3. 两路均关闭后再创建一个 MediaCodec 会话。三个 Android 会话都检查 BT.709 附件，全部四个会话共检查 24 帧的回调引用、时间戳、时长和会话销毁后的 NV12 像素。
+
+此测试可能在 SpringBoard 分配第一张表面前就生成 24 张视频表面。仅 `--media` 测试把 HVF 启动参数设为 `surftrace=64`，并等待客户端完成和桌面连续显示。API 35 ARM64 模拟器上使用 `c2.goldfish.h264.decoder` 通过双路、回退和重开测试。尚未验证其他 iOS 版本、第三方播放器、音视频同步、真机硬件加速或双路实时吞吐量。
+
+成功时输出以下结果。
 
 ```text
-Verified two default VideoToolbox sessions and a concurrent fallback across 18 frames
+Verified two concurrent MediaCodec sessions, fallback and reopen across 24 VideoToolbox frames
 ```
 
 #### 从 MP4 读取 Metal 纹理
@@ -507,7 +517,7 @@ Verified foreground AVPlayerLayer across six displayed frames and 396 BT.709 blo
 
 #### Android 通道测试
 
-可在 ARM64 Android 上独立运行[通道测试](../tools/reims/avc_channel_test.cpp)，检查越界、非连续偏移、分块读写、排空和重新打开。以下命令在 Apple Silicon 上从仓库根目录执行，`ANDROID_SERIAL` 指向测试设备。
+可在 ARM64 Android 上独立运行[通道测试](../tools/reims/avc_channel_test.cpp)，检查越界、非连续偏移、分块读写、排空和重新打开。双路测试交错输入两个亮度图案不同的关键帧，时间戳分别为 123 和 987 微秒。第二路读取 79 字节后，先读完并关闭第一路，重开一个实例，确认旧编号已失效。然后继续读取第二路，逐字节检查两路共 50,688 字节的 NV12 数据。以下命令在 Apple Silicon 上从仓库根目录执行，`ANDROID_SERIAL` 指向测试设备。
 
 ```sh
 work=$(mktemp -d)

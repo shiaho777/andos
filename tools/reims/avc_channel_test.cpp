@@ -68,4 +68,73 @@ int main()
     assert(send(HkAvcOpen, AvcWidth, AvcHeight) == HkAvcOK);
     assert(send(HkAvcClose) == HkAvcOK);
     puts("AVC bounds, split access unit, backpressure, end of stream and reopen verified");
+
+    auto open = [&]() {
+        assert(send(HkAvcOpenSession, AvcWidth, AvcHeight) == HkAvcOK);
+        assert(m.words[1] != 0);
+        return m.words[1];
+    };
+    uint64_t first = open(), peer = open();
+    assert(first != peer);
+    assert(send(HkAvcOpenSession, AvcWidth, AvcHeight) == HkAvcInvalid);
+    assert(send(HkAvcOpen, AvcWidth, AvcHeight) == HkAvcInvalid);
+    assert(send(HkAvcClose) == HkAvcInvalid);
+    assert(send(HkAvcClose, 0, UINT64_MAX) == HkAvcInvalid);
+    AvcUnit alternate = clip;
+    auto *block = std::search_n(alternate.data, alternate.data + length, 256, avcValue(0, 0, 0));
+    assert(block != alternate.data + length);
+    memset(block, 219, 256);
+    for (unsigned pos = 0; pos < length;) {
+        unsigned bytes = std::min(1003u, length - pos);
+        for (auto token : {first, peer}) {
+            memcpy(m.data, (token == peer ? alternate : clip).data + pos, bytes);
+            assert(send(HkAvcAppend, pos, token, bytes) == HkAvcOK);
+        }
+        pos += bytes;
+    }
+    auto complete = [&](HkAvcOperation op, uint64_t token, uint64_t value, HkAvcStatus expected) {
+        for (int attempt = 0; attempt < 400; ++attempt) {
+            auto status = send(op, value, token);
+            if (status == expected) return;
+            assert(status == HkAvcAgain);
+            usleep(1000);
+        }
+        assert(false);
+    };
+    complete(HkAvcQueue, first, 123, HkAvcOK);
+    complete(HkAvcQueue, peer, 987, HkAvcOK);
+    complete(HkAvcDrain, peer, 0, HkAvcOK);
+    complete(HkAvcDrain, first, 0, HkAvcOK);
+    complete(HkAvcReceive, peer, 0, HkAvcOK);
+    assert(m.words[1] == 987);
+    complete(HkAvcReceive, first, 0, HkAvcOK);
+    assert(m.words[1] == 123);
+    auto read = [&](uint64_t token, unsigned start, unsigned end) {
+        for (unsigned pos = start; pos < end;) {
+            unsigned count = std::min(1021u, end - pos);
+            assert(send(HkAvcRead, pos, token, 0, count) == HkAvcOK && m.bytes == count);
+            for (unsigned i = 0; i < count; ++i) {
+                unsigned offset = pos + i;
+                int p = offset >= AvcWidth * AvcHeight ? 1 + (offset & 1) : 0;
+                int x = offset % AvcWidth;
+                int y = p ? 2 * (offset / AvcWidth - AvcHeight) : offset / AvcWidth;
+                int expected = token == peer && !p && x < 16 && y < 16 ? 219 : avcPixel(0, x, y, p);
+                assert(m.data[i] == expected);
+            }
+            pos += count;
+        }
+    };
+    read(peer, 0, 79);
+    read(first, 0, total);
+    complete(HkAvcReceive, first, 0, HkAvcEnd);
+    assert(send(HkAvcClose, 0, first) == HkAvcOK);
+    uint64_t replacement = open();
+    assert(replacement != first && replacement != peer);
+    assert(send(HkAvcClose, 0, first) == HkAvcInvalid);
+    assert(send(HkAvcRead, 79, first, 0, 1) == HkAvcInvalid);
+    read(peer, 79, total);
+    complete(HkAvcReceive, peer, 0, HkAvcEnd);
+    assert(send(HkAvcClose, 0, peer) == HkAvcOK);
+    assert(send(HkAvcClose, 0, replacement) == HkAvcOK);
+    puts("AVC interleaved sessions, 50688 NV12 bytes, timestamps, stale IDs and independent close verified");
 }

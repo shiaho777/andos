@@ -11,7 +11,7 @@
     id<HKAVCDevice> _device;
     unsigned _width, _height;
     NSData *_pending;
-    int64_t _time;
+    int64_t _time, _session;
     NSMutableData *_frame;
 }
 @end
@@ -21,8 +21,8 @@
 {
     id<HKAVCDevice> device = _device;
     _device = nil;
-    if (device) {
-        uint64_t args[] = {HK_AVC_MAGIC, HkAvcClose, 0, 0}, reply[2] = {};
+    if (device && _session) {
+        uint64_t args[] = {HK_AVC_MAGIC, HkAvcClose, 0, (uint64_t)_session}, reply[2] = {};
         size_t size = 0;
         [device hkAvcCall:args input:nullptr length:0 reply:reply output:nullptr size:&size];
     }
@@ -40,7 +40,7 @@
           capacity:(size_t)capacity time:(int64_t *)time
 {
     if (!_device) return HkAvcFailed;
-    uint64_t args[] = {HK_AVC_MAGIC, op, a, b}, reply[2] = {};
+    uint64_t args[] = {HK_AVC_MAGIC, op, a, op == HkAvcOpenSession ? b : (uint64_t)_session}, reply[2] = {};
     size_t size = capacity;
     kern_return_t kr = [_device hkAvcCall:args input:input length:length reply:reply output:output size:&size];
     if (kr || reply[0] >= HkAvcFailed || size != (reply[0] == HkAvcOK ? capacity : 0)) {
@@ -58,8 +58,8 @@
     if (![device respondsToSelector:@selector(hkAvcCall:input:length:reply:output:size:)]) return nil;
     HKAVCDecoder *decoder = [self new];
     decoder->_device = device;
-    if ([decoder call:HkAvcOpen first:width second:height input:nullptr length:0 output:nullptr
-               capacity:0 time:nullptr] != HkAvcOK) {
+    if ([decoder call:HkAvcOpenSession first:width second:height input:nullptr length:0 output:nullptr
+               capacity:0 time:&decoder->_session] != HkAvcOK || decoder->_session <= 0) {
         decoder->_device = nil;
         return nil;
     }

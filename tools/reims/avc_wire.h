@@ -12,7 +12,8 @@ enum HkAvcOperation {
     HkAvcDrain,
     HkAvcReceive,
     HkAvcRead,
-    HkAvcClose
+    HkAvcClose,
+    HkAvcOpenSession
 };
 
 enum HkAvcStatus {

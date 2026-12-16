@@ -37,27 +37,26 @@ static void avcOutput(void *context, void *reference, OSStatus status, VTDecodeI
     frames->image[frame] = CVPixelBufferRetain(image);
 }
 
-static BOOL avcRunSession(AvcCallbacks *frames, CMVideoFormatDescriptionRef format, unsigned slice,
-                          VTDecompressionSessionRef session)
+static BOOL avcSubmitFrame(AvcCallbacks *frames, CMVideoFormatDescriptionRef format, unsigned slice,
+                           VTDecompressionSessionRef session, unsigned i)
+{
+    CMSampleBufferRef input = avcSample(format, slice, i, 0);
+    if (!input) return NO;
+    VTDecodeInfoFlags info = 0;
+    OSStatus result = VTDecompressionSessionDecodeFrame(session, input,
+        kVTDecodeFrame_EnableAsynchronousDecompression | kVTDecodeFrame_EnableTemporalProcessing,
+        &frames->image[i], &info);
+    CFRelease(input);
+    if (result || (info & kVTDecodeInfo_FrameDropped)) {
+        printf("reims: VT decode %u failed %d info=%u\n", i, (int)result, (unsigned)info);
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL avcFinishSession(AvcCallbacks *frames, VTDecompressionSessionRef session, BOOL ok)
 {
     OSStatus result = noErr;
-    BOOL ok = VTDecompressionSessionCanAcceptFormatDescription(session, format);
-    for (unsigned i = 0; ok && i < AvcFrames; ++i) {
-        CMSampleBufferRef input = avcSample(format, slice, i, 0);
-        if (!input) {
-            ok = NO;
-            break;
-        }
-        VTDecodeInfoFlags info = 0;
-        result = VTDecompressionSessionDecodeFrame(session, input,
-            kVTDecodeFrame_EnableAsynchronousDecompression | kVTDecodeFrame_EnableTemporalProcessing,
-            &frames->image[i], &info);
-        CFRelease(input);
-        if (result || (info & kVTDecodeInfo_FrameDropped)) {
-            printf("reims: VT decode %u failed %d info=%u\n", i, (int)result, (unsigned)info);
-            ok = NO;
-        }
-    }
     if (ok) result = VTDecompressionSessionFinishDelayedFrames(session);
     if (ok && !result) result = VTDecompressionSessionWaitForAsynchronousFrames(session);
     VTDecompressionSessionInvalidate(session);
@@ -67,4 +66,12 @@ static BOOL avcRunSession(AvcCallbacks *frames, CMVideoFormatDescriptionRef form
         return NO;
     }
     return YES;
+}
+
+static BOOL avcRunSession(AvcCallbacks *frames, CMVideoFormatDescriptionRef format, unsigned slice,
+                          VTDecompressionSessionRef session)
+{
+    BOOL ok = VTDecompressionSessionCanAcceptFormatDescription(session, format);
+    for (unsigned i = 0; ok && i < AvcFrames; ++i) ok = avcSubmitFrame(frames, format, slice, session, i);
+    return avcFinishSession(frames, session, ok);
 }

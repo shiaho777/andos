@@ -382,7 +382,7 @@ done
                 print("Verified MP4, full and ranged AVAssetReader output and 18 Metal plane readbacks")
             else:
                 verify_media(guest, host)
-                print("Verified two default VideoToolbox sessions and a concurrent fallback across 18 frames")
+                print("Verified two concurrent MediaCodec sessions, fallback and reopen across 24 VideoToolbox frames")
     else:
         verify_android(args.out, args.pipelines, args.draw_error)
 
@@ -523,13 +523,23 @@ def verify_decodes(host, counts, allow_open=False):
 
 def verify_media(guest, host):
     client, selected, markers = media_service(guest, "media")
-    if markers != [f"reims: media client pid={client}", selected + "1", selected + "0",
-                   "reims: media fallback verified 6 frames with first session open",
-                   "reims: media session 1 verified 6 frames, 152064 NV12 bytes, timing and BT.709", selected + "1",
-                   "reims: media session 2 verified 6 frames, 152064 NV12 bytes, timing and BT.709",
+
+    def finished(number):
+        return f"reims: media session {number} verified 6 frames, 152064 NV12 bytes, timing and BT.709"
+
+    if markers != [f"reims: media client pid={client}", selected + "1", selected + "1", selected + "0",
+                   "reims: media fallback verified 6 frames with both sessions open",
+                   finished(2), finished(1), selected + "1", finished(3),
                    "reims: media default VideoToolbox sessions verified"]:
         raise RuntimeError(f"Unexpected default VideoToolbox results {markers}")
-    verify_decodes(host, (6, 6))
+    lines = [line for line in host.splitlines() if line.startswith("reims AVC ")]
+    peer = [line for line in lines if line.startswith("reims AVC peer ")]
+    primary = [line for line in lines if not line.startswith("reims AVC peer ")]
+    verify_decodes("\n".join(primary), (6, 6))
+    verify_decodes("\n".join(peer).replace("reims AVC peer ", "reims AVC "), (6,))
+    if (lines[:2] != [primary[0], peer[0]] or lines.index(primary[1]) >= lines.index(peer[6]) or
+            lines.index(peer[1]) >= lines.index(primary[5]) or lines.index(peer[-1]) >= lines.index(primary[6])):
+        raise RuntimeError("Expected interleaved MediaCodec frames and a final frame after the second decoder closes")
 
 
 LUMA_SCENES = (0, 2, 1, 0, 2, 1)
@@ -1136,7 +1146,7 @@ def run_guest(args, work, link):
             extra["env"]["HAKIOS_REIMS_SPRINGBOARD"] = "1"
         else:
             extra["env"].pop("HAKIOS_REIMS_SPRINGBOARD", None)
-        for name in ("prism", "luma"):
+        for name in ("prism", "luma", "media"):
             key = f"HAKIOS_REIMS_{name.upper()}"
             if args.media == name or (name == "luma" and args.media == "luma-xpc"):
                 extra["env"][key] = "1"
