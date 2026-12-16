@@ -68,6 +68,7 @@ def prepare(work, archives, vulkan=False):
     run("git", "apply", HERE / "host-cache.patch", cwd=idroid)
     run("git", "apply", HERE / "host-context-close.patch", cwd=idroid)
     run("git", "apply", HERE / "host-event-shutdown.patch", cwd=idroid)
+    run("git", "apply", HERE / "host-texture.patch", cwd=idroid)
     return idroid, reims
 
 
@@ -98,7 +99,8 @@ def build_guest(idroid, reims, sdk16, bootstrap, work, pipelines=False, draw_err
         userland / "src/disk_stage0.c", mini / "mini.c", mini / "start.S")
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
     run("git", "apply", "--unidiff-zero", HERE / "ios-events.patch", HERE / "ios-surface.patch",
-        HERE / "ios-profile.patch", HERE / "ios-pipeline.patch", HERE / "ios-avc.patch", cwd=reims)
+        HERE / "ios-profile.patch", HERE / "ios-pipeline.patch", HERE / "ios-avc.patch",
+        HERE / "ios-texture.patch", cwd=reims)
     source = reims / "guest/bundle/src"
     flags = ["xcrun", "clang++", *TARGET, "-isysroot", sdk, "-std=c++17", "-Os",
              "-I", idroid / "gpu/bundle/compat", "-I", HERE, "-I", source, "-I", reims / GRAPHICS]
@@ -810,6 +812,28 @@ def verify_surface_locks(results, pipelines):
         raise RuntimeError(f"Invalid IOSurface lock results {locks}")
 
 
+def verify_shared_texture(results, host, parent, abrupt, normal):
+    records = [line for line in results if line.startswith("reims: private texture ") or
+               line in ("reims: child abrupt exited", "reims: child normal exited")]
+    private = "reims: private texture 64x16 RGBA8"
+    if records != [private, private, "reims: private texture label snapshots and NSXPC handle verified",
+                   "reims: private texture render verified 1024 pixels", "reims: child abrupt exited",
+                   "reims: private texture opened after exporter exit and event port rejected", private,
+                   "reims: private texture peer read verified 1024 pixels", "reims: child normal exited",
+                   "reims: private texture peer update verified 1024 pixels"]:
+        raise RuntimeError("Missing shared texture handle or cross-process pixel checks")
+    if results.count("reims: invalid texture requests rejected") != 2:
+        raise RuntimeError("Missing shared texture request validation")
+    prefix = "gpu-host: shared texture "
+    calls = [line[len(prefix):] for line in host.splitlines() if line.startswith(prefix)]
+    exported = re.fullmatch(r"export name=([1-9]\d*) client=(\d+) status=0", calls[0]) if calls else None
+    if not exported or exported[2] != abrupt or calls[1:] != [
+            f"import name={exported[1]} client={parent} status=0",
+            f"import name={exported[1]} client={normal} status=0", f"release name={exported[1]}"]:
+        raise RuntimeError(f"Unexpected shared texture lifetime {calls}")
+    print("Verified NSXPC texture handle, 3072 private texture pixels across three processes and final release")
+
+
 def verify_android(out, pipelines=False, draw_error=False):
     log = out / "android.log"
     host = log.read_text(errors="replace")
@@ -861,6 +885,7 @@ def verify_android(out, pipelines=False, draw_error=False):
             len({client for _, client in opened}) != len(opened) or sorted(opened) != sorted(released)):
         raise RuntimeError(f"Unexpected session cleanup, see {log}")
     parent, abrupt, normal = [client for _, client in opened[:3]]
+    verify_shared_texture(results, host, parent, abrupt, normal)
     if sessions[:6] != [("opened", "0", parent), ("opened", "1", abrupt), ("closed", "1", abrupt),
                         ("opened", "1", normal), ("closed", "1", normal), ("closed", "0", parent)]:
         raise RuntimeError(f"Unexpected session reuse, see {log}")

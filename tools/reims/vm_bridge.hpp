@@ -52,6 +52,8 @@ static void serveVm(Link &link, HkReimsMessage &message)
     case kRgfxAccelMethodDeviceInfo:
     case kRgfxAccelMethodOpenContext:
     case kRgfxAccelMethodResourceIds:
+    case kReimsTextureExport:
+    case kReimsTextureImport:
     case kRgfxAccelMethodAlloc:
     case kRgfxAccelMethodFree:
     case kRgfxAccelMethodQueueCreate:
@@ -99,8 +101,7 @@ static int runVm(const char *socket)
             idle = false;
             HkReimsMessage message = slot.message;
             if (i == HK_REIMS_SESSIONS) {
-                require(message.selector == kReimsEventUnname, "VM event release");
-                unnameEvent(link, message.event);
+                releaseName(link, message);
                 __atomic_store_n(&slot.reply, next, __ATOMIC_RELEASE);
                 continue;
             }

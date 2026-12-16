@@ -9,6 +9,7 @@ static_assert(sizeof(HkReimsControl) <= HK_REIMS_SIZE, "mailbox");
 enum : uint32_t {
 	kReimsClient = 0x52474658,
 	kReimsContextSpan = 1u << 5,
+	kReimsSharedTextures = 1u << 21,
 	kReimsSharedEvents = 1u << 6,
 	kReimsSurfaceRetire = 9,
 	kReimsSurfaceWrites = 0x10c,
@@ -16,18 +17,19 @@ enum : uint32_t {
 
 class IOAcceleratorES;
 
-class MiniReimsEvent : public OSObject
+class MiniReimsPort : public OSObject
 {
-	OSDeclareDefaultStructors(MiniReimsEvent);
+	OSDeclareDefaultStructors(MiniReimsPort);
 
 public:
 	IOAcceleratorES *accelerator;
 	uint64_t name;
+	bool texture;
 	bool init() override { return OSObject::init(); }
 	void free() override;
 };
 
-OSDefineMetaClassAndStructors(MiniReimsEvent, OSObject);
+OSDefineMetaClassAndStructors(MiniReimsPort, OSObject);
 
 class MiniReimsClient : public IOUserClient
 {
@@ -45,6 +47,7 @@ public:
 	uint64_t completions;
 	uint64_t context;
 	uint64_t listenQueue;
+	IOReturn textureMethod(uint32_t, IOExternalMethodArguments *);
 	IOReturn eventMethod(uint32_t, IOExternalMethodArguments *);
 	struct Grant {
 		uint64_t offset;
@@ -94,7 +97,7 @@ class IOAcceleratorES : public IOService
 
 public:
 	void connectReims();
-	void unname(uint64_t);
+	void unname(uint64_t, bool);
 	void releaseSession(HkReimsMailbox *, bool);
 	void free() override;
 	IOReturn newUserClient(task_t, void *, UInt32, OSDictionary *, IOUserClient **) override;
@@ -386,6 +389,11 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 			return kIOReturnBadArgument;
 		return noteWrites(args->structureInput, size);
 	}
+	if (selector == kReimsTextureExport || selector == kReimsTextureImport) {
+		if (input || output || size || capacity != (selector == kReimsTextureImport ? HK_REIMS_TEXTURE_DESC_BYTES : 0u))
+			return kIOReturnBadArgument;
+		return textureMethod(selector, args);
+	}
 	if (selector != kReimsSubmit && (size || (capacity && selector != kReimsDeviceInfo)))
 		return kIOReturnBadArgument;
 	const uint64_t *in = args->scalarInput;
@@ -467,7 +475,7 @@ MiniReimsClient::call(uint32_t selector, IOExternalMethodArguments *args)
 		IOLockWakeup(lock, &completions, false);
 	} else if (selector == kReimsFeatures) {
 		if (m.outputs != 3 || m.words[2] != 1) return kIOReturnUnsupported;
-		m.words[1] &= kReimsContextSpan | kReimsSharedEvents;
+		m.words[1] &= kReimsContextSpan | kReimsSharedEvents | kReimsSharedTextures;
 	} else if (selector == kReimsContext) {
 		if ((m.outputs != 5 && m.outputs != 6) || m.words[4] != regionSize) return kIOReturnBadArgument;
 		if (!window && mach_vm_map(owner, &window, regionSize, 0, VM_FLAGS_ANYWHERE, IPC_PORT_NULL,
@@ -518,17 +526,89 @@ MiniReimsClient::exchange()
 }
 
 void
-IOAcceleratorES::unname(uint64_t name)
+IOAcceleratorES::unname(uint64_t name, bool texture)
 {
 	IOLockLock(eventLock);
 	auto &box = control->boxes[HK_REIMS_SESSIONS];
 	if (__atomic_load_n(&box.reply, __ATOMIC_ACQUIRE) == box.request) {
 		bzero(&box.message, sizeof(box.message));
-		box.message.selector = kReimsEventUnname;
+		box.message.selector = texture ? kReimsTextureUnname : kReimsEventUnname;
 		box.message.event = name;
 		reimsExchange(&box);
 	}
 	IOLockUnlock(eventLock);
+}
+
+static uint64_t reimsNextTexture;
+static uint32_t reimsTextureCount;
+
+IOReturn
+MiniReimsClient::textureMethod(uint32_t selector, IOExternalMethodArguments *args)
+{
+	const bool exporting = selector == kReimsTextureExport;
+	if (!context || args->scalarInputCount != (exporting ? 2u : 4u) ||
+	    args->scalarOutputCount != (exporting ? 2u : 1u)) return kIOReturnBadArgument;
+	const auto *in = args->scalarInput;
+	if (in[0] != context || (in[1] >> 40) != context || !(in[1] & ((1ull << 40) - 1)))
+		return kIOReturnBadArgument;
+	MiniReimsPort *token = nullptr;
+	if (exporting) {
+		token = OSTypeAlloc(MiniReimsPort);
+		if (!token || !token->init()) {
+			OSSafeReleaseNULL(token);
+			return kIOReturnNoMemory;
+		}
+		if (__atomic_add_fetch(&reimsTextureCount, 1, __ATOMIC_RELAXED) > 1024) {
+			__atomic_sub_fetch(&reimsTextureCount, 1, __ATOMIC_RELAXED);
+			token->release();
+			return kIOReturnNoResources;
+		}
+		token->texture = true;
+		token->accelerator = accelerator;
+		accelerator->retain();
+	} else {
+		OSObject *object = nullptr;
+		if (!in[2] || !in[3] || in[3] >= UINT32_MAX ||
+		    copyObjectForPortNameInTask(current_task(), (mach_port_name_t)in[3], &object))
+			return kIOReturnBadArgument;
+		token = OSDynamicCast(MiniReimsPort, object);
+		if (!token || !token->texture || token->accelerator != accelerator || !token->name) {
+			OSSafeReleaseNULL(object);
+			return kIOReturnBadArgument;
+		}
+	}
+	const uint64_t name = exporting ? __atomic_add_fetch(&reimsNextTexture, 1, __ATOMIC_RELAXED) : token->name;
+	auto &m = mailbox->message;
+	bzero(&m, sizeof(m));
+	m.selector = selector;
+	m.inputs = exporting ? 3 : 4;
+	m.outputs = 1;
+	const uint32_t bytes = exporting ? 0 : HK_REIMS_TEXTURE_DESC_BYTES;
+	m.capacity = bytes;
+	memcpy(m.words, in, (m.inputs - 1) * sizeof(uint64_t));
+	m.words[m.inputs - 1] = name;
+	IOReturn result = exchange();
+	if (!result && (m.selector != selector || m.outputs != 1 || m.bytes != bytes))
+		result = kIOReturnBadMessageID;
+	if (result && exporting) token->name = name;
+	if (!result) {
+		args->scalarOutput[0] = m.words[0];
+		if (exporting) {
+			args->scalarOutput[1] = 0;
+			if (!m.words[0]) {
+				token->name = name;
+				mach_port_name_t port = 0;
+				result = copyPortNameForObjectInTask(current_task(), token, &port);
+				if (!result && (!port || port == UINT32_MAX)) result = kIOReturnNoResources;
+				if (!result) args->scalarOutput[1] = port;
+			}
+		} else {
+			memcpy(args->structureOutput, m.data, bytes);
+			args->structureOutputSize = bytes;
+		}
+	}
+	token->release();
+	return result;
 }
 
 IOReturn
@@ -540,13 +620,14 @@ MiniReimsClient::eventMethod(uint32_t selector, IOExternalMethodArguments *args)
 	auto in = args->scalarInput;
 	if (in[0] != context || (in[1] >> 40) != context || (in[2] >> 40) != context)
 		return kIOReturnBadArgument;
-	MiniReimsEvent *event = nullptr;
+	MiniReimsPort *event = nullptr;
 	if (exporting) {
-		event = OSTypeAlloc(MiniReimsEvent);
+		event = OSTypeAlloc(MiniReimsPort);
 		if (!event || !event->init()) {
 			OSSafeReleaseNULL(event);
 			return kIOReturnNoMemory;
 		}
+		event->texture = false;
 		event->accelerator = accelerator;
 		accelerator->retain();
 	} else {
@@ -554,8 +635,8 @@ MiniReimsClient::eventMethod(uint32_t selector, IOExternalMethodArguments *args)
 		if (!in[3] || in[3] >= UINT32_MAX ||
 		    copyObjectForPortNameInTask(current_task(), (mach_port_name_t)in[3], &object))
 			return kIOReturnBadArgument;
-		event = OSDynamicCast(MiniReimsEvent, object);
-		if (!event || event->accelerator != accelerator || !event->name) {
+		event = OSDynamicCast(MiniReimsPort, object);
+		if (!event || event->texture || event->accelerator != accelerator || !event->name) {
 			OSSafeReleaseNULL(object);
 			return kIOReturnBadArgument;
 		}
@@ -589,9 +670,10 @@ MiniReimsClient::eventMethod(uint32_t selector, IOExternalMethodArguments *args)
 }
 
 void
-MiniReimsEvent::free()
+MiniReimsPort::free()
 {
-	if (name) accelerator->unname(name);
+	if (name) accelerator->unname(name, texture);
+	if (texture) __atomic_sub_fetch(&reimsTextureCount, 1, __ATOMIC_RELAXED);
 	OSSafeReleaseNULL(accelerator);
 	OSObject::free();
 }

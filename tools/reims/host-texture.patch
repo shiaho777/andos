@@ -1,0 +1,48 @@
+--- a/gpu/host/gpu-host.cpp
++++ b/gpu/host/gpu-host.cpp
+@@ -91,2 +91,3 @@
+ #include "RgfxSharedEventPorts.hpp"
++#include "RgfxSharedTextureNames.hpp"
+ #include "RgfxSubmitGate.hpp"
+@@ -1611,4 +1612,41 @@
+                  (taken_ & RGFX_FEATURE_SHARED_EVENT_NAMES ? uint64_t{kRgfxKextFeatureSharedEvents} : 0);
++        out[1] = rgfxShtexKextWord(out[1], features_ext_);
+         out[2] = kRgfxSelectorMap;
++        return kIOReturnSuccess;
++      case 0xfffc:
++        if (n_in != 1 || n_out || !in[0] || rq.struct_in_size || c.has_context)
++          return kIOReturnBadArgument;
++        say("shared texture release name=%llu", (unsigned long long)in[0]);
++        return post(bytes_of(rgfxSharedTextureUnnameMessage(in[0])));
++      case kRgfxAccelMethodSharedTextureExport:
++      case kRgfxAccelMethodSharedTextureImport: {
++        const bool exporting = rq.selector == kRgfxAccelMethodSharedTextureExport;
++        if (!(features_ext_ & RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES) ||
++            n_in != (exporting ? 3u : 4u) || n_out != 1 || rq.struct_in_size ||
++            rq.struct_out_max != (exporting ? 0 : sizeof(RgfxTextureDescriptor)) ||
++            !c.has_context || c.context != in[0] || (in[1] >> RGFX_CONTEXT_OBJ_ID_SHIFT) != in[0] ||
++            !in[2] || (!exporting && !in[3])) return kIOReturnBadArgument;
++        const uint64_t name = in[n_in - 1];
++        std::vector<uint8_t> reply;
++        if (exporting) {
++          const auto result = post(bytes_of(rgfxSharedTextureNameMessage(in[1], name)),
++                                   RGFX_EVT_COMPLETE, &reply, nullptr, gone);
++          if (result != kIOReturnSuccess || status_of(reply) != RGFX_STATUS_OK)
++            post(bytes_of(rgfxSharedTextureUnnameMessage(name)));
++          if (result != kIOReturnSuccess) return result;
++          out[0] = status_of(reply);
++        } else {
++          const auto result = post(bytes_of(rgfxSharedTextureImportMessage(in[1], name, in[2])),
++                                   RGFX_EVT_SHARED_TEXTURE, &reply, nullptr, gone);
++          if (result != kIOReturnSuccess) return result;
++          RgfxSharedTexture answer{};
++          if (reply.size() != sizeof answer) return kIOReturnInternalError;
++          memcpy(&answer, reply.data(), sizeof answer);
++          out[0] = answer.status;
++          struct_out = bytes_of(answer.desc);
++        }
++        say("shared texture %s name=%llu client=%llu status=%llu", exporting ? "export" : "import",
++            (unsigned long long)name, (unsigned long long)c.id, (unsigned long long)out[0]);
+         return kIOReturnSuccess;
++      }
+       case kRgfxAccelMethodDeviceInfo: {

@@ -182,7 +182,7 @@ class MetalMemoryTest {
 
     @Test fun requiresNativeBootAndAllGuestResults() {
         fun frame(index: Int) = "reims: IOSurface GPU frame $index verified"
-        fun startClient(index: Int) = listOf("reims: device=RgfxMetalDevice name=GPU",
+        fun startClient(index: Int) = listOf("reims: device=RgfxMetalDevice name=GPU", "reims: private texture 64x16 RGBA8",
             "reims: default=RgfxMetalDevice registry verified", "reims: queue created",
             frame(index), "reims: blit verified")
         val computed = "reims: 1024 compute results verified"
@@ -199,19 +199,27 @@ class MetalMemoryTest {
         val patched = "reims: IOSurface partial blits, peer pixels and padding verified"
         val resumed = "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes"
         val records = listOf("cmdline: rd=md0 hk_reims=2") + startClient(0) +
-            startClient(0) + "reims: event port sent" + computed + rendered +
+            startClient(0) + "reims: private texture label snapshots and NSXPC handle verified" +
+            "reims: event port sent" + computed + "reims: private texture render verified 1024 pixels" + rendered +
             "reims: exporter exiting while waiting for 19 at 7" + "reims: child abrupt exited" +
             "reims: IOSurface CPU frame 1 and padding verified" +
+            "reims: private texture opened after exporter exit and event port rejected" +
             "reims: event survived exporter exit at 7" + startClient(1) +
-            "reims: peer imported event at 7" + computed + rendered + "reims: child normal exited" +
+            "reims: peer imported event at 7" + computed + "reims: private texture peer read verified 1024 pixels" +
+            rendered + "reims: child normal exited" +
             "reims: IOSurface CPU frame 2 and padding verified" + "reims: cross-process GPU event notification at 19 verified" +
             "reims: parent buffer preserved" + computed + locked + frame(2) +
             "reims: panel swap 1 layers=1 display=1125x2436 completed" +
-            "reims: panel swap 2 layers=2 display=1125x2436 completed" + rendered + waiting +
+            "reims: panel swap 2 layers=2 display=1125x2436 completed" +
+            "reims: private texture peer update verified 1024 pixels" + rendered + waiting +
             peer + "reims: IOSurface CPU frame 0 and padding verified" +
             "reims: child video exited" + full + resumed + patched + video + color + avc + samples + vt +
             "reims: probe finished"
         assertTrue(MetalMemory.verified(records))
+        for (entry in records.filter { it.startsWith("reims: private texture ") }) {
+            assertFalse(MetalMemory.verified(records - entry))
+            assertFalse(MetalMemory.verified(records + entry))
+        }
         assertFalse(MetalMemory.verified(records + locked))
         assertFalse(MetalMemory.verified(records - locked + locked))
         assertFalse(MetalMemory.verified(records - full + full))
@@ -279,8 +287,14 @@ class MetalMemoryTest {
             "reims event import name=7 client=4 value=7" + "reims vm closed slot=1 client=4" +
             release + decoder(List(6) { 1234 + it * 40000 }) + decoder((1..6).toList()) +
             decoder((1..6).toList()) + decoder(listOf(1, 2)) + "reims vm closed slot=0 client=2"
-        val host = listOf("gpu-host: context 2: deferring close client=3 queues=2 blocks=6",
-            "gpu-host: context 2: deferred close completed client=3")
+        val host = listOf("gpu-host: shared texture export name=6 client=3 status=0",
+            "gpu-host: context 2: deferring close client=3 queues=2 blocks=6",
+            "gpu-host: shared texture import name=6 client=2 status=0",
+            "gpu-host: shared texture import name=6 client=4 status=0",
+            "gpu-host: context 2: deferred close completed client=3", "gpu-host: shared texture release name=6")
+        for (entry in host) assertFalse(MetalMemory.verifiedSessions(records, host - entry))
+        assertFalse(MetalMemory.verifiedSessions(records, host.map { it.replace("release name=6", "release name=7") }))
+        assertFalse(MetalMemory.verifiedSessions(records, host.map { it.replace("status=0", "status=1") }))
         fun verified(trace: List<String>) = MetalMemory.verifiedSessions(trace, host)
         assertTrue(verified(records))
         for (record in records) assertFalse(verified(records - record))

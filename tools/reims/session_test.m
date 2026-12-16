@@ -125,6 +125,19 @@ static uint8_t *allocatePage(io_connect_t client, unsigned depth, uint64_t *gran
         if (IOConnectCallScalarMethod(client, kReimsEventExport, inputs, 3, outputs, &count) !=
             kIOReturnBadArgument) return NULL;
         printf("reims: invalid event requests rejected\n");
+        count = 2;
+        if (IOConnectCallScalarMethod(client, kReimsTextureExport, inputs, 2, outputs, &count) !=
+            kIOReturnBadArgument) return NULL;
+        inputs[0] = context[0];
+        uint8_t desc[HK_REIMS_TEXTURE_DESC_BYTES];
+        for (unsigned i = 0; i < 3; ++i) {
+            count = 1;
+            size_t size = sizeof(desc) - (i == 0);
+            if (i == 2) inputs[3] = 0;
+            if (IOConnectCallMethod(client, kReimsTextureImport, inputs, 4, NULL, 0, outputs, &count,
+                                    desc, &size) != kIOReturnBadArgument) return NULL;
+        }
+        printf("reims: invalid texture requests rejected\n");
     }
     count = 1;
     if (IOConnectCallScalarMethod(client, kRgfxAccelMethodAlloc, allocation, 2, &offset, &count) ||

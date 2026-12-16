@@ -57,7 +57,17 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                     lines.count { it == "reims: $expected" } == 3
                 } && listOf("event port sent", "event survived exporter exit at 7", "peer imported event at 7",
                     "cross-process GPU event notification at 19 verified", "parent buffer preserved",
-                    "probe finished").all { "reims: $it" in lines } && verifiedFrames(lines)
+                    "probe finished").all { "reims: $it" in lines } && verifiedFrames(lines) && verifiedTextures(lines)
+
+        private fun verifiedTextures(lines: List<String>) =
+            lines.filter { it.startsWith("reims: private texture ") || it == "reims: child abrupt exited" ||
+                it == "reims: child normal exited" } == listOf(
+                "reims: private texture 64x16 RGBA8", "reims: private texture 64x16 RGBA8",
+                "reims: private texture label snapshots and NSXPC handle verified",
+                "reims: private texture render verified 1024 pixels", "reims: child abrupt exited",
+                "reims: private texture opened after exporter exit and event port rejected",
+                "reims: private texture 64x16 RGBA8", "reims: private texture peer read verified 1024 pixels",
+                "reims: child normal exited", "reims: private texture peer update verified 1024 pixels")
 
         private fun verifiedFrames(lines: List<String>) =
             lines.filter { it.startsWith("reims: IOSurface ") || it.startsWith("reims: child ") ||
@@ -98,6 +108,15 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
             if (clients.size != 3 || clients.distinct().size != 3) return false
             val (parent, abrupt, normal) = clients
             if (!verifiedDeferredClose(host, abrupt)) return false
+            val textures = host.filter { it.startsWith("gpu-host: shared texture ") }
+            val texture = textures.firstOrNull()?.let {
+                Regex("""gpu-host: shared texture export name=([1-9]\d*) client=$abrupt status=0""")
+                    .matchEntire(it)?.groupValues?.get(1)
+            } ?: return false
+            if (textures != listOf("gpu-host: shared texture export name=$texture client=$abrupt status=0",
+                    "gpu-host: shared texture import name=$texture client=$parent status=0",
+                    "gpu-host: shared texture import name=$texture client=$normal status=0",
+                    "gpu-host: shared texture release name=$texture")) return false
             val events = lines.filter { it.startsWith("reims event ") }
             val name = events.firstOrNull()?.let {
                 Regex("""reims event export name=([1-9]\d*) client=$abrupt value=0""").matchEntire(it)

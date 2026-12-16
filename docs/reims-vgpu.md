@@ -264,6 +264,22 @@ Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, AVC, Core Medi
 
 运行时对 SIMD 组访问顺序、浮点非正规数和颜色转换给出兼容性提示。上述整数和纯色图案通过，其他着色器的精度仍需单独验证。
 
+## 跨进程共享 Metal 私有纹理
+
+应用用 `newSharedTextureWithDescriptor:` 创建私有纹理，用 `newSharedTextureHandle` 获取句柄，接收方用 `newSharedTextureWithHandle:` 重新打开。每次创建句柄时复制当时的标签。句柄和打开的纹理都可以在创建进程退出后继续使用。应用仍需安排好写入和读取的先后顺序。
+
+[Android 宿主](../tools/reims/host-texture.patch)只在设备提供 `RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES` 时启用这个接口。一次创建分配一张 Vulkan 纹理，各进程分别获取指向它的视图和自己的资源 ID。跨进程传递的内容是句柄，像素保留在设备上。共享纹理要求 `MTLStorageModePrivate`，需要 CPU 映射或视频平面时请使用下节的 IOSurface 路径。
+
+[客体句柄](../tools/reims/texture_port.hpp)是 `MTLSharedTextureHandle` 的子类。它在 NSXPC 中传递设备注册 ID、标签和 Mach 发送权。普通文件归档无法保存这项权限。[XNU](../xnu/files/iokit/Kernel/MiniReims.h)检查调用进程持有的端口、加速器、对象类型和当前上下文。事件端口不能用来打开纹理，反之亦然。内核最多同时保留 1,024 个纹理名称。最后一个发送权消失时通过独立控制通道注销名称，已有视图按各自的生命周期释放。
+
+重新构建配套的内核和 Metal APK 后，运行下方的 Android 联合自检，或运行 [Android 本机客体自检](android-metal.md#构建-android-本机的客体自检)。[探针](../tools/reims/probe.m)在三个进程中各读回 1,024 个像素。
+
+1. 创建者在进程内用 [NSXPC 匿名连接](../tools/reims/texture_test.h)编解码句柄，核对设备和两次创建时不同的标签。它把解码出的端口发给父进程，绘制红绿两半，确认像素后带着仍在等待事件的命令退出。
+2. 父进程在创建者退出后打开纹理，再通过 Mach 发送权交给第二个子进程。后者读回原图，用两次 GPU 拷贝交换左右两半。
+3. 父进程在第二个子进程退出后，从原先打开的视图读回交换后的图像。验收核对宿主对同一名称的一次导出、两次导入和一次释放。
+
+此测试覆盖 64 × 16 的 RGBA8 二维私有纹理。跨进程传输直接使用 Mach 端口，NSXPC 编解码另在同一进程内验证。尚未验证独立应用之间的 NSXPC 服务、其他纹理布局或 Android KVM 真机。
+
 ## 跨进程 IOSurface 纹理
 
 [自检程序](../tools/reims/probe.m)用 `IOSurfaceCreateMachPort` 把同一张图像的发送权传给两个子进程。每个进程用 `newTextureWithDescriptor:iosurface:plane:` 创建自己的 Metal 纹理。图像是 64 × 16 的单平面 RGBA8，每行 256 字节像素后留出 64 字节填充，初值为 `0xab`。

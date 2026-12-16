@@ -11,6 +11,7 @@
 #define HK_REIMS_FIRST_BLOCK 0x400000ull
 #define HK_REIMS_PAGE 0x4000u
 #define HK_REIMS_MAX_BLOCKS 128
+#define HK_REIMS_TEXTURE_DESC_BYTES 48
 #define HK_REIMS_MAX_BYTES (128u << 20)
 #define HK_REIMS_MAGIC 0x58464752u
 
@@ -28,6 +29,9 @@ enum {
 	kReimsDeviceInfo = 0x10b,
 	kReimsEventExport = 10,
 	kReimsEventImport = 11,
+	kReimsTextureExport = 23,
+	kReimsTextureImport = 24,
+	kReimsTextureUnname = 0xfffc,
 	kReimsEventPoll = 0xfffd,
 	kReimsEventUnname = 0xfffe,
 	kReimsDisconnect = 0xffff

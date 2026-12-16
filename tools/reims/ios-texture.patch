@@ -1,0 +1,143 @@
+--- a/guest/bundle/src/RgfxTexture.h
++++ b/guest/bundle/src/RgfxTexture.h
+@@ -87 +87 @@
+-	uint32_t (*exportTexture)(void *context, uint64_t texture, uint32_t surfaceId);
++	uint32_t (*exportTexture)(void *context, uint64_t texture);
+--- a/guest/bundle/src/RgfxTexture.mm
++++ b/guest/bundle/src/RgfxTexture.mm
+@@ -1421,0 +1422,2 @@
++
++#include "texture_port.hpp"
+@@ -1458,2 +1460 @@
+-	IOSurfaceRef _shareToken;
+-	BOOL _shareNamed;
++	HKTexturePort *_shareToken;
+@@ -1735,6 +1736,4 @@
+-	if (handle == nil || share == nullptr || serializer == nullptr ||
+-	    ![handle respondsToSelector:@selector(ioSurface)])
+-		return nil;
+-	IOSurfaceRef token = [handle ioSurface];
+-	if (token == nullptr)
+-		return nil;
++	if (![handle isKindOfClass:HKSharedTextureHandle.class] || handle.device != device ||
++	    !share || !serializer) return nil;
++	HKTexturePort *token = ((HKSharedTextureHandle *)handle).token;
++	if (!token) return nil;
+@@ -1746 +1745 @@
+-	                                             created.resource_id, IOSurfaceGetID(token), &desc);
++	                                             created.resource_id, token.right, &desc);
+@@ -1759 +1757,0 @@
+-		CFRetain(token);
+@@ -1761 +1758,0 @@
+-		t->_shareNamed = YES;
+@@ -1773,46 +1769,0 @@
+-namespace {
+-// A shared texture's token: an IOSurface of a page that holds no texels, made for `device`. The
+-// process holds it while the texture or a handle of it lives, and any process the handle reaches
+-// holds it once NSXPC carries the handle there, which is what lets the kext open the texture for
+-// it (RgfxSharedTextureNames.hpp in the kext). Its creation properties name the device's
+-// registryID under kMetalRegistryID: Metal's handle made over a surface (initWithIOSurface:label:)
+-// answers the device of that ID, there and once NSXPC has carried it to another process, and
+-// ends the process for a surface that names no device's ID or another's (measured:
+-// tools/oracle/oracle_shtex.m made, the AMD 5300M under macOS 26.7.1). Null for a device of no
+-// registryID.
+-IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
+-{
+-	const uint64_t registryID = [device respondsToSelector:@selector(registryID)]
+-	                                ? device.registryID
+-	                                : 0;
+-	if (registryID == 0)
+-		return nullptr;
+-	NSDictionary *properties = @{
+-		(id)kIOSurfaceBytesPerElement : @1,
+-		(id)kIOSurfaceAllocSize : @4096,
+-		@"kMetalRegistryID" : @(registryID),
+-	};
+-	return IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+-}
+-} // namespace
+-
+-// The token the texture's handles carry, named to the kext at the first ask: null where the
+-// texture is not a shared one, or the token or its name was not made (asked again at the next
+-// handle).
+-- (IOSurfaceRef)rgfxShareToken
+-{
+-	if (_share == nullptr)
+-		return nullptr;
+-	std::lock_guard<std::mutex> hold(_shareLock);
+-	if (_shareNamed)
+-		return _shareToken;
+-	if (_shareToken == nullptr)
+-		_shareToken = rgfxNewShareToken(self.device);
+-	if (_shareToken == nullptr)
+-		return nullptr;
+-	const uint32_t status =
+-	    _share->exportTexture(_share->context, self.rgfxObjId, IOSurfaceGetID(_shareToken));
+-	_shareNamed = status == RGFX_STATUS_OK;
+-	return _shareNamed ? _shareToken : nullptr;
+-}
+-
+@@ -1863,2 +1813,0 @@
+-	if (_shareToken != nullptr)
+-		CFRelease(_shareToken);
+@@ -3146,4 +3094,0 @@
+-// A new handle at each ask, each Metal's own over the texture's one token, labelled as the texture
+-// is, as Metal's handles are (measured: tools/oracle/oracle_shtex.m one, the M3 Max and the AMD
+-// 5300M and Intel 630); nil for a texture that is not shareable (a view of one among them, as
+-// Metal's), where the release's handle takes no IOSurface, or where the kext named nothing.
+@@ -3152,7 +3097,11 @@
+-	if (_share == nullptr ||
+-	    ![MTLSharedTextureHandle instancesRespondToSelector:@selector(initWithIOSurface:label:)])
+-		return nil;
+-	IOSurfaceRef token = [self rgfxShareToken];
+-	if (token == nullptr)
+-		return nil;
+-	return [[MTLSharedTextureHandle alloc] initWithIOSurface:token label:self.label];
++	if (!_share) return nil;
++	HKTexturePort *token;
++	{
++		std::lock_guard<std::mutex> hold(_shareLock);
++		if (!_shareToken) {
++			uint32_t port = _share->exportTexture(_share->context, self.rgfxObjId);
++			_shareToken = [[HKTexturePort alloc] initTakingRight:port];
++		}
++		token = _shareToken;
++	}
++	return [[HKSharedTextureHandle alloc] initWithToken:token device:self.device label:self.label];
+--- a/guest/bundle/src/RgfxMetalDevice.mm
++++ b/guest/bundle/src/RgfxMetalDevice.mm
+@@ -891,4 +891 @@
+-// Names the process's shared texture `texture` by its token, the IOSurface `surfaceId`
+-// (kRgfxAccelMethodSharedTextureExport): the device's status, kRgfxShareNoStatus where the kext
+-// answered none.
+-uint32_t rgfxKextExportTexture(void *context, uint64_t texture, uint32_t surfaceId)
++uint32_t rgfxKextExportTexture(void *context, uint64_t texture)
+@@ -896,15 +893,8 @@
+-	RgfxTextureShareKext *k = static_cast<RgfxTextureShareKext *>(context);
+-	const uint64_t in[3] = {k->context, texture, surfaceId};
+-	uint64_t status = kRgfxShareNoStatus;
+-	uint32_t outCount = 1;
+-	const kern_return_t kr = IOConnectCallScalarMethod(
+-	    rgfxKextConn(k->kext), kRgfxAccelMethodSharedTextureExport, in, 3, &status, &outCount);
+-	if (kr != KERN_SUCCESS || outCount != 1 || status != RGFX_STATUS_OK) {
+-		static char site;
+-		if (rgfxLogFirst(&site, (static_cast<uint64_t>(kr) << 32) ^ status))
+-			os_log_error(rgfxLog(), "RGFX: shared texture 0x%llx: no handle (kr=0x%x status %llu)",
+-			             (unsigned long long)texture, kr, (unsigned long long)status);
+-		return kr == KERN_SUCCESS && outCount == 1 ? static_cast<uint32_t>(status)
+-		                                           : kRgfxShareNoStatus;
+-	}
+-	return RGFX_STATUS_OK;
++	auto *k = static_cast<RgfxTextureShareKext *>(context);
++	const uint64_t in[] = {k->context, texture};
++	uint64_t out[2] = {};
++	uint32_t count = 2;
++	if (IOConnectCallScalarMethod(rgfxKextConn(k->kext), kRgfxAccelMethodSharedTextureExport,
++	                              in, 2, out, &count) || count != 2 || out[0] || out[1] >= UINT32_MAX)
++		return MACH_PORT_NULL;
++	return static_cast<uint32_t>(out[1]);
+@@ -913,4 +902,0 @@
+-// Opens the texture the token `surfaceId` names as the process's new texture `texture` at
+-// `resourceId` (kRgfxAccelMethodSharedTextureImport), its descriptor in `*desc`: the device's
+-// status, kRgfxShareNoStatus where the kext answered none (the process holds no such token, or it
+-// names no texture).

@@ -369,12 +369,22 @@ static void copyReply(HkReimsMessage &m, const linkabi::Reply &reply, const Byte
 
 static_assert(kReimsEventExport == int(kRgfxSharedEventMethodExport));
 static_assert(kReimsEventImport == int(kRgfxSharedEventMethodImport));
+static_assert(kReimsTextureExport == int(kRgfxAccelMethodSharedTextureExport));
+static_assert(kReimsTextureImport == int(kRgfxAccelMethodSharedTextureImport));
+static_assert(sizeof(RgfxTextureDescriptor) == HK_REIMS_TEXTURE_DESC_BYTES);
 
 static void unnameEvent(Link &device, uint64_t name)
 {
     require(name != 0, "event name");
     device.exchange(linkabi::kEventUnname, 0, {name});
     fprintf(stderr, "reims event released name=%llu\n", static_cast<unsigned long long>(name));
+}
+
+static void releaseName(Link &device, const HkReimsMessage &m)
+{
+    if (m.selector == kReimsEventUnname) return unnameEvent(device, m.event);
+    require(m.selector == kReimsTextureUnname && m.event, "texture name");
+    device.method(kReimsTextureUnname, {m.event});
 }
 
 static void shareEvent(Link &link, HkReimsMessage &m)
@@ -424,9 +434,9 @@ static int relay(const char *socket, Link &device, FILE *widgets)
     std::unique_ptr<RelaySession> sessions[HK_REIMS_SESSIONS];
     HkReimsMessage m{};
     while (hk_transfer(STDIN_FILENO, &m, sizeof(m), 0)) {
-        if (m.slot == HK_REIMS_SESSIONS && m.selector == kReimsEventUnname) {
-            unnameEvent(device, m.event);
-            require(hk_transfer(STDOUT_FILENO, &m, sizeof(m), 1), "event release");
+        if (m.slot == HK_REIMS_SESSIONS) {
+            releaseName(device, m);
+            require(hk_transfer(STDOUT_FILENO, &m, sizeof(m), 1), "shared object release");
             continue;
         }
         require(m.slot < HK_REIMS_SESSIONS, "relay slot");
@@ -472,6 +482,8 @@ static int relay(const char *socket, Link &device, FILE *widgets)
         case kRgfxAccelMethodDeviceInfo:
         case kRgfxAccelMethodOpenContext:
         case kRgfxAccelMethodResourceIds:
+        case kReimsTextureExport:
+        case kReimsTextureImport:
         case kRgfxAccelMethodAlloc:
         case kRgfxAccelMethodFree:
         case kRgfxAccelMethodQueueDestroy:

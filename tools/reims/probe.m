@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "RgfxUserClientABI.hpp"
+#include "texture_test.h"
 #include "../../xnu/files/bsd/sys/hakios.panel.h"
 #ifdef HK_TEST_PIPELINES
 #include "pipeline_test.h"
@@ -69,18 +70,32 @@ static mach_port_t inheritedPort(unsigned index)
     return port;
 }
 
-static BOOL sendEvent(mach_port_t event)
+@interface MTLSharedTextureHandle (ReimsPort)
+- (mach_port_t)createMachPort;
+- (instancetype)initWithMachPort:(mach_port_t)port;
+@end
+
+static id<MTLTexture> openTexture(id<MTLDevice> device, mach_port_t port)
+{
+    Class type = NSClassFromString(@"HKSharedTextureHandle");
+    MTLSharedTextureHandle *handle = [[type alloc] initWithMachPort:port];
+    return handle ? [device newSharedTextureWithHandle:handle] : nil;
+}
+
+static BOOL sendPort(mach_port_t port)
 {
     struct EventMessage message = {0};
     message.header.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0) | MACH_MSGH_BITS_COMPLEX;
     message.header.msgh_size = sizeof(message);
     message.header.msgh_remote_port = inheritedPort(0);
     message.body.msgh_descriptor_count = 1;
-    message.port.name = event;
+    message.port.name = port;
     message.port.disposition = MACH_MSG_TYPE_COPY_SEND;
     message.port.type = MACH_MSG_PORT_DESCRIPTOR;
-    return mach_msg(&message.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(message), 0,
+    BOOL sent = mach_msg(&message.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(message), 0,
                     MACH_PORT_NULL, 2000, MACH_PORT_NULL) == KERN_SUCCESS;
+    mach_port_deallocate(mach_task_self(), message.header.msgh_remote_port);
+    return sent;
 }
 
 enum Frame { Initial, FirstDraw, SecondDraw, Patched };
@@ -122,12 +137,12 @@ static BOOL surfaceFrame(IOSurfaceRef surface, enum Frame frame, BOOL initialize
     return !IOSurfaceUnlock(surface, options, NULL) && valid;
 }
 
-static BOOL runWriter(char *mode, mach_port_t event, IOSurfaceRef surface, enum Frame frame)
+static BOOL runWriter(char *mode, mach_port_t event, IOSurfaceRef surface, enum Frame frame, mach_port_t texture)
 {
     task_t task = mach_task_self();
-    mach_port_t ports[] = {event, IOSurfaceCreateMachPort(surface)};
+    mach_port_t ports[] = {event, IOSurfaceCreateMachPort(surface), texture};
     if (!MACH_PORT_VALID(ports[1])) return NO;
-    BOOL registered = !mach_ports_register(task, ports, 2);
+    BOOL registered = !mach_ports_register(task, ports, texture ? 3 : 2);
     mach_port_deallocate(task, ports[1]);
     if (!registered) return NO;
     uint32_t seed = IOSurfaceGetSeed(surface);
@@ -141,13 +156,8 @@ static BOOL runWriter(char *mode, mach_port_t event, IOSurfaceRef surface, enum 
     return YES;
 }
 
-static id<MTLSharedEvent> receiveEvent(id<ReimsEventDevice> metal, IOSurfaceRef surface)
+static mach_port_t receivePort(mach_port_t inbox)
 {
-    mach_port_t inbox = MACH_PORT_NULL;
-    task_t task = mach_task_self();
-    if (mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &inbox) ||
-        mach_port_insert_right(task, inbox, inbox, MACH_MSG_TYPE_MAKE_SEND) ||
-        !runWriter("abrupt", inbox, surface, FirstDraw)) return nil;
     struct {
         struct EventMessage message;
         mach_msg_trailer_t trailer;
@@ -155,8 +165,24 @@ static id<MTLSharedEvent> receiveEvent(id<ReimsEventDevice> metal, IOSurfaceRef 
     if (mach_msg(&received.message.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(received),
                  inbox, 2000, MACH_PORT_NULL) || received.message.body.msgh_descriptor_count != 1 ||
         received.message.port.type != MACH_MSG_PORT_DESCRIPTOR ||
-        received.message.port.disposition != MACH_MSG_TYPE_PORT_SEND) return nil;
-    mach_port_t port = received.message.port.name;
+        received.message.port.disposition != MACH_MSG_TYPE_PORT_SEND) return MACH_PORT_NULL;
+    return received.message.port.name;
+}
+
+static id<MTLSharedEvent> receiveEvent(id<ReimsEventDevice> metal, IOSurfaceRef surface,
+                                       id<MTLTexture> *shared)
+{
+    mach_port_t inbox = MACH_PORT_NULL;
+    task_t task = mach_task_self();
+    if (mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &inbox) ||
+        mach_port_insert_right(task, inbox, inbox, MACH_MSG_TYPE_MAKE_SEND) ||
+        !runWriter("abrupt", inbox, surface, FirstDraw, MACH_PORT_NULL)) return nil;
+    mach_port_t port = receivePort(inbox);
+    mach_port_t texture = receivePort(inbox);
+    if (!MACH_PORT_VALID(port) || !MACH_PORT_VALID(texture) || openTexture(metal, port)) return nil;
+    *shared = openTexture(metal, texture);
+    if (!*shared) return nil;
+    printf("reims: private texture opened after exporter exit and event port rejected\n");
     id<MTLSharedEvent> event = [metal newSharedEventWithMachPort:port];
     if (!event || event.signaledValue != 7) return nil;
     printf("reims: event survived exporter exit at 7\n");
@@ -166,7 +192,9 @@ static id<MTLSharedEvent> receiveEvent(id<ReimsEventDevice> metal, IOSurfaceRef 
     [event notifyListener:listener atValue:19 block:^(id<MTLSharedEvent> source, uint64_t value) {
         if (value == 19 && source.signaledValue == 19) dispatch_semaphore_signal(notified);
     }];
-    if (!runWriter("normal", port, surface, SecondDraw)) return nil;
+    if ([(id<ReimsEventDevice>)metal newSharedEventWithMachPort:texture]) return nil;
+    if (!runWriter("normal", port, surface, SecondDraw, texture)) return nil;
+    mach_port_deallocate(task, texture);
     mach_port_deallocate(task, port);
     mach_port_deallocate(task, inbox);
     mach_port_mod_refs(task, inbox, MACH_PORT_RIGHT_RECEIVE, -1);
@@ -266,7 +294,7 @@ static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
     if (read.status >= MTLCommandBufferStatusCompleted || tail.status >= MTLCommandBufferStatusCompleted ||
         gate.signaledValue) return NO;
     printf("reims: two commands waiting before cross-queue signal\n");
-    if (!runWriter("patch", MACH_PORT_NULL, surface, Initial)) return NO;
+    if (!runWriter("patch", MACH_PORT_NULL, surface, Initial, MACH_PORT_NULL)) return NO;
     if (!updateVideoFrames(&frames, 0) || !updateVideoFrames(&frames, 2) || !finish(write)) return NO;
     [tail waitUntilCompleted];
     if (read.status != MTLCommandBufferStatusCompleted || tail.status != MTLCommandBufferStatusCompleted ||
@@ -409,8 +437,9 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         if (values[i] != (i < 1024 ? 0xa7a7a7a7u : 0x5a5a5a5au)) return NO;
     printf("reims: blit verified\n");
     id<MTLSharedEvent> event;
+    id<MTLTexture> shared = nil;
     if (!mode) {
-        event = receiveEvent((id<ReimsEventDevice>)metal, surface);
+        event = receiveEvent((id<ReimsEventDevice>)metal, surface, &shared);
         if (!event) return NO;
         for (unsigned i = 0; i < 4096; i++)
             if (values[i] != (i < 1024 ? 0xa7a7a7a7u : 0x5a5a5a5au)) return NO;
@@ -419,15 +448,40 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         event = [metal newSharedEvent];
         if (!event || event.signaledValue != 0) return NO;
         MTLSharedEventHandle *handle = [event newSharedEventHandle];
-        if (!handle || ![metal newSharedEventWithHandle:handle] || !sendEvent(handle.eventPort)) return NO;
+        if (!handle || ![metal newSharedEventWithHandle:handle] || !sendPort(handle.eventPort)) return NO;
+        MTLTextureDescriptor *privateDesc = [desc copy];
+        if ([metal newSharedTextureWithDescriptor:privateDesc] || texture.shareable ||
+            [texture newSharedTextureHandle]) return NO;
+        privateDesc.storageMode = MTLStorageModePrivate;
+        shared = [metal newSharedTextureWithDescriptor:privateDesc];
+        shared.label = @"HakiOS";
+        MTLSharedTextureHandle *first = [shared newSharedTextureHandle];
+        shared.label = @"Reims";
+        MTLSharedTextureHandle *second = [shared newSharedTextureHandle];
+        if (!first || second == first || first.device != metal || ![first.label isEqual:@"HakiOS"] ||
+            ![second.label isEqual:@"Reims"]) return NO;
+        first = transferTexture(first);
+        if (!first) return NO;
+        mach_port_t token = [first createMachPort];
+        if (!MACH_PORT_VALID(token) || !sendPort(token)) return NO;
+        mach_port_deallocate(mach_task_self(), token);
+        printf("reims: private texture label snapshots and NSXPC handle verified\n");
         printf("reims: event port sent\n");
     } else {
         mach_port_t port = inheritedPort(0);
         event = [(id<ReimsEventDevice>)metal newSharedEventWithMachPort:port];
         mach_port_deallocate(mach_task_self(), port);
         if (!event || event.signaledValue != 7) return NO;
+        mach_port_t token = inheritedPort(2);
+        shared = openTexture(metal, token);
+        mach_port_deallocate(mach_task_self(), token);
         printf("reims: peer imported event at 7\n");
     }
+    if (!shared.shareable || shared.device != metal || shared.iosurface ||
+        shared.storageMode != MTLStorageModePrivate || shared.width != 64 || shared.height != 16 ||
+        shared.usage != desc.usage || shared.pixelFormat != MTLPixelFormatRGBA8Unorm) return NO;
+    id<MTLBuffer> privatePixels = [metal newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    if (!privatePixels.contents) return NO;
     NSError *error = nil;
     NSURL *url = [NSURL fileURLWithPath:@"/redwood/lib/check.metallib"];
     id<MTLLibrary> library = [metal newLibraryWithURL:url error:&error];
@@ -500,6 +554,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
 #endif
     command = [queue commandBuffer];
     drawFrame(command, texture, render, nil);
+    if (exporting) drawFrame(command, shared, render, nil);
     id<MTLTexture> overlay = nil;
     if (!mode) {
         IOSurfaceRef layer = createSurface('BGRA');
@@ -518,6 +573,13 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
                sourceSize:MTLSizeMake(64, 16, 1) toBuffer:buffer destinationOffset:4096
    destinationBytesPerRow:256 destinationBytesPerImage:4096];
+    readFrame(blit, shared, privatePixels);
+    if (mode && !exporting) {
+        for (unsigned x = 0; x < 64; x += 32)
+            [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(x, 0, 0)
+                       sourceSize:MTLSizeMake(32, 16, 1) toTexture:shared destinationSlice:0 destinationLevel:0
+                destinationOrigin:MTLOriginMake(32 - x, 0, 0)];
+    }
     if (mode) {
         for (unsigned x = 0; x < 64; x += 32)
             [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(x, 0, 0)
@@ -535,6 +597,8 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         printf("reims: IOSurface GPU frame 2 verified\n");
         if (!presentLayers(image.iosurface, overlay.iosurface)) return NO;
     }
+    if (!checkFrame(privatePixels.contents, 64, mode ? FirstDraw : SecondDraw)) return NO;
+    printf("reims: private texture %s verified 1024 pixels\n", exporting ? "render" : mode ? "peer read" : "peer update");
     for (unsigned i = 1024; i < 4096; i++) {
         uint32_t expected = i >= 2048 ? 0x5a5a5a5au : (i % 64 < 32 ? 0xff0000ffu : 0xff00ff00u);
         if (values[i] != expected) {
