@@ -19,7 +19,7 @@ import kotlin.math.abs
 
 internal fun Instrumentation.verifyMetalBoard(widgetCpu: GuestCpu?, ipaId: String?, install: Boolean, uninstall: Boolean, launchOrbit: Boolean,
                                              luma: Boolean = false, pause: Boolean = false, interrupt: MetalLossCheck? = null,
-                                             openAfterInstall: Boolean = false, updateOrbit: Boolean = false) {
+                                             openAfterInstall: Boolean = false, updateOrbit: Boolean = false, refresh: Boolean = false) {
     val ipa = ipaId?.let { id ->
         val library = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
         val item = library.items().single { it.info?.id == id }
@@ -54,7 +54,7 @@ internal fun Instrumentation.verifyMetalBoard(widgetCpu: GuestCpu?, ipaId: Strin
             verifyOrbitUpdate(scratch, checkNotNull(ipa))
             return
         }
-        bootBoard(widgetCpu, ipa, scratch, null, launchOrbit = openAfterInstall, luma = luma, pause = pause)
+        bootBoard(widgetCpu, ipa, scratch, null, launchOrbit = openAfterInstall, luma = luma, pause = pause, refresh = refresh)
         if (install) {
             val cache = targetContext.cacheDir
             cache.resolve("springboard.png").copyTo(cache.resolve("installed.png"), overwrite = true)
@@ -213,7 +213,8 @@ internal fun Instrumentation.verifyDocumentImport() {
 private fun Instrumentation.bootBoard(widgetCpu: GuestCpu?, ipa: AppAction?, scratch: File, verify: String?, launchOrbit: Boolean = false,
                                       luma: Boolean = false, pause: Boolean = false, interrupt: MetalLossCheck? = null,
                                       recovery: MetalSessionLost? = null, mode: RenderMode = RenderMode.METAL,
-                                      launcher: QemuLauncher = QemuLauncher(targetContext), testLibrary: IpaLibrary? = null) {
+                                      launcher: QemuLauncher = QemuLauncher(targetContext), testLibrary: IpaLibrary? = null,
+                                      refresh: Boolean = false) {
     val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val activity = startActivitySync(intent) as MainActivity
     val orbit = if (launchOrbit) OrbitCheck(launcher, targetContext.cacheDir, ipa != null) else null
@@ -226,7 +227,8 @@ private fun Instrumentation.bootBoard(widgetCpu: GuestCpu?, ipa: AppAction?, scr
     val capture = targetContext.cacheDir.resolve("springboard.png")
     capture.delete()
     val ready = AtomicBoolean()
-    var output: SoftwareScanout? = null
+    var output: PanelScanout? = null
+    var switch: MetalRefreshCheck? = null
     var snapshot: Bitmap? = null
     var frames = 0
     var widgetFrames = 0
@@ -282,15 +284,18 @@ private fun Instrumentation.bootBoard(widgetCpu: GuestCpu?, ipa: AppAction?, scr
                         } else if (frames < 3 || !hasIcons(bitmap)) return
                         snapshot = bitmap.copy(Bitmap.Config.ARGB_8888, false)
                         if (widgets) Log.i("HakiOSMetal", "Weather and Calendar content visible at frame $frames")
-                        launcher.closeAfterSave()
+                        if (refresh) {
+                            switch = MetalRefreshCheck(this, frame, checkNotNull(output), launcher).also { it.run() }
+                        } else launcher.closeAfterSave()
                     }
                 }
                 activity.setContentView(view)
-                output = SoftwareScanout(frame, view, launcher::setScanout).also { it.resume() }
+                output = PanelScanout(mode, frame, view, launcher::setScanout).also { it.resume() }
             }
         }
         runOnMainSync { output?.pause() }
         stream?.verify()
+        if (refresh) checkNotNull(switch).verify()
         val image = checkNotNull(snapshot) {
             if (orbit != null) "Orbit 测试停在 ${orbit.step}。$result"
             else if (widgets && ready.get()) "未检测到连续三帧完整小组件，请检查 guest.log 中的扩展启动记录。$result" else result
@@ -355,6 +360,7 @@ private fun Instrumentation.bootBoard(widgetCpu: GuestCpu?, ipa: AppAction?, scr
     } finally {
         timeout.interrupt()
         runOnMainSync {
+            switch?.stop()
             orbit?.stop()
             stream?.stop()
             output?.pause()

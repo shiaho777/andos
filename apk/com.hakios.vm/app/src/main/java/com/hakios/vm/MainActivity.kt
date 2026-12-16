@@ -98,7 +98,7 @@ class MainActivity : Activity() {
     private var unregisterBack: (() -> Unit)? = null
     private lateinit var display: ImageView
     private lateinit var screen: FrameLayout
-    private var softwareDisplay: SoftwareScanout? = null
+    private var panelDisplay: PanelScanout? = null
     private var started = false
     private var gpuDisplay: GpuScanoutView? = null
     internal lateinit var guest: GuestSession
@@ -116,7 +116,7 @@ class MainActivity : Activity() {
     private val frameScheduled = AtomicBoolean(false)
     private val renderFrame = Runnable {
         frameScheduled.set(false)
-        pendingFrame.getAndSet(null)?.let { if (!isDestroyed && running && softwareDisplay == null) display.setImageBitmap(it) }
+        pendingFrame.getAndSet(null)?.let { if (!isDestroyed && running && panelDisplay == null) display.setImageBitmap(it) }
     }
     private val imageRequest = 101
     private val ipaRequest = 102
@@ -144,7 +144,7 @@ class MainActivity : Activity() {
         input = GuestInput(screen, display, launcher::touch) { guest.back() }
         guest = GuestSession(this, setup, screen, input::release, launcher::button,
             { paused ->
-                if (paused) softwareDisplay?.pause() else if (started) softwareDisplay?.resume()
+                if (paused) panelDisplay?.pause() else if (started) panelDisplay?.resume()
                 launcher.setPaused(paused)
             }, launcher::stopAndSave)
         setContentView(FrameLayout(this).apply {
@@ -206,7 +206,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         started = true
-        if (!guest.paused) softwareDisplay?.resume()
+        if (!guest.paused) panelDisplay?.resume()
         gpuDisplay?.onResume()
         if (running && showingIos) launcher.setPaused(guest.paused)
     }
@@ -411,9 +411,9 @@ class MainActivity : Activity() {
                     }
                     if (frame == null) input.frame = null
                     if (mode != RenderMode.GPU) {
-                        softwareDisplay?.pause()
-                        softwareDisplay = frame?.let { SoftwareScanout(it, display, ready) }
-                        if (started) softwareDisplay?.resume()
+                        panelDisplay?.pause()
+                        panelDisplay = frame?.let { PanelScanout(mode, it, display, ready) }
+                        if (started && !guest.paused) panelDisplay?.resume()
                     } else {
                         gpuDisplay?.attach(frame, ready)
                     }
@@ -543,8 +543,8 @@ class MainActivity : Activity() {
                 guest.leave()
                 pendingFrame.set(null)
                 input.frame = null
-                softwareDisplay?.pause()
-                softwareDisplay = null
+                panelDisplay?.pause()
+                panelDisplay = null
                 gpuDisplay?.attach(null)
                 display.setImageDrawable(null)
                 setup.status(result, recovery != null)
@@ -582,7 +582,7 @@ class MainActivity : Activity() {
     override fun onStop() {
         userspacePanel?.close()
         started = false
-        softwareDisplay?.pause()
+        panelDisplay?.pause()
         gpuDisplay?.onPause()
         if (running && showingIos) {
             input.release()
@@ -596,7 +596,7 @@ class MainActivity : Activity() {
         userspacePanel?.close()
         request?.cancel()
         unregisterBack?.invoke()
-        softwareDisplay?.pause()
+        panelDisplay?.pause()
         gpuDisplay?.attach(null)
         display.removeCallbacks(renderFrame)
         if (running && showingIos) {

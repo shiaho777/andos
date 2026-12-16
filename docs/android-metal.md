@@ -239,6 +239,26 @@ adb logcat -d -s HakiOS:I HakiOSMetal:I
 
 使用同一调试构建对照两份系统盘，旧盘中 SiriUICore 的六个管线描述符都缺少顶点和片段函数。加入 `System/Library/PrivateFrameworks/SiriUICore.framework/default.metallib` 后，宿主接受了这些请求。[宿主日志补丁](../tools/reims/pipeline-label.patch)会在没有片段函数名时依次尝试管线标签和顶点函数名，便于定位类似问题。
 
+### 验证 Metal 显示刷新率
+
+[Android 显示端](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/PanelScanout.kt)在每次 `Choreographer` 回调中检查 Metal 画面的序号。有新画面才复制像素，跳过写入中和重复的帧，复制期间序号发生变化则丢弃本次结果。软件渲染保留每秒 30 帧的目标上限。手动暂停或进入后台时停止读取，恢复时立即重新安排下一次检查。
+
+Metal 启动时沿用 Android 屏幕刷新率。显示端在恢复或收到当前屏幕的模式变更通知时，通过共享控制区向 XNU 请求更新刷新率。内核在应用新模式后写回应答。若启动镜像明确指定了 `fb_hz`，加载器会保留这个设置，内核不会接受动态切换。
+
+安装同一构建的调试 APK 和测试 APK 后执行以下命令。第二项需要导入 iOS 系统镜像，并使用允许动态刷新率的 Metal 桌面构建。
+
+```sh
+adb shell am instrument -w -r -e software true com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb shell am instrument -w -r -e metal refresh com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb logcat -d -s HakiOSReplay:I HakiOSMetal:I | grep -E 'Panel .*ticks=|XNU applied panel refresh'
+```
+
+[连续帧测试](../apk/com.hakios.vm/app/src/androidTest/java/com/hakios/vm/PanelRefreshChecks.kt)在连续 120 次屏幕回调中更新 563 × 1218 共享画面右下角的像素，检查帧序和颜色。日志中的 `copies` 是交给 ImageView 的帧数，`draws` 是其中进入 `onDraw` 的次数，`elapsedNs` 是产生这 120 帧的时间。该测试独立于 iOS 的产帧速度。
+
+桌面测试识别 SpringBoard 图标后，先检查当前刷新率，再请求 90 Hz（当前为 90 Hz 时改为 60 Hz），最后模拟当前屏幕的变更回调，恢复原刷新率。每一步都检查 XNU 回写的实际值，结束前还要收到保存应答。测试期间 Android 屏幕保持原来的物理刷新率。
+
+在 API 35 的 ARM64 模拟器上，60 Hz 屏幕产生 120 次回调耗时约 2 秒。标准版和 Metal 版的连续帧测试结果相同，软件模式复制并绘制了 60 帧，Metal 模式复制并绘制了 120 帧。另用 Metal 版和四核 TCG 启动 iOS 桌面，XNU 依次确认 60、90、60 Hz，随后返回 `apk-state: saved`。这些结果不能用于推算高刷新率真机上的应用帧率。
+
 ### 从 IPA 列表启动独立 Metal 应用
 
 用 [Luma 源码](../tools/android/fixtures/Luma.m)构建带有 `default.metallib` 的独立 IPA。需要 Xcode Metal 工具链和 iOS 16.5 SDK。使用含 Metal 桌面镜像的 APK 即可，此流程不依赖测试 APK 的 Luma 渲染服务。

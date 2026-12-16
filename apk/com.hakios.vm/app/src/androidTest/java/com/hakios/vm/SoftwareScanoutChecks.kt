@@ -20,7 +20,7 @@ internal fun Instrumentation.verifySoftwareScanout() {
     val size = (stride * height).toLong()
     val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val activity = startActivitySync(intent) as MainActivity
-    var output: SoftwareScanout? = null
+    var output: PanelScanout? = null
     try {
         SharedRam(activity.cacheDir, size, RenderMode.SOFTWARE).use { ram ->
             val memory = RandomAccessFile(activity.cacheDir.resolve(ram.filename), "rw").use {
@@ -53,7 +53,7 @@ internal fun Instrumentation.verifySoftwareScanout() {
             runOnMainSync {
                 val view = ImageView(activity)
                 activity.setContentView(view)
-                output = SoftwareScanout(frame, view) {
+                output = PanelScanout(ram.mode, frame, view) {
                     failure = it
                     notifications.incrementAndGet()
                     first.countDown()
@@ -85,7 +85,10 @@ internal fun Instrumentation.verifySoftwareScanout() {
             runOnMainSync { output?.resume() }
             expect(Color.GREEN)
             check(notifications.get() == 1)
+            runOnMainSync { output?.pause() }
         }
+        verifyPanelRefresh(activity, RenderMode.SOFTWARE)
+        verifyPanelRefresh(activity, RenderMode.METAL)
     } finally {
         runOnMainSync {
             output?.pause()

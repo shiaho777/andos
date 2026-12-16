@@ -77,7 +77,7 @@ class LayerReplayTest : Instrumentation() {
         immersiveChecks = arguments?.getString("immersive") == "true"
         softwareChecks = arguments?.getString("software") == "true"
         metalChecks = arguments?.getString("metal")?.also {
-            require(it in listOf("true", "unsupported", "cache", "guest", "springboard", "widgets", "widgets-tcg",
+            require(it in listOf("true", "unsupported", "cache", "guest", "springboard", "refresh", "widgets", "widgets-tcg",
                 "luma", "luma-pause", "stalls", "queue-stall", "long-wait", "video-panel", "playback", "dual-playback", "documents") || it in recoveryChecks)
         }
         ipaId = arguments?.getString("ipa")?.also { require(metalChecks == "springboard" || metalChecks == "widgets") }
@@ -138,6 +138,7 @@ class LayerReplayTest : Instrumentation() {
                 metalChecks == "dual-playback" -> "verifyDualPlayback"
                 metalChecks == "documents" -> "verifyDocumentImport"
                 metalChecks in recoveryChecks -> "verifyMetalRecovery"
+                metalChecks == "refresh" -> "verifyMetalRefresh"
                 metalChecks == "springboard" -> "verifyMetalBoard"
                 metalChecks == "widgets" -> "verifyMetalWidgets"
                 metalChecks == "widgets-tcg" -> "verifyTcgWidgets"
@@ -198,6 +199,7 @@ class LayerReplayTest : Instrumentation() {
                         MetalLossCheck(checkNotNull(metalChecks)))
                 metalChecks == "widgets-tcg" ->
                     verifyMetalBoard(GuestCpu.TCG_WIDGETS, null, false, false, false)
+                metalChecks == "refresh" -> verifyMetalBoard(null, null, false, false, false, refresh = true)
                 metalChecks == "springboard" || metalChecks == "widgets" ->
                     verifyMetalBoard(if (metalChecks == "widgets") GuestCpu.TCG_SLOW else null, ipaId, installIpa, uninstallIpa, launchOrbit, openAfterInstall = openAfterInstall, updateOrbit = updateOrbit)
                 metalChecks == "guest" -> repeat(2) {
@@ -218,7 +220,7 @@ class LayerReplayTest : Instrumentation() {
                 userspaceChecks -> "ARM64 iOS dyld, BSD, Mach IPC, Foundation, Atlas and Orbit UIKit windows passed without KVM"
                 launcherChecks -> "Launch readiness and atomic APFS import checks passed"
                 immersiveChecks -> "Immersive session and touch checks passed"
-                softwareChecks -> "Software scanout pixel checks passed"
+                softwareChecks -> "Software scanout pixel checks and Metal vsync checks passed"
                 metalChecks == "unsupported" -> "Vulkan device rejection and software scanout passed"
                 updateOrbit -> "Orbit 2.0 to 2.1 update, automatic launch, touch, document export and restart passed"
                 openAfterInstall -> "Orbit install, automatic first launch, touch, save and registration after restart passed"
@@ -235,6 +237,7 @@ class LayerReplayTest : Instrumentation() {
                 metalChecks == "dual-playback" -> "Metal dual AVC playback, clipping and layer removal passed"
                 metalChecks == "documents" -> "Orbit document import, replacement and persistence across iOS restart passed"
                 metalChecks in recoveryChecks -> "Metal $metalChecks cleanup, checkpoint restore and new desktop passed"
+                metalChecks == "refresh" -> "SpringBoard Metal refresh switch, restore and save passed"
                 metalChecks == "springboard" -> "SpringBoard Metal display and save passed"
                 metalChecks == "widgets" -> "SpringBoard Weather, Calendar and save passed"
                 metalChecks == "widgets-tcg" -> "TCG 1/3 clock, Weather, Calendar and save passed"

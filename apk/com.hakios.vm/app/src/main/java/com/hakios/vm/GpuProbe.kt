@@ -70,8 +70,12 @@ internal enum class RenderMode(val label: String) {
         if (this == SOFTWARE) {
             args.addAll(listOf("-fw_cfg", "name=opt/hakios/software-rendering,string=1"))
         }
-        val rate = if (this == SOFTWARE) minOf(guestRefreshHz(refreshRate) ?: 30, 30).toFloat() else refreshRate
+        val rate = if (this == SOFTWARE) minOf(guestRefreshHz(refreshRate) ?: SOFTWARE_HZ, SOFTWARE_HZ).toFloat() else refreshRate
         guestDisplayConfig(rate)?.let { args.addAll(listOf("-fw_cfg", it)) }
+    }
+
+    companion object {
+        const val SOFTWARE_HZ = 30
     }
 }
 

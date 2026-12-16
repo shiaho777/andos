@@ -23,6 +23,6 @@ adb shell am instrument -w -r -e launcher true com.hakios.vm.test/com.hakios.vm.
 adb shell am instrument -w -r -e software true com.hakios.vm.test/com.hakios.vm.LayerReplayTest
 ```
 
-第一项检查设备自检、模式选择和启动条件。第二项使用 563 × 1218 的共享内存测试帧，检查写入中的帧、颜色、行跨度、双缓冲复用、暂停与恢复，并从 Android 屏幕回读像素。
+第一项检查设备自检、模式选择和启动条件。第二项使用 563 × 1218 的共享内存测试帧，检查写入中的帧、颜色、行跨度、双缓冲复用、暂停与恢复，并从 Android 屏幕回读像素。随后用[连续帧测试](android-metal.md#验证-metal-显示刷新率)核对软件渲染的 30 帧上限和 Metal 的逐帧显示策略。
 
 在支持 KVM 的设备上分别启动两种模式，检查会话面板中的渲染方式、锁屏和触摸响应。使用软件渲染时，客户机串口应出现 `CoreAnimation keeps its software renderer`。保存退出后切换模式，确认用户数据仍可读取。
