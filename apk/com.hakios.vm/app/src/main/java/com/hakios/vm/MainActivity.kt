@@ -18,6 +18,7 @@ import android.system.OsConstants
 import android.util.Log
 import android.view.KeyEvent
 import android.view.View
+import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.Toast
@@ -28,14 +29,23 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-internal fun Activity.showMetalRecovery(loss: MetalSessionLost, restart: (Boolean) -> Unit): AlertDialog =
-    AlertDialog.Builder(this)
+internal fun Activity.showMetalRecovery(loss: MetalSessionLost, normal: RenderMode, restart: (RenderMode) -> Unit): AlertDialog {
+    require(normal != RenderMode.METAL)
+    val software = if (normal == RenderMode.GPU) CheckBox(this).apply {
+        id = android.R.id.checkbox
+        text = "仅本次普通启动使用软件渲染"
+    } else null
+    return AlertDialog.Builder(this)
         .setTitle("Metal 连接中断")
         .setMessage("${loss.message}\n\niOS 已停止。重新启动将使用原数据盘中最近一次有效的存档。未保存的更改可能丢失，应用操作不会自动重试。")
-        .setPositiveButton("重试 Metal") { _, _ -> restart(true) }
-        .setNeutralButton("普通启动") { _, _ -> restart(false) }
+        .apply { if (software != null) setView(software) }
+        .setPositiveButton("重试 Metal") { _, _ -> restart(RenderMode.METAL) }
+        .setNeutralButton(if (software == null) "软件启动" else "普通启动") { _, _ ->
+            restart(if (software?.isChecked == true) RenderMode.SOFTWARE else normal)
+        }
         .setNegativeButton("取消", null)
         .show()
+}
 
 class MainActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
@@ -480,10 +490,10 @@ class MainActivity : Activity() {
                 setup.status(result, recovery != null)
                 if (recovery != null && !isFinishing) {
                     updateControls()
-                    recoveryDialog = showMetalRecovery(recovery) { metal ->
+                    val normal = readiness?.renderMode(setup.forceSoftware.isChecked) ?: RenderMode.SOFTWARE
+                    recoveryDialog = showMetalRecovery(recovery, normal) { selected ->
                         if (isDestroyed || isFinishing || running || importing) return@showMetalRecovery
-                        val normal = readiness?.renderMode(setup.forceSoftware.isChecked) ?: RenderMode.SOFTWARE
-                        boot(true, mode = if (metal) RenderMode.METAL else normal, recovery = recovery)
+                        boot(true, mode = selected, recovery = recovery)
                     }
                     recoveryDialog?.setOnDismissListener { recoveryDialog = null }
                 } else if (legacyImage == null || isFinishing) {

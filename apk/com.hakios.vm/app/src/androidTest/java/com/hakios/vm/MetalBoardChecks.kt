@@ -37,7 +37,7 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
             bootBoard(false, null, scratch, null, luma = true, interrupt = interrupt, launcher = launcher)
             val saved = interrupt.saved(scratch)
             launcher.prepare()
-            bootBoard(false, null, scratch, saved.info.id, recovery = interrupt.recovery, launcher = launcher)
+            bootBoard(false, null, scratch, saved.info.id, recovery = interrupt.recovery, mode = interrupt.selected, launcher = launcher)
             val restored = interrupt.saved(scratch)
             check(restored.generation > saved.generation && restored.container == saved.container)
             Log.i("HakiOSMetal", "Luma restored and saved again, generation ${saved.generation} -> ${restored.generation}")
@@ -74,7 +74,8 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
 
 private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch: File, verify: String?, launchOrbit: Boolean = false,
                                       luma: Boolean = false, pause: Boolean = false, interrupt: MetalLossCheck? = null,
-                                      recovery: MetalSessionLost? = null, launcher: QemuLauncher = QemuLauncher(targetContext)) {
+                                      recovery: MetalSessionLost? = null, mode: RenderMode = RenderMode.METAL,
+                                      launcher: QemuLauncher = QemuLauncher(targetContext)) {
     val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val activity = startActivitySync(intent) as MainActivity
     val orbit = if (launchOrbit) OrbitCheck(launcher, targetContext.cacheDir, ipa is SavedAppAction) else null
@@ -105,9 +106,12 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
         }
     }
     try {
-        val result = launcher.testMetalBoard(widgets, ipa, scratch, verify, luma, onPause, recovery, { status ->
+        val result = launcher.testMetalBoard(widgets, ipa, scratch, verify, luma, onPause, recovery, mode, { status ->
             Log.i("HakiOSMetal", status.text)
-            if (status.phase == SessionPhase.READY) ready.set(true)
+            if (status.phase == SessionPhase.READY) {
+                check(mode.label in status.text)
+                ready.set(true)
+            }
         }) { frame ->
             runOnMainSync {
                 output?.pause()
@@ -176,6 +180,14 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
                 lines.any { it == "apk-install: registered ${ipa.id} result=1" }
             }) { "未确认 iOS 应用安装。" }
         }
+        if (mode == RenderMode.SOFTWARE) {
+            val args = serial.useLines { lines -> lines.first { it.startsWith("cmdline: ") }.split(' ') }
+            check("fb_hz=30" in args && args.none { it.startsWith("hk_reims=") } && "gl=1" !in args && "apk_gpu_events=1" !in args)
+            if (BuildConfig.GUEST_GPU) {
+                check("gl=0" in args && "apk_gpu_events=0" in args)
+                check(serial.useLines { lines -> lines.any { "gl=0: CoreAnimation keeps its software renderer" in it } })
+            }
+        }
         if (verify != null) {
             check(serial.useLines { it.any { line -> line == "apk-install: restored $verify" } })
             check(serial.useLines { it.none { line -> line.startsWith("apk-ipa: received ") } })
@@ -195,7 +207,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
     } catch (loss: MetalSessionLost) {
         if (interrupt == null) throw loss
         runOnMainSync { output?.pause() }
-        interrupt.retry(this, activity, loss, checkNotNull(snapshot))
+        interrupt.retry(this, activity, loss, checkNotNull(snapshot), launcher.readiness().renderMode(false))
     } finally {
         timeout.interrupt()
         runOnMainSync {

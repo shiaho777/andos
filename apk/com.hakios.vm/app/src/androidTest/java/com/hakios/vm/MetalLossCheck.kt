@@ -8,11 +8,14 @@ import android.util.Log
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-internal class MetalLossCheck(private val host: Boolean) {
+internal class MetalLossCheck(private val host: Boolean, private val software: Boolean) {
     private lateinit var children: List<Process>
     private lateinit var directory: File
     private var interrupted = false
     lateinit var recovery: MetalSessionLost
+        private set
+
+    lateinit var selected: RenderMode
         private set
 
     fun capture(bitmap: Bitmap) = bitmap.width == LumaEvidence.width && bitmap.height == LumaEvidence.height &&
@@ -39,7 +42,7 @@ internal class MetalLossCheck(private val host: Boolean) {
             .single { it.info.id == "org.hakios.luma" }
     }
 
-    fun retry(test: Instrumentation, activity: Activity, loss: MetalSessionLost, frame: Bitmap) {
+    fun retry(test: Instrumentation, activity: Activity, loss: MetalSessionLost, frame: Bitmap, normal: RenderMode) {
         check(interrupted && children.none { it.isAlive } && !directory.exists())
         check(loss.message.orEmpty().startsWith(if (host) "Vulkan 宿主提前退出" else "Metal 通信进程提前退出"))
         val pixels = IntArray(frame.width * frame.height)
@@ -48,14 +51,16 @@ internal class MetalLossCheck(private val host: Boolean) {
         val cache = activity.cacheDir
         cache.resolve("before-loss.png").outputStream().use { check(frame.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         cache.resolve("qemu/guest.log").copyTo(cache.resolve("before-loss.log"), overwrite = true)
-        var retry: Boolean? = null
         test.runOnMainSync {
-            val dialog = activity.showMetalRecovery(loss) { retry = it }
-            check(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+            val dialog = activity.showMetalRecovery(loss, normal) { selected = it }
+            if (software && normal == RenderMode.GPU) {
+                dialog.findViewById<android.widget.CheckBox>(android.R.id.checkbox).performClick()
+            }
+            check(dialog.getButton(if (software) AlertDialog.BUTTON_NEUTRAL else AlertDialog.BUTTON_POSITIVE).performClick())
         }
         test.waitForIdleSync()
-        check(retry == true)
-        Log.i("HakiOSMetal", "Three children exited, old Metal directory removed, retry selected: ${loss.message}")
+        check(selected == if (software) RenderMode.SOFTWARE else RenderMode.METAL)
+        Log.i("HakiOSMetal", "Three children exited, old Metal directory removed, normal $normal, selected $selected: ${loss.message}")
         recovery = loss
     }
 }

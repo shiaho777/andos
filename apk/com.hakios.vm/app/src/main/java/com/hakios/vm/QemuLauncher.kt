@@ -274,13 +274,14 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     }
 
     internal fun testMetalBoard(widgets: Boolean, action: AppAction?, scratch: File, verify: String?, luma: Boolean,
-                                onPauseChanged: ((Boolean, Process, MetalVm) -> Unit)?, recovery: MetalSessionLost?,
+                                onPauseChanged: ((Boolean, Process, MetalVm) -> Unit)?, recovery: MetalSessionLost?, mode: RenderMode,
                                 onStatus: (SessionStatus) -> Unit, onScanout: (SharedScanout?) -> Unit): String =
         synchronized(runtimeLock) {
             check(BuildConfig.DEBUG && BuildConfig.METAL_BOARD && available())
             val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
             require(scratch.parentFile == context.cacheDir && scratch.name.startsWith("test-board-"))
-            require(recovery == null || action == null)
+            require(recovery == null || (action == null && !widgets && !luma && onPauseChanged == null))
+            require(mode == RenderMode.METAL || (mode == RenderMode.SOFTWARE && recovery != null))
             val image = SystemImage(disk, cancelled = { stopped })
             val state = recovery?.reopen(scratch, image) ?: QemuState(scratch, image)
             if (verify != null) {
@@ -297,7 +298,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 scratch.resolve("luma.bin").also { require(it.isFile) }
             } else null
             val test = MetalBoardTest(kvmStatus() == null, widgets, fixture, onPauseChanged)
-            runIos(state, RenderMode.METAL, 60f, onStatus, {}, onScanout, action, boardTest = test)
+            runIos(state, mode, 60f, onStatus, {}, onScanout, action, boardTest = test)
         }
 
     private fun runIos(state: QemuState, mode: RenderMode, refreshRate: Float?, onStatus: (SessionStatus) -> Unit,
@@ -414,7 +415,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             "-device", "ramfb", "-display", "none", "-serial", "file:guest.log",
             "-monitor", "none", "-qmp", "stdio", "-nodefaults", "-no-reboot", "-S")
         if (boardTest != null) {
-            check(BuildConfig.DEBUG && metal != null)
+            check(BuildConfig.DEBUG && (metal != null || sharedRam?.mode == RenderMode.SOFTWARE))
             args.addAll(boardTest.arguments)
             if (boardTest.slowClock) Log.i("HakiOSMetal", "TCG desktop test requested a 1/10 guest clock")
         }

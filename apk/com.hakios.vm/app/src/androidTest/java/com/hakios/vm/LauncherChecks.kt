@@ -100,17 +100,28 @@ internal fun Instrumentation.verifyLauncherChecks() {
         val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val activity = startActivitySync(intent)
         try {
-            for ((button, expected) in listOf(AlertDialog.BUTTON_NEGATIVE to null,
-                AlertDialog.BUTTON_NEUTRAL to false, AlertDialog.BUTTON_POSITIVE to true)) {
-                val choices = mutableListOf<Boolean>()
+            fun choose(normal: RenderMode, button: Int, force: Boolean, expected: RenderMode?) {
+                val choices = mutableListOf<RenderMode>()
                 runOnMainSync {
-                    val dialog = activity.showMetalRecovery(loss) { choices.add(it) }
+                    val dialog = activity.showMetalRecovery(loss, normal) { choices.add(it) }
+                    val toggle = dialog.findViewById<android.widget.CheckBox>(android.R.id.checkbox)
+                    check((toggle != null) == (normal == RenderMode.GPU))
+                    check(toggle?.isChecked != true)
+                    if (force) checkNotNull(toggle).performClick()
                     dialog.getButton(button).performClick()
                 }
                 waitForIdleSync()
                 check(choices == listOfNotNull(expected))
             }
-            android.util.Log.i("HakiOSReplay", "Verified Metal recovery cancellation, normal boot and Metal retry choices")
+            for (normal in listOf(RenderMode.GPU, RenderMode.SOFTWARE)) {
+                choose(normal, AlertDialog.BUTTON_NEGATIVE, false, null)
+                choose(normal, AlertDialog.BUTTON_NEUTRAL, false, normal)
+                choose(normal, AlertDialog.BUTTON_POSITIVE, false, RenderMode.METAL)
+            }
+            choose(RenderMode.GPU, AlertDialog.BUTTON_POSITIVE, true, RenderMode.METAL)
+            choose(RenderMode.GPU, AlertDialog.BUTTON_NEUTRAL, true, RenderMode.SOFTWARE)
+            choose(RenderMode.GPU, AlertDialog.BUTTON_NEUTRAL, false, RenderMode.GPU)
+            android.util.Log.i("HakiOSReplay", "Verified Metal recovery cancellation, one-time software boot, GPU boot and Metal retry")
         } finally {
             runOnMainSync { activity.finish() }
         }
