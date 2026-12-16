@@ -2,7 +2,7 @@
 
 enum { ColorRGB, ColorCodes, ColorSRGB, ColorViews };
 
-enum { ColorWidth = 16, ColorHeight = 8, ColorStride = ColorWidth * ColorHeight * 48 };
+enum { ColorWidth = 16, ColorHeight = 8, ColorStride = ColorWidth * ColorHeight * 56 };
 
 typedef struct {
     uint32_t surface[2];
@@ -154,6 +154,40 @@ static void colorLinear(ColorLayout layout, unsigned full, unsigned matrix, unsi
     expected[3] = 1;
 }
 
+static void colorWeights(int coordinate, float *weights)
+{
+    float f = (coordinate & 255) / 256.0f;
+    weights[0] = -0.5f * f * (1 - f) * (1 - f);
+    weights[1] = 1 - f * f * (2.5f - 1.5f * f);
+    weights[2] = 0.5f * f * (1 + f * (4 - 3 * f));
+    weights[3] = -0.5f * f * f * (1 - f);
+}
+
+static void colorCubic(ColorLayout layout, unsigned full, unsigned matrix, unsigned view,
+                       int x, int y, BOOL tiled, float *expected)
+{
+    int s = x * 293 + y * 31 - 321 + (tiled ? 256 : 0);
+    int t = y * 307 + x * 13 - 241 - (tiled ? 256 : 0);
+    float wx[4], wy[4], sum[3] = {};
+    colorWeights(s, wx);
+    colorWeights(t, wy);
+    for (int j = 0; j < 4; ++j) {
+        int v = (t >> 8) + j - 1;
+        if (tiled && view != ColorCodes && (v < 0 || v >= ColorHeight)) continue;
+        v = MAX(0, MIN(ColorHeight - 1, v));
+        for (int i = 0; i < 4; ++i) {
+            int u = (s >> 8) + i - 1;
+            if (tiled && layout.dx == 1 && layout.dy == 1) u = (u + ColorWidth) % ColorWidth;
+            else u = MAX(0, MIN(ColorWidth - 1, u));
+            int rgb[3];
+            colorTexel(layout, full, matrix, view, u, v, rgb);
+            for (int k = 0; k < 3; ++k) sum[k] += wx[i] * wy[j] * rgb[k];
+        }
+    }
+    for (int k = 0; k < 3; ++k) expected[k] = fmaxf(0, fminf(1, sum[k] / colorScale(layout, view)));
+    expected[3] = 1;
+}
+
 static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, unsigned matrix, unsigned view)
 {
     int scale = colorScale(layout, view);
@@ -161,7 +195,7 @@ static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, 
         for (int x = 0; x < ColorWidth; ++x) {
             int rgb[3];
             colorTexel(layout, full, matrix, view, x, y, rgb);
-            float expected[48];
+            float expected[56];
             for (int i = 0; i < 8; ++i) expected[i] = i % 4 == 3 ? 1 : (float)rgb[i % 4] / scale;
             colorLinear(layout, full, matrix, view, x, y, NO, expected + 8);
             colorLinear(layout, full, matrix, view, x, y, YES, expected + 12);
@@ -172,8 +206,11 @@ static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, 
                 expected[28 + i] = expected[i];
             }
             for (int i = 0; i < 16; ++i) expected[32 + i] = expected[16 + i];
-            for (int i = 0; i < 48; ++i) {
-                if (!(fabsf(*pixels - expected[i]) <= (view == ColorCodes ? 0.000002f : 0.0f))) {
+            colorCubic(layout, full, matrix, view, x, y, NO, expected + 48);
+            colorCubic(layout, full, matrix, view, x, y, YES, expected + 52);
+            for (int i = 0; i < 56; ++i) {
+                float tolerance = i >= 48 ? 1.0f / 2048 : (view == ColorCodes ? 0.000002f : 0.0f);
+                if (!(fabsf(*pixels - expected[i]) <= tolerance)) {
                     printf("reims: IOSurface %08x view %u matrix %u at %d,%d component %d expected %.8f got %.8f\n",
                            layout.surface[full], layout.formats[view], matrix, x, y, i, expected[i], *pixels);
                     return NO;
@@ -279,7 +316,7 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
                          (slot / (4 * ColorViews)) % 2, (slot / ColorViews) % 4, slot % ColorViews)) return NO;
     }
     unsigned count = Views * ColorWidth * ColorHeight;
-    printf("reims: IOSurface %u YCbCr, code and sRGB textures verified across %u reads, %u nearest, %u linear, %u mixed and %u anisotropic samples\n",
-           Views, count, count, count * 2, count * 4, count * 4);
+    printf("reims: IOSurface %u YCbCr, code and sRGB textures verified across %u reads, %u nearest, %u linear, %u mixed, %u anisotropic and %u bicubic samples\n",
+           Views, count, count, count * 2, count * 4, count * 4, count * 2);
     return YES;
 }

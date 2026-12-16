@@ -1,0 +1,402 @@
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -8262,5 +8262,11 @@
+     fn bicubic_texels(&self) -> Option<u32> {
+         let inner = self.object();
+-        bicubic_texels_word(inner.descriptor.pixel_format, inner.reads())
++        let d = &inner.descriptor;
++        let bits = bicubic_texels_word(d.pixel_format, inner.reads())?;
++        let Some(view) = &inner.view else {
++            return Some(bits);
++        };
++        let parent = &view.parent.descriptor;
++        Some(bits | formats::bicubic_view_flags([d.width, d.height], [parent.width, parent.height]))
+     }
+
+diff --git a/crates/metal2vulkan/src/metal/bicubic.rs b/crates/metal2vulkan/src/metal/bicubic.rs
+--- a/crates/metal2vulkan/src/metal/bicubic.rs
++++ b/crates/metal2vulkan/src/metal/bicubic.rs
+@@ -157,4 +157,5 @@
+     let exact16s = exact8s | T::WIDE16;
+     let (flags, channels) = match pf {
++        p if crate::metal::format::plane_formats(p).is_some() => (T::UNORM, RGB),
+         P::R32Float | P::Depth32Float => (T::LINEAR, R),
+         P::RG32Float => (T::LINEAR, RG),
+diff --git a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
+--- a/crates/metal2vulkan/src/metal/format/mod.rs
++++ b/crates/metal2vulkan/src/metal/format/mod.rs
+@@ -1912,4 +1912,26 @@
+ }
+
++pub const BICUBIC_VIEW_DROP: [u32; 2] = [1 << 30, 1 << 31];
++
++pub fn bicubic_view_flags(size: [u32; 2], parent: [u32; 2]) -> u32 {
++    let mut flags = 0;
++    for axis in 0..2 {
++        if matches!(size[axis], 2 | 4) && !parent[axis].is_power_of_two() {
++            flags |= BICUBIC_VIEW_DROP[axis];
++        }
++    }
++    flags
++}
++
++#[test]
++fn bicubic_view_offsets_follow_the_parent_axes() {
++    let [x, y] = BICUBIC_VIEW_DROP;
++    assert_eq!(bicubic_view_flags([4, 2], [16, 8]), 0);
++    assert_eq!(bicubic_view_flags([4, 2], [17, 8]), x);
++    assert_eq!(bicubic_view_flags([4, 2], [16, 9]), y);
++    assert_eq!(bicubic_view_flags([4, 2], [17, 9]), x | y);
++    assert_eq!(bicubic_view_flags([8, 1], [17, 3]), 0);
++}
++
+ /// The word `PushField::BicubicTexels` carries for a texture of pixel format `pf` sampled
+ /// through swizzle `swizzle` (the texture's own over its parent's, for a view): how Metal's
+diff --git a/crates/metal2vulkan/src/tests/engine_bicubic.rs b/crates/metal2vulkan/src/tests/engine_bicubic.rs
+--- a/crates/metal2vulkan/src/tests/engine_bicubic.rs
++++ b/crates/metal2vulkan/src/tests/engine_bicubic.rs
+@@ -1108,12 +1108,50 @@
+ }
+
+-/// A bicubic sample of the texture at a slot `LoweringInputs::two_plane_slots` names, a texture of
+-/// a format Metal holds in two planes, is refused `NotImplemented(TwoPlaneBicubic)` on every
+-/// committed profile; with another slot named, the kernel lowers to the module it lowers to without
+-/// one, word for word.
+ #[test]
+-fn a_bicubic_sample_of_a_two_plane_texture_is_refused() {
+-    let edge = bicubic_words(0, false, 2);
+-    let Some(bc) = assemble("two plane", &kernel(edge, Form::Plain { offset: (0, 0) })) else {
++fn bicubic_offsets_on_a_repeating_view_use_the_parent_per_axis() {
++    let words = bicubic_words(2, false, 0);
++    let Some(bc) = assemble("view", &kernel(words, Form::Plain { offset: (1, -1) })) else {
++        return;
++    };
++    let p = m3();
++    let (plan, module) = typed_module(&bc, "k", &p).expect("typed module");
++    let pf = PixelFormat::R8Unorm;
++    let class = texels(pf).expect("measured");
++    let tex = Texels::random(class, 4, 4, 5);
++    let image = tex.image(identity_harness::texture_slot(&plan, 0), 2, 1);
++    let points = [(0.5, 0.5), (1.25, 3.75), (3.5, 2.25), (2.0, 1.0)];
++    for (parent, offset) in [
++        ([16, 16], (1, -1)),
++        ([17, 16], (0, -1)),
++        ([16, 17], (1, 0)),
++        ([17, 17], (0, 0)),
++    ] {
++        let flags = crate::metal::format::bicubic_view_flags([4, 4], parent);
++        let res = resources(
++            &plan,
++            &[
++                coord_bytes(&points, (4.0, 4.0)),
++                vec![0xab; 16 * points.len()],
++            ],
++            BicubicTexels(class.0 | flags),
++            pf,
++        );
++        let out = run(&module, &res, &image, points.len() as u32);
++        for (lane, point) in points.into_iter().enumerate() {
++            let want = reference(&tex, class, Address::Repeat, point, offset, 1.0);
++            for c in 0..4 {
++                assert!(
++                    close(out[lane][c], want[c], false),
++                    "{parent:?}: {lane} channel {c}"
++                );
++            }
++        }
++    }
++}
++
++#[test]
++fn a_bicubic_sample_of_a_two_plane_texture_reads_the_second_plane() {
++    let edge = with_axis(bicubic_words(0, false, 2), 0, 2);
++    let Some(bc) = assemble("two plane", &kernel(edge, Form::Plain { offset: (1, -1) })) else {
+         return;
+     };
+@@ -1127,11 +1165,8 @@
+     for (stem, p) in crate::spirv::testing::committed_profiles().expect("profiles") {
+         let plain = compile(&bc, "k", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
+-        match compile_with(&bc, "k", &p, &named) {
+-            Err(Error::Unsupported(Unsupported {
+-                feature: Feature::TwoPlaneBicubic,
+-                needs: Needs::NotImplemented,
+-                ..
+-            })) => {}
+-            other => panic!("{stem}: {:?}", other.map(|a| a.strategies.clone())),
++        let video = compile_with(&bc, "k", &p, &named).unwrap_or_else(|e| panic!("{stem}: {e}"));
++        assert_ne!(plain.module.words, video.module.words, "{stem}");
++        if p.second_planes() {
++            link_and_validate(&video, &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
+         }
+         let unnamed =
+diff --git a/crates/metal2vulkan/src/lower/sampler/mod.rs b/crates/metal2vulkan/src/lower/sampler/mod.rs
+--- a/crates/metal2vulkan/src/lower/sampler/mod.rs
++++ b/crates/metal2vulkan/src/lower/sampler/mod.rs
+@@ -629,4 +629,7 @@
+             return None;
+         };
++        if b.two_plane {
++            return None;
++        }
+         b.texture = 0;
+         Some(k)
+diff --git a/crates/metal2vulkan/src/lower/sampler/select.rs b/crates/metal2vulkan/src/lower/sampler/select.rs
+--- a/crates/metal2vulkan/src/lower/sampler/select.rs
++++ b/crates/metal2vulkan/src/lower/sampler/select.rs
+@@ -1475,5 +1475,5 @@
+     // The consumer makes every sampler normalized, and the shader scales a pixel sampler's
+     // coordinates.
+-    let (op, form, class, tangled) = match t.op {
++    let (mut op, form, class, tangled) = match t.op {
+         // A bicubic sample is fetches of the base level: its level, bias, gradients, and fragment
+         // derivatives select nothing, so it is not tangled. A `min_lod_clamp` has no Metal
+@@ -1742,10 +1742,4 @@
+         }
+     }
+-    // A texture of a format Metal holds in two planes, where the function reads its texture so: a
+-    // `float` 2D colour texture at a slot `LoweringInputs::two_plane_slots` names or reached
+-    // through a handle under `LoweringInputs::two_plane_handles`. A nearest sample reads Metal's
+-    // texel, exactly; a sample that may filter linearly takes each plane's own sample (`planes`); a
+-    // gather reads Metal's texel at each texel of its footprint, exactly; a bicubic sample's
+-    // footprint over the planes is not built.
+     let two_plane = match image {
+         ImageRef::Slot(index) => (cx.families.texture.slots.get(&index))
+@@ -1771,6 +1765,6 @@
+             _ => {}
+         }
+-        if matches!(op, SampleOp::Bicubic(_)) {
+-            return Err(Unsupported::not_implemented(Feature::TwoPlaneBicubic).into());
++        if let SampleOp::Bicubic(b) = &mut op {
++            b.two_plane = true;
+         }
+     }
+@@ -1944,21 +1938,4 @@
+     if shape.depth && compare {
+         crate::lower::texture::depth_comparison(cx);
+-    }
+-    // A texel offset the module places by Metal's rule on an axis that may repeat or mirror
+-    // reads the base-level size of a view's parent: a slot's access reads it as state of the bound
+-    // texture, which the identity domains refuse (`SlotPlan::offset_base`); a heap element's reads
+-    // the bound view's alone (the residue). A bicubic filter's footprint is the one the module
+-    // places so.
+-    let wrapped = places_wrapped_offset(&op);
+-    match image {
+-        ImageRef::Slot(index) if wrapped => {
+-            if let Some(s) = cx.families.texture.slots.get_mut(&index) {
+-                s.offset_base = true;
+-            }
+-        }
+-        ImageRef::Heap { .. } if wrapped => {
+-            cx.precision.insert(PrecisionNote::ViewBaseTexelOffset);
+-        }
+-        _ => {}
+     }
+     // A cube's explicit gradients handed to the device in a form other than Metal's own: the
+@@ -2158,19 +2135,4 @@
+ }
+
+-/// Whether the module places a texel offset of `op` by Metal's rule (`position::offset_dropped`) on
+-/// an axis that may repeat or mirror: a bicubic filter's footprint, on a constexpr sampler's
+-/// repeating or mirrored axis.
+-fn places_wrapped_offset(op: &SampleOp) -> bool {
+-    use super::bicubic::TapAddress;
+-    let wraps = |a: &TapAddress| matches!(a, TapAddress::Repeat | TapAddress::Mirror);
+-    let moved = |o: &[i32]| o.iter().any(|o| *o != 0);
+-    match op {
+-        SampleOp::Bicubic(b) => {
+-            b.offset.as_deref().is_some_and(moved) && b.address.iter().any(wraps)
+-        }
+-        _ => false,
+-    }
+-}
+-
+ /// The slot of runtime sampler parameter index `index` of the stage.
+ pub(super) fn sampler_slot(stage: Stage, index: u32) -> SlotRef {
+diff --git a/crates/metal2vulkan/src/lower/sampler/bicubic.rs b/crates/metal2vulkan/src/lower/sampler/bicubic.rs
+--- a/crates/metal2vulkan/src/lower/sampler/bicubic.rs
++++ b/crates/metal2vulkan/src/lower/sampler/bicubic.rs
+@@ -86,6 +86,8 @@
+ use crate::error::{Error, Feature, Unsupported};
+ use crate::lower::emit::EmitCx;
++use crate::lower::texture::planes::{self, Flag};
+ use crate::lower::texture::TexelConv;
+ use crate::metal::bicubic::BicubicTexels;
++use crate::metal::format::BICUBIC_VIEW_DROP;
+ use crate::metal::sampler::SamplerWord;
+ use crate::metal::{SamplerAddressMode, SamplerBorderColor};
+@@ -126,4 +128,5 @@
+ #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+ pub struct Bicubic {
++    pub(super) two_plane: bool,
+     /// The texture slot whose `BicubicTexels` specialization (under the identity domains, push
+     /// field) states the bound format's treatment.
+@@ -268,4 +271,5 @@
+     check_offset(s, offset.as_deref())?;
+     Ok(Bicubic {
++        two_plane: false,
+         texture,
+         address,
+@@ -862,4 +866,5 @@
+ pub(super) enum Texels<'a> {
+     Own(SValue),
++    Video(&'a planes::Held, SValue, SValue),
+     Candidates(&'a super::Candidates<'a>),
+     Extended(&'a super::extended::Texture),
+@@ -886,4 +891,13 @@
+                 for site in sites {
+                     let v = fp.fetch(fb, img, site.as_ref())?;
++                    out.push(post(cx, fb, v)?);
++                }
++            }
++            Texels::Video(held, img, chroma) => {
++                for site in sites {
++                    let (at, inside) = fp.site(fb, site.as_ref())?;
++                    let y = fp.read(fb, img, at)?;
++                    let rgb = planes::texel(fb, held, (y, chroma), at)?;
++                    let v = fp.border(fb, rgb, inside)?;
+                     out.push(post(cx, fb, v)?);
+                 }
+@@ -1005,5 +1019,5 @@
+         _ => None,
+     };
+-    footprint_at(fb, t, &at, (size, base, image), bits, taps)
++    footprint_at(fb, t, &at, (size, base, image), bits, taps, false)
+ }
+
+@@ -1020,5 +1034,5 @@
+ ) -> BResult<Footprint> {
+     let at = At::of(cx, fb, s)?;
+-    footprint_at(fb, t, &at, (size, None, image), bits, taps)
++    footprint_at(fb, t, &at, (size, None, image), bits, taps, true)
+ }
+
+@@ -1034,4 +1048,5 @@
+     bits: Bits,
+     taps: &Taps<'_>,
++    pushed: bool,
+ ) -> BResult<Footprint> {
+     let zero_u = fb.u32_const(0)?;
+@@ -1095,4 +1110,19 @@
+                 .map(TapOffset::Const),
+         };
++        let off = match (address, off) {
++            (
++                AxisAddress::Mode {
++                    address: TapAddress::Repeat,
++                    ..
++                },
++                Some(TapOffset::Const(k)),
++            ) if pushed && k != 0 => {
++                let drop = bits.test(fb, t, BICUBIC_VIEW_DROP[a])?;
++                let zero = i32_value(fb, t, 0)?;
++                let shift = i32_value(fb, t, k)?;
++                Some(TapOffset::Value(fb.select(drop, zero, shift)?))
++            }
++            _ => off,
++        };
+         let read = (address, taps.base);
+         ax.push((axis(fb, t, (c, n, nb), read, off)?, address));
+@@ -1199,4 +1229,66 @@
+     let fp = footprint_on(cx, fb, &t, s, (size, image), bits, &taps)?;
+     let x = filter(cx, fb, (&t, &fp, size), b, bits, Texels::Own(img))?;
++    if !b.two_plane {
++        return narrowed(fb, x, half);
++    }
++    let bound = super::chroma::bound(s);
++    let Some(held) = planes::held(cx, fb, bound)? else {
++        return Err(cx.fail("a video sampler without its texture planes"));
++    };
++    let x = planes::branched(cx, fb, held, x, |cx, fb, held| {
++        let chroma = planes::chroma_image(cx, fb, bound)?;
++        let mut video = b.clone();
++        for address in &mut video.address {
++            if *address == TapAddress::Mirror {
++                *address = TapAddress::Edge;
++            }
++        }
++        let mut fp = footprint_on(cx, fb, &t, s, (size, image), bits, &video.taps(span))?;
++        if video.address.contains(&TapAddress::Repeat) {
++            let edge = Bicubic {
++                address: vec![TapAddress::Edge; 2],
++                ..video.clone()
++            };
++            let clamp = footprint_on(cx, fb, &t, s, (size, image), bits, &edge.taps(span))?;
++            let subsampled = held.cubic_edge(fb, false)?;
++            for ((axis, other), mode) in fp.axes.iter_mut().zip(clamp.axes).zip(&video.address) {
++                if *mode != TapAddress::Repeat {
++                    continue;
++                }
++                match subsampled {
++                    Flag::Known(true) => *axis = other,
++                    Flag::Known(false) => {}
++                    Flag::Read(c) => {
++                        axis.0 = fb.select(c, other.0, axis.0)?;
++                        for (tap, edge) in axis.1.iter_mut().zip(other.1) {
++                            tap.0 = fb.select(c, edge.0, tap.0)?;
++                        }
++                    }
++                }
++            }
++        }
++        if fp.border.is_some() {
++            let codes = held.cubic_edge(fb, true)?;
++            for (_, taps) in &mut fp.axes {
++                for (_, inside) in taps {
++                    if let Some(v) = *inside {
++                        *inside = match codes {
++                            Flag::Known(true) => None,
++                            Flag::Known(false) => Some(v),
++                            Flag::Read(c) => Some(fb.binary(BinOp::LogicalOr, c, v)?),
++                        };
++                    }
++                }
++            }
++        }
++        filter(
++            cx,
++            fb,
++            (&t, &fp, size),
++            &video,
++            bits,
++            Texels::Video(held, img, chroma),
++        )
++    })?;
+     narrowed(fb, x, half)
+ }
+@@ -1292,5 +1384,12 @@
+     let vertical = axes.next().map(|(k, row)| (*k, row));
+     let post = |_: &mut EmitCx<'_>, _: &mut FunctionBuilder<'_>, v: SValue| Ok(v);
+-    let flags = bits.value();
++    let flags = if matches!(texels, Texels::Extended(_)) {
++        bits.value()
++    } else {
++        let keep = !(BICUBIC_VIEW_DROP[0] | BICUBIC_VIEW_DROP[1]);
++        let mask = scalar(fb, t.u32_, u64::from(keep))?;
++        let mask = value(fb, mask)?;
++        fb.binary(BinOp::BitwiseAnd, bits.value(), mask)?
++    };
+     let call = |fb: &mut FunctionBuilder<'_>, f, args: &[SValue]| -> BResult<SValue> {
+         fb.call(f, args)?.ok_or_else(missing_routine)
+diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulkan/src/lower/texture/planes.rs
+--- a/crates/metal2vulkan/src/lower/texture/planes.rs
++++ b/crates/metal2vulkan/src/lower/texture/planes.rs
+@@ -369,4 +369,18 @@
+
+ impl Held {
++    pub(crate) fn cubic_edge(&self, fb: &mut FunctionBuilder<'_>, border: bool) -> BResult<Flag> {
++        self.flag(
++            fb,
++            |f| {
++                if border {
++                    reads_codes(f)
++                } else {
++                    f.subsampling.halved() != [false, false]
++                }
++            },
++            |_| true,
++        )
++    }
++
+     /// Whether `prop` holds of the site's format, in a branch that runs for the formats `among`
+     /// alone: known where those formats agree, else read from their tests.
