@@ -1,5 +1,7 @@
 package com.hakios.vm
 
+import java.io.File
+
 internal fun verifyBoardPipelines(lines: Sequence<String>) {
     var started = false
     val completed = Regex("""reims host completed id=\d+ seq=\d+ status=0 error=0(?: queue=[1-9]\d*)?$""")
@@ -19,8 +21,8 @@ internal fun verifyBoardPipelines(lines: Sequence<String>) {
     check(started) { "缺少 Vulkan 宿主启动记录。" }
 }
 
-internal class MetalBoardTest(val kvm: Boolean, widgets: Boolean) {
-    val slowClock = widgets && !kvm
+internal class MetalBoardTest(val kvm: Boolean, widgets: Boolean, val luma: File? = null) {
+    val slowClock = (widgets || luma != null) && !kvm
     val arguments = if (slowClock) listOf("-fw_cfg", "name=opt/hakios/tcg-widget-clock,string=1") else emptyList()
 }
 
@@ -45,7 +47,7 @@ internal class MetalStartup(private val test: MetalBoardTest? = null) {
             val args = command.find(console)?.groupValues?.get(1)?.split(' ')
             if (args != null) {
                 if (slowClock != (test?.slowClock == true))
-                    return "小组件测试时钟与启动配置不符，请检查 QEMU 和 EFI 加载器。"
+                    return "桌面测试时钟与启动配置不符，请检查 QEMU 和 EFI 加载器。"
                 if ("hk_reims=2" !in args || "gl=1" in args)
                     return "Metal 启动参数不匹配，请检查启动镜像和 EFI 加载器。"
                 native = true

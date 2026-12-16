@@ -174,7 +174,7 @@ def unpack_bootstrap(apk, bootstrap, work):
     (bootstrap / "redwood/etc/rc").write_text("/redwood/bin/reims-probe\n")
 
 
-def add_media_client(work, sdk, mode, out):
+def add_media_client(work, sdk, mode, out, *, step_luma=False):
     image = work / "test.apfs"
     root = work / "media"
     root.mkdir()
@@ -226,7 +226,7 @@ def add_media_client(work, sdk, mode, out):
             plist.write_bytes(plistlib.dumps(dict(Label=label, ProgramArguments=["/redwood/bin/luma-service"],
                 UserName="mobile", StandardErrorPath="/dev/console", StandardOutPath="/dev/console",
                 POSIXSpawnType="Interactive", MachServices={label: True})))
-        build_fixture(archive, sdk, app, renderer_library=library)
+        build_fixture(archive, sdk, app, renderer_library=library, step_luma=step_luma)
         if library:
             with ZipFile(archive) as package:
                 if any(name.endswith((".metallib", ".air")) for name in package.namelist()):

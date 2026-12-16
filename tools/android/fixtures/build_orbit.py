@@ -44,7 +44,7 @@ def icon(size, name="Orbit"):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
 
 
-def build_fixture(output, sdk, name, *, renderer_library=None):
+def build_fixture(output, sdk, name, *, renderer_library=None, step_luma=False):
     here = Path(__file__).resolve().parent
     with TemporaryDirectory() as work:
         bundle = Path(work) / f"Payload/{name}.app"
@@ -65,6 +65,8 @@ def build_fixture(output, sdk, name, *, renderer_library=None):
             frameworks = ["-framework", "Metal", "-framework", "QuartzCore"]
             if renderer_library:
                 frameworks.extend(["-DHK_LUMA_XPC", here.parents[1] / "reims/luma_client.m"])
+                if step_luma:
+                    frameworks.append("-DHK_LUMA_STEP")
             air = Path(work) / "Luma.air"
             subprocess.run(["xcrun", "-sdk", "iphoneos", "metal", "-target", "air64-apple-ios16.5",
                             "-c", here / "Luma.metal", "-o", air], check=True)

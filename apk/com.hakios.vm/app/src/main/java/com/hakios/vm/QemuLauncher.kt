@@ -271,7 +271,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         runIos(state, mode, refreshRate, onStatus, onFrame, onScanout, action)
     }
 
-    internal fun testMetalBoard(widgets: Boolean, action: AppAction?, scratch: File, verify: String?,
+    internal fun testMetalBoard(widgets: Boolean, action: AppAction?, scratch: File, verify: String?, luma: Boolean,
                                 onStatus: (SessionStatus) -> Unit, onScanout: (SharedScanout?) -> Unit): String =
         synchronized(runtimeLock) {
             check(BuildConfig.DEBUG && BuildConfig.METAL_BOARD && available())
@@ -287,7 +287,11 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                     it.writeBytes(verify)
                 }
             }
-            val test = MetalBoardTest(kvm = kvmStatus() == null, widgets = widgets)
+            val fixture = if (luma) {
+                require(!widgets && action == null && verify == null)
+                scratch.resolve("luma.bin").also { require(it.isFile) }
+            } else null
+            val test = MetalBoardTest(kvm = kvmStatus() == null, widgets = widgets, luma = fixture)
             runIos(state, RenderMode.METAL, 60f, onStatus, {}, onScanout, action, boardTest = test)
         }
 
@@ -341,6 +345,11 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             MetalHost.withVm(context, verifySessions = false) { metal ->
                 val result = launch(metal)
                 if (boardTest != null) {
+                    if (boardTest.luma != null) {
+                        for (name in listOf("host.log", "bridge.log")) {
+                            metal.directory.resolve(name).copyTo(directory.resolve("luma-$name"), overwrite = true)
+                        }
+                    }
                     metal.directory.resolve("host.log").useLines { verifyBoardPipelines(it) }
                 }
                 result
@@ -369,6 +378,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         val systemImage = state?.image?.file
         val payload = if (metal != null) "springboard.bin" else if (ios) "ios.bin" else "hello.bin"
         val assets = prepareAssets(directory, payload)
+        val bootImage = boardTest?.luma?.absolutePath ?: "${assets.name}/$payload"
         if (stopped) return "已停止"
         val systemImageBytes = systemImage?.length() ?: 0L
         val mappedDiskBytes = systemDiskMappingBytes(systemImageBytes, Os.sysconf(OsConstants._SC_PAGESIZE))
@@ -388,13 +398,13 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             "-drive", "if=pflash,format=raw,readonly=on,file=${assets.name}/edk2-aarch64-code.fd",
             "-drive", "if=pflash,format=raw,snapshot=on,file=${assets.name}/edk2-arm-vars.fd",
             "-drive", "file=fat:rw:esp,format=raw,if=virtio",
-            "-device", "loader,file=${assets.name}/$payload,addr=0xC8000000,force-raw=on",
+            "-device", "loader,file=$bootImage,addr=0xC8000000,force-raw=on",
             "-device", "ramfb", "-display", "none", "-serial", "file:guest.log",
             "-monitor", "none", "-qmp", "stdio", "-nodefaults", "-no-reboot", "-S")
         if (boardTest != null) {
             check(BuildConfig.DEBUG && metal != null)
             args.addAll(boardTest.arguments)
-            if (boardTest.slowClock) Log.i("HakiOSMetal", "TCG widget test requested a 1/10 guest clock")
+            if (boardTest.slowClock) Log.i("HakiOSMetal", "TCG desktop test requested a 1/10 guest clock")
         }
         if (gpuSocket != null) args.addAll(listOf(
             "-chardev", "socket,id=gpuevent,path=${gpuSocket.name},server=on,wait=off",

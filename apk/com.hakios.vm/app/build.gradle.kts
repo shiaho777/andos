@@ -47,6 +47,10 @@ android {
             isMinifyEnabled = false
         }
     }
+    for (name in listOf("test", "androidTest")) sourceSets.getByName(name).java.srcDir("src/sharedTest/java")
+    metalRuntime.orNull?.resolve("androidTestAssets")?.takeIf { it.isDirectory }?.let {
+        sourceSets.getByName("androidTest").assets.srcDir(it)
+    }
     sourceSets.getByName("main") {
         assets.setSrcDirs(listOf(layout.buildDirectory.dir("generated/avfAssets")))
         java.exclude("**/HakiosHost.java")

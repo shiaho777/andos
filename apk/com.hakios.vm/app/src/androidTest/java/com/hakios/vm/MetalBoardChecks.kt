@@ -12,7 +12,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
-internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, install: Boolean, uninstall: Boolean, launchOrbit: Boolean) {
+internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, install: Boolean, uninstall: Boolean, launchOrbit: Boolean,
+                                             luma: Boolean = false) {
     val ipa = ipaId?.let { id ->
         val library = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
         val item = library.items().single { it.info?.id == id }
@@ -21,7 +22,17 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
     }
     val scratch = Files.createTempDirectory(targetContext.cacheDir.toPath(), "test-board-").toFile()
     try {
-        bootBoard(widgets, ipa, scratch, null)
+        if (luma) {
+            val manifest = targetContext.assets.open("reims/build.json").bufferedReader().use { it.readText() }
+            val digest = org.json.JSONObject(manifest).getJSONObject("sha256").getString("springboard.bin")
+            check(context.assets.open("luma-source.sha256").bufferedReader().use { it.readText() } == digest) {
+                "Luma 测试镜像与主 APK 版本不一致。"
+            }
+            context.assets.open("luma.bin").use { source ->
+                scratch.resolve("luma.bin").outputStream().use { source.copyTo(it) }
+            }
+        }
+        bootBoard(widgets, ipa, scratch, null, luma = luma)
         if (install) {
             val cache = targetContext.cacheDir
             cache.resolve("springboard.png").copyTo(cache.resolve("installed.png"), overwrite = true)
@@ -50,11 +61,13 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
     }
 }
 
-private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch: File, verify: String?, launchOrbit: Boolean = false) {
+private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch: File, verify: String?, launchOrbit: Boolean = false,
+                                      luma: Boolean = false) {
     val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val activity = startActivitySync(intent) as MainActivity
     val launcher = QemuLauncher(targetContext)
     val orbit = if (launchOrbit) OrbitCheck(launcher, targetContext.cacheDir, ipa is SavedAppAction) else null
+    val stream = if (luma) LumaCheck(launcher, targetContext.cacheDir) else null
     val capture = targetContext.cacheDir.resolve("springboard.png")
     capture.delete()
     val ready = AtomicBoolean()
@@ -65,6 +78,10 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
     val widgetPixels = if (widgets) IntArray(563 * 300) else null
     val timeout = thread {
         try {
+            if (stream != null) {
+                stream.waitForResult(ready)
+                return@thread
+            }
             Thread.sleep(if (widgets) 1_200_000 else 900_000)
             launcher.stop()
         } catch (_: InterruptedException) {
@@ -72,7 +89,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
         }
     }
     try {
-        val result = launcher.testMetalBoard(widgets, ipa, scratch, verify, { status ->
+        val result = launcher.testMetalBoard(widgets, ipa, scratch, verify, luma, { status ->
             Log.i("HakiOSMetal", status.text)
             if (status.phase == SessionPhase.READY) ready.set(true)
         }) { frame ->
@@ -84,6 +101,10 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
                         super.setImageBitmap(bitmap)
                         if (bitmap == null || snapshot != null) return
                         frames++
+                        if (stream != null) {
+                            if (stream.observe(bitmap)) snapshot = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                            return
+                        }
                         if (!ready.get()) return
                         if (widgetPixels != null) {
                             widgetFrames = if (hasWidgetContent(bitmap, widgetPixels)) widgetFrames + 1 else 0
@@ -102,6 +123,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
             }
         }
         runOnMainSync { output?.pause() }
+        stream?.verify()
         val image = checkNotNull(snapshot) {
             if (orbit != null) "Orbit 测试停在 ${orbit.step}。$result"
             else if (widgets && ready.get()) "未检测到连续三帧完整小组件，请检查 guest.log 中的扩展启动记录。$result" else result
@@ -151,6 +173,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
         timeout.interrupt()
         runOnMainSync {
             orbit?.stop()
+            stream?.stop()
             output?.pause()
             activity.finish()
         }

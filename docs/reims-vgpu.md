@@ -550,7 +550,7 @@ Metal 命令提交后，驱动按队列和序号登记待写入的 IOSurface，�
 
 探针核对调用者和服务进程号、两个 GPU 客户端及其队列、两种句柄的导入和释放，并确认最后一次应用提交在服务断开后完成。HVF 按星形位置从六次不同的显示刷新中保存 `luma-0.ppm` 至 `luma-5.ppm`。每帧检查 144 个场景和界面采样点、缩放后的 720 个星形像素，并检查移动路径上有没有旧标记。两轮相同场景中，除去星形的旧位置和新位置，其余 1,099,035 个画布像素必须完全一致。收到最后一帧完成通知后再检查 `springboard.ppm`，确保最后的画布保持不变。
 
-此测试使用 HakiOS 客体中的命名 Mach 服务和 iOS 私有接口。六帧显示验证使用 Apple Silicon HVF 客体和 ARM64 Android 模拟器的 Vulkan 宿主。尚未覆盖持续高帧率、多客户端并发或 Android 真机上的跨进程 NSXPC。
+此测试使用 HakiOS 客体中的命名 Mach 服务和 iOS 私有接口。上述命令使用 Apple Silicon HVF 客体和 ARM64 Android 模拟器的 Vulkan 宿主。也可以在 [Android 本机运行 QEMU 和 Vulkan 宿主](android-metal.md#在-android-本机验证跨进程-metal-显示)，用虚拟触屏逐帧切换场景。尚未覆盖持续高帧率、多客户端并发或 Android 真机上的跨进程 NSXPC。
 
 ## 跨进程 Metal 共享事件
 

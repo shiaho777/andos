@@ -119,6 +119,14 @@ static UIColor *ink(unsigned rgb)
 - (void)render:(UIButton *)selected
 {
 #ifdef HK_LUMA_XPC
+#ifdef HK_LUMA_STEP
+    if (_stream) {
+        if (selected.tag != lumaScene(_finalScene, _frames - _frame)) return;
+        selected.enabled = NO;
+        [self draw:selected];
+        return;
+    }
+#endif
     [self startStream:(uint32_t)selected.tag frames:1];
 #else
     [self draw:selected];
@@ -189,10 +197,15 @@ static UIColor *ink(unsigned rgb)
 #ifdef HK_LUMA_XPC
             if (ok && ++self->_frame < self->_frames) {
                 self->_status.text = [NSString stringWithFormat:@"Frame %u of %u", self->_frame, self->_frames];
+#ifdef HK_LUMA_STEP
+                uint32_t next = lumaScene(self->_finalScene, self->_frames - self->_frame);
+                self->_times[next].enabled = YES;
+#else
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
                     uint32_t next = lumaScene(self->_finalScene, self->_frames - self->_frame);
                     [self draw:self->_times[next]];
                 });
+#endif
                 return;
             }
 #endif

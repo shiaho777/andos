@@ -18,7 +18,11 @@ ENTRY = struct.Struct("<16sII")
 
 
 def read_payload(apk, asset, *wanted):
-    data = memoryview(apk.read(asset))
+    return parse_payload(apk.read(asset), asset, *wanted)
+
+
+def parse_payload(source, asset, *wanted):
+    data = memoryview(source)
     if len(data) < HEADER.size:
         raise ValueError(f"{asset}: missing XNUP header")
     magic, body_size = HEADER.unpack_from(data)

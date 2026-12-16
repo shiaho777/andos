@@ -72,7 +72,7 @@ class LayerReplayTest : Instrumentation() {
         launcherChecks = arguments?.getString("launcher") == "true"
         immersiveChecks = arguments?.getString("immersive") == "true"
         softwareChecks = arguments?.getString("software") == "true"
-        metalChecks = arguments?.getString("metal")?.also { require(it in listOf("true", "unsupported", "cache", "guest", "springboard", "widgets")) }
+        metalChecks = arguments?.getString("metal")?.also { require(it in listOf("true", "unsupported", "cache", "guest", "springboard", "widgets", "luma")) }
         ipaId = arguments?.getString("ipa")?.also { require(metalChecks == "springboard" || metalChecks == "widgets") }
         installIpa = arguments?.getString("installIpa") == "true"
         if (installIpa) require(ipaId != null)
@@ -117,6 +117,7 @@ class LayerReplayTest : Instrumentation() {
                 launcherChecks -> "verifyLauncherChecks"
                 immersiveChecks -> "verifyImmersive"
                 softwareChecks -> "verifySoftwareScanout"
+                metalChecks == "luma" -> "verifyMetalLuma"
                 metalChecks == "springboard" -> "verifyMetalBoard"
                 metalChecks == "widgets" -> "verifyMetalWidgets"
                 metalChecks == "cache" -> "verifyMetalCache"
@@ -162,6 +163,7 @@ class LayerReplayTest : Instrumentation() {
                     check(failure is UnsupportedMetalDevice) { "Expected Vulkan device rejection, got $failure" }
                     verifySoftwareScanout()
                 }
+                metalChecks == "luma" -> verifyMetalBoard(false, null, false, false, false, luma = true)
                 metalChecks == "springboard" || metalChecks == "widgets" ->
                     verifyMetalBoard(metalChecks == "widgets", ipaId, installIpa, uninstallIpa, launchOrbit)
                 metalChecks == "guest" -> repeat(2) {
@@ -187,6 +189,7 @@ class LayerReplayTest : Instrumentation() {
                 launchOrbit -> "Orbit icon and scheduled launches, UIKit rendering and touch after restart passed"
                 uninstallIpa -> "IPA installation, restored inventory, uninstall and saved removal passed"
                 installIpa -> "IPA installation, save and registration after restart passed"
+                metalChecks == "luma" -> "Luma NSXPC six-frame Metal display and save passed"
                 metalChecks == "springboard" -> "SpringBoard Metal display and save passed"
                 metalChecks == "widgets" -> "SpringBoard Weather, Calendar and save passed"
                 metalChecks == "guest" -> "iOS Metal queue, Vulkan readback and restart passed"

@@ -3,14 +3,32 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
 
-from probe import APFS, GRAPHICS, HERE, ROOT, SOURCES, build_guest, compile_host, prepare, run, unpack_bootstrap
+from probe import (APFS, GRAPHICS, HERE, HVF, ROOT, SOURCES, add_media_client, build_guest,
+                   compile_host, prepare, run, unpack_bootstrap)
 
 TARGET = "aarch64-linux-android"
 RUST = "1.99.0"
+
+
+def build_luma_test(work, board, sdk, output):
+    parse = runpy.run_path(str(HVF / "apk-smoke.py"))["parse_payload"]
+    source = board.read_bytes()
+    kernel, ramdisk, cmdline = parse(source, board.name, b"kernel", b"ramdisk", b"cmdline")
+    if not bytes(cmdline).endswith(b"\0"):
+        raise ValueError("Invalid SpringBoard command line")
+    work.mkdir()
+    (work / "kernel").write_bytes(kernel)
+    (work / "test.apfs").write_bytes(ramdisk)
+    add_media_client(work, sdk, "luma-xpc", work, step_luma=True)
+    output.mkdir()
+    run("python3", ROOT / "xnuloader/mkpayload.py", "-o", output / "luma.bin",
+        f"kernel={work / 'kernel'}", f"ramdisk={work / 'test.apfs'}", "--cmdline", bytes(cmdline[:-1]).decode())
+    (output / "luma-source.sha256").write_text(hashlib.sha256(source).hexdigest())
 
 
 def build_backend(work, reims, llvm, libs):
@@ -103,6 +121,8 @@ def build(work, args):
             run("bash", ROOT / "userland/build-disk-boot.sh", board, args.springboard_root, args.guest_kernel,
                 "", "", "4", bootstrap / "redwood/lib/Extensions/reims-graphics.bundle")
             artifacts.append(board)
+            if args.luma_test:
+                build_luma_test(work / "luma", board, args.sdk16, work / "runtime/androidTestAssets")
     metadata = {
         "sources": {repo: rev for repo, (rev, _) in SOURCES.items()},
         "rust": RUST,
@@ -129,8 +149,11 @@ def main():
     parser.add_argument("--guest-kernel", type=Path, help="XNU kernel with the native Reims client")
     parser.add_argument("--guest-apk", type=Path, help="Source of the HakiOS bootstrap for the guest check")
     parser.add_argument("--springboard-root", type=Path, help="Include a Metal boot image built from a SHARE=1 userland")
+    parser.add_argument("--luma-test", action="store_true", help="Build a six-frame NSXPC payload for the Android test APK")
     parser.add_argument("--sdk16", type=Path, default=ROOT / "xnu-deps/theos-mac/sdks/iPhoneOS16.5.sdk")
     args = parser.parse_args()
+    if args.luma_test and not args.springboard_root:
+        parser.error("--luma-test requires --springboard-root")
     if args.springboard_root and (not args.guest_kernel or not (args.springboard_root / "LaunchDaemons/com.apple.backboardd.plist").is_file()):
         parser.error("--springboard-root requires an iOS userland and --guest-kernel")
     if bool(args.guest_kernel) != bool(args.guest_apk):

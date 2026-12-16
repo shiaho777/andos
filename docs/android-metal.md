@@ -158,7 +158,7 @@ QEMU 与 Android Vulkan 宿主在同一台设备上运行。加载器从 `opt/ha
 
 ### 在调试构建中验证桌面
 
-安装下节的两个调试 APK，导入新版系统盘后执行。测试启动完整的 iOS 服务，连接临时数据盘，结束时删除该盘。设备不提供 KVM 时，只有测试入口可使用 TCG，首次启动可能需要数分钟。`springboard` 检查桌面显示和保存，最多等待 15 分钟。两种桌面测试都会检查 iOS 的保存应答和完整宿主日志。缺少启动记录或出现 `pipeline refused:` 都会使测试失败。
+按[验证](#验证)一节安装两个调试 APK，导入新版系统盘后执行。测试启动完整的 iOS 服务，连接临时数据盘，结束时删除该盘。设备不提供 KVM 时，只有测试入口可使用 TCG，首次启动可能需要数分钟。`springboard` 检查桌面显示和保存，最多等待 15 分钟。桌面测试都会检查 iOS 的保存应答和完整宿主日志。缺少启动记录或出现 `pipeline refused:` 都会使测试失败。
 
 ```sh
 adb shell am instrument -w -r -e metal springboard com.hakios.vm.test/com.hakios.vm.LayerReplayTest
@@ -169,6 +169,28 @@ adb logcat -d -s HakiOS:I HakiOSMetal:I
 将命令中的 `-e metal springboard` 换成 `-e metal widgets` 可验证小组件，最多等待 20 分钟。此测试针对首次启动的 563 × 1218 浅色桌面，先定位日历卡片，再检查日期、日程、天气背景和文字的像素特征。连续三帧符合条件才会截图并请求保存。测试还会检查 `chronod` 创建显示表面的记录和小组件异常退出记录。实际文字内容仍需结合截图人工判断。
 
 使用同一调试构建对照两份系统盘，旧盘中 SiriUICore 的六个管线描述符都缺少顶点和片段函数。加入 `System/Library/PrivateFrameworks/SiriUICore.framework/default.metallib` 后，宿主接受了这些请求。[宿主日志补丁](../tools/reims/pipeline-label.patch)会在没有片段函数名时依次尝试管线标签和顶点函数名，便于定位类似问题。
+
+### 在 Android 本机验证跨进程 Metal 显示
+
+按[客体自检](#构建-android-本机的客体自检)的步骤构建，在 `build_host.py` 的 `--guest-kernel` 和 `--guest-apk` 参数后加上 `--springboard-root "$PWD/userland/root" --luma-test`。使用当前 XNU 内核和 iOS 16.5 SDK。构建工具从同一份 SpringBoard 启动镜像生成带 Luma 和按需渲染服务的测试镜像，沿用内核和启动参数。只有 Android 测试 APK 包含 `luma.bin`。测试启动前会核对主 APK 中 SpringBoard 镜像的 SHA-256 记录，两个 APK 需配套安装。
+
+导入系统盘后运行以下命令。QEMU 和 Vulkan 宿主都在 Android 内运行。测试使用临时数据盘，最多等待 20 分钟。
+
+```sh
+adb shell am instrument -w -r -e metal luma com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+for i in 0 1 2 3 4 5; do
+  adb exec-out run-as com.hakios.vm cat "cache/luma-$i.png" > "luma-$i.png"
+done
+for log in guest.log luma-bridge.log luma-host.log; do
+  adb exec-out run-as com.hakios.vm cat "cache/qemu/$log" > "$log"
+done
+```
+
+[Luma](../tools/android/fixtures/Luma.m) 启动时先显示黎明。Android 在画面中找到窗口背景、天空和星形后，通过虚拟触屏依次点选 Night、Sunset、Dawn、Night 和 Sunset。每次点击都要等到上一帧显示后才会发出，避免启动动画遮住中间帧。应用和渲染服务通过 NSXPC 共享一张纹理和一个事件。服务在后五帧绘制前逐次回读应用写入的星形，最后一帧由应用在服务退出后完成。
+
+[显示检查](../apk/com.hakios.vm/app/src/sharedTest/java/com/hakios/vm/LumaEvidence.kt)按顺序识别 Android 收到的六帧 563 × 1218 图像，逐帧检查场景颜色和星形的 180 个像素。两轮相同场景中，除去星形的新旧位置，502 × 547 画布上的其余像素必须一致。测试还会核对两个 GPU 客户端、纹理和事件的导入与释放记录、五次回读及保存应答。
+
+在 API 35 ARM64 模拟器上，双核 TCG 与 Android Vulkan 宿主完成了一次 iOS 16.5 冷启动测试。客体记录了五次按下和松开，Android 依次捕获星形中心横坐标为 222、192、162、132、102、72 的六帧。退出时收到 `apk-state: saved`，测试前后系统盘摘要一致。日志中的两次 `PBGRAXm_A2Xghfc` 加载失败对应[通用 BGRA8 管线缓存未命中](reims-vgpu.md#bgra8-首次绘制)。本次使用慢速客体时钟，未验证 KVM 真机或持续帧率。
 
 ### 天气和日历小组件
 
@@ -186,9 +208,9 @@ Metal 桌面启动镜像为 `backboardd` 设置 `CA_DISABLE_DIRTY_REGIONS=1`，�
 
 在 Apple M4 Pro 的 API 35 ARM64 Android 模拟器上，双核 TCG 运行 iOS 16.5 约 215 秒后进入桌面。`springboard` 测试收到 35 帧，临时数据盘保存了 11,092 个条目，客体返回 `apk-state: saved`。测试未重新挂载数据盘验证恢复。
 
-### 无 KVM 时的小组件测试时钟
+### 无 KVM 时的桌面测试时钟
 
-双核 TCG 同时启动多个扩展时，iOS 的 launchd 可能在约 5 秒后终止尚未完成注册的扩展，日志中会出现 `killing extension hanging on launch`。Android 的 `-e metal widgets` 测试在没有 KVM 时使用慢速客体时钟，给扩展留出足够的模拟执行时间。Android 仍按自身时钟执行 20 分钟上限和保存检查。常规启动、`springboard`、计算自检、KVM 和 HVF 均保持原来的时钟。
+双核 TCG 同时启动多个扩展时，iOS 的 launchd 可能在约 5 秒后终止尚未完成注册的扩展，日志中会出现 `killing extension hanging on launch`。Android 的 `-e metal widgets` 和 `-e metal luma` 测试在没有 KVM 时使用慢速客体时钟，给扩展和前台应用留出足够的模拟执行时间。Android 仍按自身时钟执行 20 分钟上限和保存检查。常规启动、`springboard`、计算自检、KVM 和 HVF 均保持原来的时钟。
 
 测试通过 QEMU 的 `opt/hakios/tcg-widget-clock` 请求慢速时钟。对本项目使用的 62.5 MHz 虚拟计数器，EFI 加载器向 XNU 提供 625 MHz 的时间基准。每个客体秒约对应 10 个 Android 秒，动画、系统计时和服务等待都会变慢。启动器会核对加载器的 `TCG widget clock: timebase 625000000 Hz` 记录，配置不匹配时报告错误。此模式只用于验证功能，不能据此评估启动性能、时钟同步或真机表现。
 
