@@ -127,6 +127,14 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             AppCache.clear(disk, app, storage, request, image::checkUnchanged)
         }
 
+    internal fun inspectRestore(app: SavedApp, storage: SaveStorage, request: InstallRequest) =
+        withSavedApp(app, request) { disk, image ->
+            AppDataRestore.prepare(disk, app, storage, request).also { image.checkUnchanged() }
+        }
+
+    internal fun restoreData(restore: AppDataRestore, request: InstallRequest) =
+        withSavedApp(restore.app, request) { disk, image -> restore.save(disk, request, image::checkUnchanged) }
+
     internal fun inspectReset(app: SavedApp, storage: SaveStorage, request: InstallRequest) =
         withSavedApp(app, request) { disk, image ->
             AppDataReset.prepare(disk, app, storage, request).also { image.checkUnchanged() }

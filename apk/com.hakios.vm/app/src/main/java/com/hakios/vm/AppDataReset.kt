@@ -14,10 +14,6 @@ internal class AppDataReset private constructor(
     }
 
     companion object {
-        private const val METADATA = ".com.apple.mobile_container_manager.metadata.plist"
-        private val directories = listOf("Documents", "Library", "Library/Preferences", "Library/Caches", "SystemData", "tmp")
-            .associateBy(SavedTree::key)
-
         fun prepare(disk: File, app: SavedApp, storage: SaveStorage, request: InstallRequest): AppDataReset {
             checkNotNull(storage[app].data) { "无法确认应用数据目录。" }
             val (head, root) = SavedApps.documentTarget(disk, app, request)
@@ -33,17 +29,7 @@ internal class AppDataReset private constructor(
             var folders = 0
             var links = 0
             var bytes = 0L
-            SavedTree.visit(disk, head, root, request) { record ->
-                val path = record.name.substring(root.length + 1)
-                if (path == METADATA) {
-                    check(record.kind == 2) { "应用容器标识异常。" }
-                    return@visit
-                }
-                val directory = directories[SavedTree.key(path)]
-                if (directory != null) {
-                    check(path == directory && (record.kind == 1 || record.kind == 5)) { "应用基础目录异常。" }
-                    return@visit
-                }
+            SavedTree.privateData(disk, head, root, request, keepBase = true) { record ->
                 when (record.kind) {
                     1 -> folders++
                     2 -> {

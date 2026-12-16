@@ -366,6 +366,30 @@ class IpaActivity : Activity() {
         show(builder)
     }
 
+    private fun inspectRestore(app: SavedApp, storage: SaveStorage) {
+        runJob("正在校验两代存档和应用数据…", true, { request ->
+            QemuLauncher(this).inspectRestore(app, storage, request)
+        }) { restore ->
+            fun summary(data: AppDataRestore.Contents) =
+                "${data.files} 个文件（${size(data.bytes)}）、${data.folders} 个文件夹、${data.links} 个链接"
+            val source = app.generation - 1
+            show(AlertDialog.Builder(this).setTitle("恢复「${app.info.name}」的私有数据？")
+                .setMessage("${app.info.id}\n${app.info.versionText}\n\n" +
+                    "当前第 ${app.generation} 代 · ${summary(restore.current)}\n" +
+                    "恢复第 $source 代 · ${summary(restore.source)}\n\n" +
+                    "此应用的文档、设置、缓存及其他私有数据将被替换。仅当前存在的文件会被删除。应用本身、其他应用、共享目录和钥匙串保持当前状态。\n\n" +
+                    "新存档会覆盖整个第 $source 代，其他应用将无法再从该代恢复。当前第 ${app.generation} 代会保留。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认恢复") { _, _ ->
+                    runJob("正在恢复应用数据并校验新存档…", true, { request ->
+                        QemuLauncher(this).restoreData(restore, request)
+                    }) {
+                        installed("已恢复「${app.info.name}」第 $source 代的私有数据，下次启动 iOS 时生效。已安排的操作需重新选择。")
+                    }
+                })
+        }
+    }
+
     private fun inspectReset(app: SavedApp, storage: SaveStorage) {
         runJob("正在核对应用私有数据…", true, { request ->
             QemuLauncher(this).inspectReset(app, storage, request)
@@ -457,6 +481,9 @@ class IpaActivity : Activity() {
             card.addView(action("下次启动时打开", true) { selectApp(AppOperation.OPEN) }, row(10))
             card.addView(action("导出文档") { exportDocuments(app) }, row(6))
             card.addView(action("导入文档") { chooseDocuments(app) }, row(6))
+            if (storage != null && storage.generation > 1 && storage[app].data != null) {
+                card.addView(action("从上一代恢复数据") { inspectRestore(app, storage) }, row(6))
+            }
             files[info.id]?.let { file ->
                 val local = checkNotNull(file.info)
                 local.compatibilityNote?.let { card.addView(label("本地包 · $it", 14f, 0xffffcc8a.toInt()), row(8)) }

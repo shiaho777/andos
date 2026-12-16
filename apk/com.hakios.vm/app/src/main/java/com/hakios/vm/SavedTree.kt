@@ -5,6 +5,27 @@ import java.text.Normalizer
 import java.util.Locale
 
 internal object SavedTree {
+    private const val METADATA = ".com.apple.mobile_container_manager.metadata.plist"
+    private val directories = listOf("Documents", "Library", "Library/Preferences", "Library/Caches", "SystemData", "tmp")
+        .associateBy(SavedTree::key)
+
+    fun privateData(disk: File, head: SavedApps.Header, root: String, request: InstallRequest,
+                    keepBase: Boolean = false, action: (SavedApps.Record) -> Unit) {
+        visit(disk, head, root, request) { record ->
+            val path = record.name.substring(root.length + 1)
+            if (path == METADATA) {
+                check(record.kind == 2) { "应用容器标识异常。" }
+                return@visit
+            }
+            val directory = directories[key(path)]
+            if (directory != null) {
+                check(path == directory && (record.kind == 1 || record.kind == 5)) { "应用基础目录异常。" }
+                if (keepBase) return@visit
+            }
+            action(record)
+        }
+    }
+
     fun key(path: String) = Normalizer.normalize(path, Normalizer.Form.NFD).uppercase(Locale.ROOT)
 
     fun visit(disk: File, head: SavedApps.Header, root: String, request: InstallRequest,

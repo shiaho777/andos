@@ -701,4 +701,198 @@ class SavedAppsTest {
         }
         assertArrayEquals("old".toByteArray(), documents()["Documents/Orbit.txt"])
     }
+
+    private fun restore(request: InstallRequest = InstallRequest()): AppDataRestore {
+        val current = inventory()
+        return AppDataRestore.prepare(state.disk, current.apps.single(), current.storage!!, request)
+    }
+
+    private fun rawEntries(storage: SaveStorage): List<Pair<String, List<Byte>>> {
+        val result = mutableListOf<Pair<String, List<Byte>>>()
+        RandomAccessFile(state.disk, "r").use { file ->
+            SavedApps.visit(state.disk, storage.head, InstallRequest()) {
+                val length = SaveEditor.aligned(it.data + it.size) - it.start
+                result.add(it.name to file.readFullyAt(storage.head.offset + it.start, length.toInt()).asList())
+            }
+        }
+        return result
+    }
+
+    @Test fun restoresResetDataAndRetainsBothTheCurrentAndTheRecoveredGeneration() {
+        resetSave()
+        val original = rawEntries(inventory().storage!!)
+        prepareReset().save(state.disk, InstallRequest())
+        val reset = inventory().storage!!
+        val empty = rawEntries(reset)
+        val recovery = restore()
+        assertEquals(0, recovery.current.files)
+        assertEquals(6, recovery.source.files)
+        assertEquals(70516L, recovery.source.bytes)
+        assertEquals(1, recovery.source.links)
+        assertEquals(9, recovery.source.folders)
+        assertEquals(reset.head, inventory().storage!!.head)
+        recovery.save(state.disk, InstallRequest())
+        val restored = inventory().storage!!
+        assertEquals(3L, restored.generation)
+        assertEquals(empty, rawEntries(reset))
+        fun selected(records: List<Pair<String, List<Byte>>>) =
+            records.filter { it.first.startsWith("$root/") && it.first != owner(root).first }
+        assertEquals(selected(original), selected(rawEntries(restored)))
+        assertArrayEquals(byteArrayOf(7), documents()["Documents/notes/diary"])
+        val reverse = restore()
+        assertEquals(recovery.current.digest, reverse.source.digest)
+        assertEquals(recovery.source.digest, reverse.current.digest)
+        reverse.save(state.disk, InstallRequest())
+        assertEquals(4L, inventory().storage!!.generation)
+        assertEquals(recovery.current.digest, restore().current.digest)
+        assertEquals(recovery.source.digest, restore().source.digest)
+    }
+
+    @Test fun restoreKeepsCurrentBuildFilesOtherAppsSystemAndContainerIdentity() {
+        val program = path.substringBeforeLast('/') + "/Orbit"
+        val library = "$other/Library/db"
+        val meta = owner(root)
+        fun write(gen: Long, value: Byte) {
+            val dirs = generateSequence("$root/Documents") { it.substringBeforeLast('/', "").ifEmpty { null } }
+                .toList().reversed()
+            val files = dirs.map { it to byteArrayOf() } + listOf(
+                path to info(), program to byteArrayOf(value), owner(other, "org.other"),
+                meta.first to meta.second + ByteArray(value.toInt()) { 32 },
+                library to byteArrayOf(value), "mobile/global" to byteArrayOf(value),
+                "$root/Documents/test" to byteArrayOf(value), "$root/generation-$gen" to byteArrayOf()
+            )
+            save(gen, *files.toTypedArray(), kinds = dirs.associateWith { 1 }, times = dirs.reversed())
+        }
+        write(2, 1)
+        val before = rawEntries(inventory().storage!!)
+        write(3, 2)
+        val current = rawEntries(inventory().storage!!)
+        val restore = restore()
+        assertEquals(restore.current.bytes, restore.source.bytes)
+        restore.save(state.disk, InstallRequest())
+        val restored = rawEntries(inventory().storage!!)
+        fun isPrivate(name: String) = name.startsWith("$root/") && name != meta.first
+        assertEquals(before.filter { isPrivate(it.first) }, restored.filter { isPrivate(it.first) })
+        assertEquals(current.filterNot { isPrivate(it.first) }, restored.filterNot { isPrivate(it.first) })
+        assertEquals(4L, apps().single().generation)
+    }
+
+    @Test fun restoreCanUndoDocumentReplacementAndCacheClearing() {
+        resetSave()
+        val original = inventory().storage!!
+        val zip = archive("Documents/notes/diary" to byteArrayOf(8), "Documents/new" to byteArrayOf(2))
+        review(zip).use { it.save(state.disk, InstallRequest()) }
+        assertArrayEquals(byteArrayOf(8), documents()["Documents/notes/diary"])
+        restore().save(state.disk, InstallRequest())
+        assertArrayEquals(byteArrayOf(7), documents()["Documents/notes/diary"])
+        assertFalse("Documents/new" in documents())
+        val current = inventory()
+        AppCache.clear(state.disk, current.apps.single(), current.storage!!, InstallRequest())
+        assertEquals(0L, inventory().storage!![apps().single()].data!!.caches)
+        restore().save(state.disk, InstallRequest())
+        assertEquals(original.used, inventory().storage!!.used)
+        assertEquals(512L, inventory().storage!![apps().single()].data!!.caches)
+    }
+
+    @Test fun refusesMissingCorruptNonconsecutiveAndIdenticalSources() {
+        fun reject() {
+            val before = inventory().storage!!.head
+            assertThrows(IllegalStateException::class.java) { restore() }
+            assertEquals(before, inventory().storage!!.head)
+        }
+        resetSave()
+        reject()
+        resetSave(generation = 2)
+        reject()
+        resetSave(generation = 4, note = 9)
+        reject()
+        documentSave(gen = 3, invalid = true)
+        reject()
+        resetSave(generation = 3)
+        val source = restore()
+        RandomAccessFile(state.disk, "rw").use { file ->
+            file.seek(4096 + 52)
+            file.writeInt(0)
+        }
+        reject()
+        assertThrows(IllegalStateException::class.java) { source.save(state.disk, InstallRequest()) }
+    }
+
+    @Test fun previousAppMustMatchVersionInstallationAndUniqueDataDirectory() {
+        resetSave(generation = 2, note = 9)
+        fun reject(vararg records: Pair<String, ByteArray>) {
+            save(1, *records)
+            assertThrows(IllegalStateException::class.java) { restore() }
+            assertEquals(2L, apps().single().generation)
+        }
+        reject(owner(root))
+        reject(path to info("org.other"), owner(root))
+        reject(path to info().decodeToString().replace("2.0", "1.0").toByteArray(), owner(root))
+        reject(path.replace(uuid, root.substringAfterLast('/')) to info(), owner(root))
+        reject(path to info(), owner(other))
+        reject(path to info(), owner(root), owner(other))
+        reject(path to info(), owner(root), owner(root))
+        reject(path to info(), path to info(), owner(root))
+        resetSave(1, extra = listOf(path.replace("Orbit.app", "Other.app") to info("org.other")))
+        assertThrows(IllegalStateException::class.java) { restore() }
+    }
+
+    @Test fun checksUnsafeRecordsAndHardLinksInBothGenerations() {
+        val external = "$other/Documents/copy"
+        for (gen in 1L..2L) {
+            resetSave(3 - gen, note = 9)
+            fun reject() {
+                assertThrows(IllegalStateException::class.java) { restore() }
+            }
+            resetSave(gen, flags = mapOf("$root/Library/Preferences/settings" to 2))
+            reject()
+            resetSave(gen, kinds = mapOf("$root/Documents" to 3))
+            reject()
+            resetSave(gen, extra = listOf("$root/link/file" to byteArrayOf(1)))
+            reject()
+            resetSave(gen, extra = listOf("$root/../other" to byteArrayOf(1)))
+            reject()
+            resetSave(gen, kinds = mapOf("$root/link" to 4))
+            reject()
+            resetSave(gen, extra = listOf(external to "$root/.local".toByteArray()), kinds = mapOf(external to 4))
+            reject()
+        }
+    }
+
+    @Test fun restoreRechecksBothSlotsAndPreservesThemOnCancellationOrImageChange() {
+        resetSave()
+        resetSave(2, note = 9)
+        val prior = restore()
+        resetSave(1, note = 3)
+        assertThrows(IllegalStateException::class.java) { prior.save(state.disk, InstallRequest()) }
+        val stale = restore()
+        resetSave(2, note = 8)
+        assertThrows(IllegalStateException::class.java) { stale.save(state.disk, InstallRequest()) }
+        val review = restore()
+        val request = InstallRequest()
+        assertThrows(InterruptedIOException::class.java) { review.save(state.disk, request) { request.cancel() } }
+        assertThrows(InterruptedIOException::class.java) { restore(InstallRequest().apply { cancel() }) }
+        assertThrows(IllegalStateException::class.java) { review.save(state.disk, InstallRequest()) { error("changed") } }
+        assertEquals(review.current, restore().current)
+        assertEquals(review.source, restore().source)
+        assertFalse(folder.root.listFiles()!!.any { it.extension == "part" })
+        review.save(state.disk, InstallRequest())
+        assertThrows(IllegalStateException::class.java) { review.save(state.disk, InstallRequest()) }
+    }
+
+    @Test fun refusesToOverwriteAnExternallyReplacedDiskDuringRestore() {
+        resetSave()
+        prepareReset().save(state.disk, InstallRequest())
+        val recovery = restore()
+        val old = folder.root.resolve("original.state")
+        assertThrows(IllegalStateException::class.java) {
+            recovery.save(state.disk, InstallRequest()) {
+                check(state.disk.renameTo(old))
+                state.disk.writeText("replacement")
+            }
+        }
+        assertEquals("replacement", state.disk.readText())
+        assertEquals(2L, SavedApps.read(old, image.sha256) { false }.single().generation)
+        assertFalse(folder.root.listFiles()!!.any { it.extension == "part" })
+    }
 }

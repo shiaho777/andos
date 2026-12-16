@@ -61,16 +61,50 @@ internal object SavedApps {
 
     fun documentTarget(disk: File, app: SavedApp, request: InstallRequest): Pair<Header, String> {
         val current = checkNotNull(snapshot(disk, app.image, true) { request.cancelled }) { "没有可用的 iOS 存档。" }
-        check(AppInventory(app.image, current.apps).find(app.info.id) == app) { "应用或存档已变化，请重新选择。" }
-        val roots = current.owners.filterValues { it.equals(app.info.id, ignoreCase = true) }
+        return current.head to current.root(app, "应用或存档已变化，请重新选择。")
+    }
+
+    private fun Snapshot.root(app: SavedApp, mismatch: String): String {
+        check(AppInventory(app.image, apps).find(app.info.id) == app) { mismatch }
+        check(apps.count { it.container.equals(app.container, true) } == 1) { "无法唯一确认应用安装目录。" }
+        val roots = owners.filterValues { it.equals(app.info.id, ignoreCase = true) }
         val root = roots.keys.singleOrNull()
         check(root != null && roots[root] == app.info.id) { "无法唯一确认该应用的数据目录。" }
-        return current.head to root
+        return root
+    }
+
+    fun previousData(disk: File, app: SavedApp, current: Header, root: String, request: InstallRequest): Header {
+        val reason = "没有可校验的上一代存档。"
+        check(current.generation > 1 && current.generation == app.generation) { reason }
+        val head = checkNotNull(headers(disk).singleOrNull {
+            it.offset != current.offset && it.generation == current.generation - 1
+        }) { reason }
+        val prior = try {
+            scan(disk, head, app.image, { request.cancelled }, true)
+        } catch (_: IllegalArgumentException) {
+            error(reason)
+        }
+        val directory = prior.root(app.copy(generation = head.generation), "上一代没有相同版本和安装目录的应用。")
+        check(directory == root) { "应用数据目录已变更，无法恢复。" }
+        return head
     }
 
     private fun snapshot(disk: File, image: String, owners: Boolean, measure: Boolean = false,
                          cancelled: () -> Boolean): Snapshot? {
         if (!disk.exists()) return null
+        val headers = headers(disk)
+        for (header in headers.sortedByDescending { it.generation }) {
+            try {
+                return scan(disk, header, image, cancelled, owners, counter = if (measure) StorageCounter() else null)
+            } catch (_: IllegalArgumentException) {
+                continue
+            }
+        }
+        check(headers.isEmpty()) { "没有可校验的 iOS 存档，请检查数据盘。" }
+        return null
+    }
+
+    private fun headers(disk: File): List<Header> {
         check(disk.length() == BLOCK + 2 * SLOT) { "iOS 数据盘大小无效。" }
         var populated = false
         val headers = disk.inputStream().use { input ->
@@ -92,15 +126,8 @@ internal object SavedApps {
                 Header(offset + BLOCK, data.getLong(16), size, entries, data.getInt(48))
             }
         }
-        for (header in headers.sortedByDescending { it.generation }) {
-            try {
-                return scan(disk, header, image, cancelled, owners, counter = if (measure) StorageCounter() else null)
-            } catch (_: IllegalArgumentException) {
-                continue
-            }
-        }
-        check(!populated) { "没有可校验的 iOS 存档，请检查数据盘。" }
-        return null
+        check(!populated || headers.isNotEmpty()) { "没有可校验的 iOS 存档，请检查数据盘。" }
+        return headers
     }
 
     fun visit(disk: File, head: Header, request: InstallRequest, visitor: (Record) -> Unit) {

@@ -6,6 +6,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.zip.CRC32
 
 internal class SaveEditor private constructor(
@@ -49,6 +50,15 @@ internal class SaveEditor private constructor(
     }
 
     private fun keepUntil(offset: Long) = copy(head.offset + offset - input.filePointer, true)
+
+    fun insert(before: Long, previous: SavedApps.Header, record: SavedApps.Record) {
+        keepUntil(before)
+        val cursor = input.filePointer
+        input.seek(previous.offset + record.start)
+        copy(aligned(record.data + record.size) - record.start, true)
+        input.seek(cursor)
+        records++
+    }
 
     fun remove(old: SavedApps.Record) {
         check(old.kind in 1..5)
@@ -106,8 +116,11 @@ internal class SaveEditor private constructor(
         fun aligned(n: Long) = (n + 7) and -8L
 
         fun update(disk: File, app: SavedApp, head: SavedApps.Header, request: InstallRequest,
-                   checkImage: () -> Unit, edit: SaveEditor.(String) -> Unit) {
+                   checkImage: () -> Unit, verify: (File, SavedApps.Header, String) -> Unit = { _, _, _ -> },
+                   edit: SaveEditor.(String) -> Unit) {
             check(head.generation in 1 until Long.MAX_VALUE) { "存档代数无效。" }
+            fun attributes() = Files.readAttributes(disk.toPath(), BasicFileAttributes::class.java)
+            val original = attributes()
             val (current, root) = SavedApps.documentTarget(disk, app, request)
             check(current == head) { "存档已变化，请重新选择应用。" }
             val stage = disk.resolveSibling(disk.name + ".documents.part")
@@ -123,8 +136,13 @@ internal class SaveEditor private constructor(
                     }
                 }
                 val next = app.copy(generation = app.generation + 1)
-                check(SavedApps.documentTarget(stage, next, request).second == root) { "新存档校验失败。" }
+                val (written, directory) = SavedApps.documentTarget(stage, next, request)
+                check(directory == root) { "新存档校验失败。" }
+                verify(stage, written, root)
                 checkImage()
+                val latest = attributes()
+                check(latest.fileKey() == original.fileKey() && latest.size() == original.size() &&
+                    latest.lastModifiedTime() == original.lastModifiedTime()) { "iOS 数据盘已变化，请重新选择应用。" }
                 request.commit()
                 Files.move(stage.toPath(), disk.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } finally {
