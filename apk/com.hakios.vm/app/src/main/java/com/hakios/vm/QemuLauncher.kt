@@ -540,6 +540,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
 
     internal class MetalGuestTest(val image: java.io.InputStream,
                                   val capture: ((SharedScanout) -> Bitmap)? = null,
+                                  val sample: ((SharedScanout) -> Unit)? = null,
                                   val observe: ((String) -> Unit)? = null)
 
     internal fun verifyMetalGuest(test: MetalGuestTest? = null, onPanel: (Bitmap) -> Unit = {}): String = synchronized(runtimeLock) {
@@ -608,11 +609,16 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             attachMetal(qmp, metal)
             ram.unlink()
             qmp.command("cont")
+            var scanout: SharedScanout? = null
             while (!stopped && vm.isAlive && metal.failure() == null) {
                 metal.control.poll()
                 if (serial.isFile) {
                     val text = serial.readText()
                     test?.observe?.invoke(text)
+                    test?.sample?.let { sample ->
+                        if (scanout == null) scanout = ram.map(text)
+                        scanout?.let(sample)
+                    }
                     if ("=== init: done ===" in text || "panic(" in text) break
                 }
                 Thread.sleep(100)
@@ -622,7 +628,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             check(!stopped) { "自检已停止。" }
             metal.failure()?.let { error(it) }
             check(MetalMemory.verified(lines)) { "iOS 客体未通过 Metal 设备、计算、像素或显示提交验证。" }
-            val frame = checkNotNull(ram.map(lines.joinToString("\n"))) { "找不到 iOS 共享帧缓冲。" }
+            val frame = checkNotNull(scanout ?: ram.map(lines.joinToString("\n"))) { "找不到 iOS 共享帧缓冲。" }
             val panel = test?.capture?.invoke(frame) ?: MetalPanel.capture(frame)
             if (test?.capture == null) Log.i("HakiOSMetal", "Verified Metal panel ${panel.width}x${panel.height} with two layers")
             onPanel(panel)

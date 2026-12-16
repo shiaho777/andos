@@ -157,6 +157,28 @@ adb exec-out run-as com.hakios.vm cat cache/video-panel-1.png > video-panel-1.pn
 
 [Android 验证程序](../apk/com.hakios.vm/app/src/androidTest/java/com/hakios/vm/MetalVideoPanel.kt)要求复制前后显示序号均为 6，使用浮点参考公式生成预期颜色。每个像素必须不透明，RGB 各通道误差上限为 2。API 35 ARM64 模拟器上使用 TCG 和硬件 Vulkan，两次均通过 563 × 1218 个像素的校验，最大通道误差均为 1。普通自检仍然只提交两帧。该测试使用静态图案，尚未验证真机视频播放的帧率或功耗。
 
+### 验证连续解码和透明图层
+
+同一个 `--video-panel-test` 构建还会在测试 APK 中生成 `video-play.bin`，启动参数为 `hk_video_play=1`。安装配套 APK 并导入系统盘后运行以下命令。
+
+```sh
+adb shell am instrument -w -r -e metal playback com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb exec-out run-as com.hakios.vm cat cache/video-play.png > video-play.png
+```
+
+[客体自检](../tools/reims/probe.m)把六个 H.264 样本交给 Core Media 解码桥。每帧先通过 Metal 读取解码得到的 NV12 IOSurface，再把同一张表面提交给显示驱动，按 BT.709 最近邻放大到全屏。透明图层来自先前的 Metal 绘制，包含不透明、全透明和半透明区域。
+
+| 显示序号 | 视频帧 | 提交内容 |
+| --- | --- | --- |
+| 6、8 | 0、1 | 更新视频，保留居中的图层 |
+| 10 | 1 | 只把图层移动到底部 |
+| 12 | 2 | 更新视频，保留底部图层 |
+| 14 | 2 | 只清除图层 |
+| 16 | 3 | 更新视频，保持无叠加 |
+| 18、20 | 4、5 | 同时更新视频和顶部图层，再只更新视频 |
+
+[Android 验证程序](../apk/com.hakios.vm/app/src/androidTest/java/com/hakios/vm/MetalPlayback.kt)按显示序号抓取八次画面，复制前后序号必须一致。程序根据编码前的色块、色度插值和预乘透明度独立计算期望值。API 35 ARM64 模拟器使用 TCG 时，八次合计 5,485,872 个像素均不透明，RGB 各通道最大误差为 1。每次提交后客体留出 500 毫秒供测试读取画面，结果仅验证合成正确性，未测量实时播放帧率。
+
 ## 用 Metal 启动 iOS
 
 使用上面的 `--springboard-root` 构建选项。在单独的工作目录按项目说明运行 `make fetch` 和 `SHARE=1 make images`，保留原有系统盘和用户数据。导入更新后的 `userland/system.apfs`，在提供 KVM 的设备上打开「高级选项」，点「使用 Metal 启动 iOS（实验）」。普通启动的自动选择和手动软件渲染保持原样。

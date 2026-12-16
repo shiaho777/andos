@@ -133,6 +133,8 @@ def build(work, args):
                     options = command.replace("fb_filter=0", f"fb_filter={filtering}") + " hk_video_panel=1"
                     run("python3", ROOT / "xnuloader/mkpayload.py", "-o", tests / f"video-panel-{filtering}.bin",
                         f"kernel={args.guest_kernel}", f"ramdisk={disk}", "--cmdline", options)
+                run("python3", ROOT / "xnuloader/mkpayload.py", "-o", tests / "video-play.bin",
+                    f"kernel={args.guest_kernel}", f"ramdisk={disk}", "--cmdline", command + " hk_video_play=1")
                 (tests / "video-panel-source.sha256").write_text(digest)
         if args.springboard_root:
             board = assets / "springboard.bin"
@@ -170,7 +172,7 @@ def main():
     parser.add_argument("--luma-test", action="store_true", help="Build a six-frame NSXPC payload for the Android test APK")
     parser.add_argument("--queue-stall-test", action="store_true", help="Build a test-only Vulkan host with a submission gate")
     parser.add_argument("--long-wait-test", action="store_true", help="Package a prolonged cross-queue wait in the test APK")
-    parser.add_argument("--video-panel-test", action="store_true", help="Package nearest and filtered video layer checks in the test APK")
+    parser.add_argument("--video-panel-test", action="store_true", help="Package video layer and playback checks in the test APK")
     parser.add_argument("--sdk16", type=Path, default=ROOT / "xnu-deps/theos-mac/sdks/iPhoneOS16.5.sdk")
     args = parser.parse_args()
     if args.queue_stall_test and args.guest_kernel:

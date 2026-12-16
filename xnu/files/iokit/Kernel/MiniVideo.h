@@ -38,6 +38,29 @@ struct MiniVideoFrame {
 		return ((((value + 2048) >> 12) * 255) + 1024) >> 11;
 	}
 
+	template <class Region>
+	void nearestRows(const Region &region, const uint32_t *columns, uint8_t *base, size_t stride,
+	    int32_t first, int32_t end) const
+	{
+		uint32_t previous = UINT32_MAX;
+		for (int32_t y = first; y < end; ++y) {
+			uint32_t row = region.sy + (int64_t)(y - region.py0) * region.sh / (region.py1 - region.py0);
+			auto *out = (uint32_t *)(base + (size_t)y * stride);
+			if (row == previous) {
+				auto *start = (uint8_t *)(out + region.cx0);
+				__builtin_memcpy(start, start - stride, (size_t)(region.cx1 - region.cx0) * 4);
+				continue;
+			}
+			previous = row;
+			for (int32_t x = region.cx0; x < region.cx1;) {
+				uint32_t column = columns[x], color = pixel(column, row);
+				do {
+					out[x++] = color;
+				} while (x < region.cx1 && columns[x] == column);
+			}
+		}
+	}
+
 	uint32_t pixel(uint32_t x, uint32_t y) const
 	{
 		static const int16_t factors[2][3][6] = {

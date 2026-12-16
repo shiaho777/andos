@@ -61,6 +61,26 @@ static void verify(bool wide, bool full, bool subX, bool subY)
         assert(frame.pixel(w - 1, h - 1) != 0xffffffffu);
         assert(frame.pixel(0, 0) == 0xffffffffu);
         put(last, wide ? 512 : 128);
+        for (int height : {2, 5, 19}) {
+            struct {
+                int32_t sy, sh, py0, py1, cx0, cx1;
+            } region = {1, 4, -1, height, 2, 13};
+            const uint32_t columns[] = {99, 99, 1, 1, 2, 2, 2, 2, 4, 4, 5, 6, 6};
+            const int stride = 17;
+            std::vector<uint32_t> panel(height * stride, 0x12345678);
+            auto draw = [&](int start, int end) {
+                frame.nearestRows(region, columns, (uint8_t *)panel.data(), stride * 4, start, end);
+            };
+            draw(height / 2, height);
+            draw(0, height / 2);
+            for (int v = 0; v < height; v++) {
+                unsigned source = 1 + (v + 1) * 4 / (height + 1);
+                for (int u = 0; u < stride; u++) {
+                    auto expected = u >= 2 && u < 13 ? frame.pixel(columns[u], source) : 0x12345678;
+                    assert(panel[v * stride + u] == expected);
+                }
+            }
+        }
     }
 }
 
@@ -70,5 +90,5 @@ int main()
     for (bool wide : {true, false})
         for (bool full : {true, false})
             for (auto layout : {0, 1, 2}) verify(wide, full, layout != 0, layout == 2);
-    puts("Video plane bounds, odd edges, padded strides and 12 sample layouts passed");
+    puts("Video plane bounds, odd edges, padded strides, split row scaling and 12 sample layouts passed");
 }

@@ -558,7 +558,9 @@ Metal 命令提交后，驱动按队列和序号登记待写入的 IOSurface，�
 
 [转换代码](../xnu/files/iokit/Kernel/MiniVideo.h)读取 8 位样本或 16 位字的高 10 位，支持 4:2:0、4:2:2 和 4:4:4 两种范围共 12 种布局。先按原图坐标重建居中的色度，再转换为不透明 BGRA8。颜色矩阵和量化范围沿用 Metal 采样规则，未做 HDR 色调映射。最近邻直接读取对应像素，双线性逐行转换可见区再复用原来的缩放逻辑。合成由 XNU 的 CPU 工作线程完成，输入仍来自同步写回的 IOSurface。
 
-[Android 四图层测试](android-metal.md#验证双平面视频图层)覆盖 NV12 和 P010 的最近邻、双线性和奇数裁切起点。[独立测试](../tools/reims/video_frame_test.cpp)覆盖全部 12 种布局、奇数宽高、带填充的行、过小的平面和越界偏移。可以从仓库根目录运行。
+最近邻放大时，连续映射到同一个源像素的列只做一次色彩转换。相邻输出行映射到同一个源行时，只复制当前图层可见区的像素，保留两侧内容和行尾填充。各绘制线程独立计算自己负责的第一行，复用范围限定在本次图层绘制内。原尺寸和纯缩小保留逐像素读取路径。
+
+[Android 四图层测试](android-metal.md#验证双平面视频图层)覆盖 NV12 和 P010 的最近邻、双线性和奇数裁切起点。[连续解码测试](android-metal.md#验证连续解码和透明图层)检查视频帧更新与独立移动、清除透明图层。[独立测试](../tools/reims/video_frame_test.cpp)覆盖全部 12 种布局、奇数宽高、带填充的行、过小的平面、越界偏移和反序绘制的分段行区间。可以从仓库根目录运行。
 
 ```sh
 clang++ -std=c++17 -O2 -Wall -Wextra -Werror tools/reims/video_frame_test.cpp -o /tmp/hakios-video-frame-test

@@ -38,11 +38,7 @@ private class VideoQuadrant(val index: Int, val linear: Boolean) {
         val range = (if (full) 256.0 else 224.0) * scale
         val cb = (chroma(x, y, 0) - 128 * scale) / range
         val cr = (chroma(x, y, 1) - 128 * scale) / range
-        val red = luma + 2 * (1 - kr) * cr
-        val blue = luma + 2 * (1 - kb) * cb
-        val green = (luma - kr * red - kb * blue) / (1 - kr - kb)
-        fun channel(value: Double) = (255 * value).roundToInt().coerceIn(0, 255)
-        return (channel(red) shl 16) or (channel(green) shl 8) or channel(blue)
+        return videoRgb(luma, cb, cr, kr, kb)
     }
 
     private fun mix(a: Int, b: Int, weight: Int): Int {
@@ -90,12 +86,16 @@ private fun captureVideo(frame: SharedScanout, linear: Boolean): Bitmap {
     return bitmap
 }
 
-internal fun Instrumentation.verifyMetalVideoPanel() {
+internal fun Instrumentation.verifyVideoAssets() {
     val manifest = targetContext.assets.open("reims/build.json").bufferedReader().use { it.readText() }
     val digest = org.json.JSONObject(manifest).getJSONObject("sha256").getString("guest.bin")
     check(context.assets.open("video-panel-source.sha256").bufferedReader().use { it.readText() } == digest) {
         "视频图层测试镜像与主 APK 版本不一致。"
     }
+}
+
+internal fun Instrumentation.verifyMetalVideoPanel() {
+    verifyVideoAssets()
     for (filter in 0..1) {
         context.assets.open("video-panel-$filter.bin").use { image ->
             val test = QemuLauncher.MetalGuestTest(image, capture = { frame -> captureVideo(frame, filter == 1) })
@@ -106,4 +106,12 @@ internal fun Instrumentation.verifyMetalVideoPanel() {
             }
         }
     }
+}
+
+internal fun videoRgb(luma: Double, cb: Double, cr: Double, kr: Double, kb: Double): Int {
+    val red = luma + 2 * (1 - kr) * cr
+    val blue = luma + 2 * (1 - kb) * cb
+    val green = (luma - kr * red - kb * blue) / (1 - kr - kb)
+    fun channel(value: Double) = (255 * value).roundToInt().coerceIn(0, 255)
+    return (channel(red) shl 16) or (channel(green) shl 8) or channel(blue)
 }

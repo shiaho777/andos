@@ -246,12 +246,13 @@ static IOSurfaceRef inheritedSurface(unsigned index) CF_RETURNS_RETAINED
 #include "video_planes_test.h"
 #include "video_color_test.h"
 #include "avc_test.h"
+static BOOL playSample(IOSurfaceRef image, IOSurfaceRef overlay, unsigned frame);
 #include "avc_samples_test.h"
 #include "avc_vt_test.h"
 
 static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay, VideoFrames *video);
 
-static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
+static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source, const char *arguments)
 {
     id<MTLDevice> device = consumer.device;
     id<MTLCommandQueue> producer = [device newCommandQueue];
@@ -299,10 +300,7 @@ static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
     [write encodeSignalEvent:gate value:31];
     [read commit];
     [tail commit];
-    char arguments[1024] = {};
-    size_t length = sizeof(arguments) - 1;
-    BOOL prolonged = sysctlbyname("kern.bootargs", arguments, &length, NULL, 0) == 0 &&
-        strstr(arguments, "hk_queue_test=1") != NULL;
+    BOOL prolonged = strstr(arguments, "hk_queue_test=1") != NULL;
     if (prolonged) {
         printf("reims: extended event wait started\n");
         uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
@@ -369,22 +367,78 @@ static BOOL checkOverlayLock(id<MTLCommandBuffer> command, IOSurfaceRef surface)
     return YES;
 }
 
-static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay, VideoFrames *video)
+static io_connect_t openPanel(int32_t *width, int32_t *height)
 {
     io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOMobileFramebuffer"));
-    if (!service) return NO;
+    if (!service) return MACH_PORT_NULL;
     io_connect_t fb = MACH_PORT_NULL;
     kern_return_t result = IOServiceOpen(service, mach_task_self(), 0, &fb);
     IOObjectRelease(service);
-    if (result) return NO;
+    if (result) return MACH_PORT_NULL;
     uint64_t size[2] = {};
     uint32_t count = 2;
     result = IOConnectCallScalarMethod(fb, kFBMethodGetDisplaySize, NULL, 0, size, &count);
     if (result || count != 2 || size[0] < 4 || size[1] < 4 || size[0] > 4096 || size[1] > 4096) {
         IOServiceClose(fb);
-        return NO;
+        return MACH_PORT_NULL;
     }
-    int32_t w = (int32_t)size[0], h = (int32_t)size[1];
+    *width = (int32_t)size[0];
+    *height = (int32_t)size[1];
+    return fb;
+}
+
+static BOOL submitPanel(io_connect_t fb, struct HkPanelSwap *swap)
+{
+    uint64_t ticket = 0;
+    uint32_t count = 1;
+    kern_return_t result = IOConnectCallScalarMethod(fb, kFBMethodSwapBegin, NULL, 0, &ticket, &count);
+    if (result || count != 1 || !ticket || ticket > UINT32_MAX) return NO;
+    swap->id = (uint32_t)ticket;
+    result = IOConnectCallStructMethod(fb, kFBMethodSwapEnd, swap, sizeof(*swap), NULL, NULL);
+    if (!result) result = IOConnectCallScalarMethod(fb, kFBMethodSwapWait, &ticket, 1, NULL, NULL);
+    return result == KERN_SUCCESS;
+}
+
+static BOOL playSample(IOSurfaceRef image, IOSurfaceRef overlay, unsigned frame)
+{
+    int32_t w, h;
+    io_connect_t fb = openPanel(&w, &h);
+    if (!fb) return NO;
+    struct HkPanelSwap swap = {};
+    swap.surface[0] = IOSurfaceGetID(image);
+    swap.enabled[0] = 1;
+    swap.source[0] = (struct HkPanelRect){0, 0, AvcWidth, AvcHeight};
+    swap.destination[0] = (struct HkPanelRect){0, 0, w, h};
+    swap.set = 1;
+    BOOL ok = YES;
+    for (unsigned step = 0; step < 2; ++step) {
+        if (step) {
+            swap = (struct HkPanelSwap){};
+            if (frame == 2) swap.cleared = 2;
+        }
+        if ((step && frame == 1) || (!step && frame == 4)) {
+            swap.surface[1] = IOSurfaceGetID(overlay);
+            swap.enabled[1] = 1;
+            swap.source[1] = (struct HkPanelRect){0, 0, 64, 16};
+            swap.destination[1] = (struct HkPanelRect){0, step ? h - h / 4 : 0, w, h / 4};
+            swap.set |= 2;
+        }
+        if (!swap.set && !swap.cleared) break;
+        ok = submitPanel(fb, &swap);
+        if (!ok) break;
+        printf("reims: playback frame=%u swap=%u set=%u cleared=%u\n", frame, swap.id, swap.set, swap.cleared);
+        usleep(500000);
+    }
+    IOServiceClose(fb);
+    return ok;
+}
+
+static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay, VideoFrames *video)
+{
+    int32_t w, h;
+    io_connect_t fb = openPanel(&w, &h);
+    if (!fb) return NO;
+    BOOL ok = YES;
     struct HkPanelSwap swap = {};
     swap.source[0] = swap.source[1] = (struct HkPanelRect){0, 0, 64, 16};
     swap.destination[0] = (struct HkPanelRect){0, 0, w, h};
@@ -403,14 +457,6 @@ static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay, VideoFrames *
         swap.set = 15;
     }
     for (unsigned i = 0; i < (video ? 1u : 2u); ++i) {
-        uint64_t ticket = 0;
-        count = 1;
-        result = IOConnectCallScalarMethod(fb, kFBMethodSwapBegin, NULL, 0, &ticket, &count);
-        if (result || count != 1 || !ticket || ticket > UINT32_MAX) {
-            IOServiceClose(fb);
-            return NO;
-        }
-        swap.id = (uint32_t)ticket;
         if (!video) {
             swap.surface[0] = 0;
             swap.enabled[0] = 0;
@@ -418,14 +464,13 @@ static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay, VideoFrames *
             swap.enabled[i] = 1;
             swap.set = 1u << i;
         }
-        result = IOConnectCallStructMethod(fb, kFBMethodSwapEnd, &swap, sizeof(swap), NULL, NULL);
-        if (!result) result = IOConnectCallScalarMethod(fb, kFBMethodSwapWait, &ticket, 1, NULL, NULL);
-        if (result) break;
+        ok = submitPanel(fb, &swap);
+        if (!ok) break;
         if (video) printf("reims: video swap %u layers=4 display=%dx%d completed\n", swap.id, w, h);
         else printf("reims: panel swap %u layers=%u display=%dx%d completed\n", swap.id, i + 1, w, h);
     }
     IOServiceClose(fb);
-    return result == KERN_SUCCESS;
+    return ok;
 }
 
 static void drawFrame(id<MTLCommandBuffer> command, id<MTLTexture> texture,
@@ -600,7 +645,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     command = [queue commandBuffer];
     drawFrame(command, texture, render, nil);
     if (exporting) drawFrame(command, shared, render, nil);
-    id<MTLTexture> overlay = nil;
+    __attribute__((objc_precise_lifetime)) id<MTLTexture> overlay = nil;
     if (!mode) {
         IOSurfaceRef layer = createSurface('BGRA');
         if (!layer) return NO;
@@ -655,15 +700,20 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
 #ifdef HK_TEST_PIPELINES
     if (!mode && (!checkRGB444(queue, library) || !checkXRFetch(queue, library))) return NO;
 #endif
-    if (!mode && !checkQueueWait(queue, texture)) return NO;
     if (!mode) {
+        char arguments[1024] = {};
+        size_t length = sizeof(arguments) - 1;
+        if (sysctlbyname("kern.bootargs", arguments, &length, NULL, 0)) arguments[0] = 0;
+        if (!checkQueueWait(queue, texture, arguments)) return NO;
         NSURL *videoURL = [NSURL fileURLWithPath:@"/redwood/lib/video.metallib"];
         id<MTLLibrary> video = [metal newLibraryWithURL:videoURL error:&error];
         if (!video) {
             printf("reims: video library failed %s\n", error.description.UTF8String ?: "unknown");
             return NO;
         }
-        if (!checkVideoColor(queue, video) || !checkAvc(queue, video) || !checkAvcSamples(queue, video) || !checkAvcVT(queue, video)) return NO;
+        IOSurfaceRef layer = strstr(arguments, "hk_video_play=1") ? overlay.iosurface : NULL;
+        if (!checkVideoColor(queue, video) || !checkAvc(queue, video) ||
+            !checkAvcSamples(queue, video, layer) || !checkAvcVT(queue, video)) return NO;
     }
     if (exporting) {
         id<MTLCommandBuffer> blocked = [queue commandBuffer];

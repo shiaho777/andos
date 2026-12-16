@@ -841,6 +841,10 @@ IOMobileFramebuffer::drawRows(const RowJob *job, int32_t y0, int32_t y1, uint32_
 {
 	if (y0 < 0) y0 = 0;
 	if (y1 > (int32_t)fPanelHeight) y1 = (int32_t)fPanelHeight;
+	if (job->video.luma && !job->filter && (job->sw < job->px1 - job->px0 || job->sh < job->py1 - job->py0)) {
+		job->video.nearestRows(*job, fColumn, fBase, fRowBytes, y0, y1);
+		return;
+	}
 	if (!job->trackBands) {
 		for (int32_t y = y0; y < y1; y++)
 			drawRow(job, y, (uint32_t *)(fBase + (size_t)y * fRowBytes), blendRow);

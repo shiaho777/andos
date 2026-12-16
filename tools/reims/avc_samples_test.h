@@ -21,7 +21,8 @@ static BOOL avcImage(CMSampleBufferRef sample, unsigned frame)
 }
 
 static BOOL avcDecodeSamples(id<MTLCommandQueue> queue, id<MTLLibrary> library, id<HKAVCSampleDecoding> decoder,
-                             CMVideoFormatDescriptionRef format, unsigned slice, CMSampleBufferRef *held)
+                             CMVideoFormatDescriptionRef format, unsigned slice, CMSampleBufferRef *held,
+                             IOSurfaceRef overlay)
 {
     const struct { unsigned frame; int delta; } cases[] = {{0, -1}, {0, 1}, {1, 0}};
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
@@ -72,6 +73,7 @@ static BOOL avcDecodeSamples(id<MTLCommandQueue> queue, id<MTLLibrary> library, 
             IOSurfaceRef surface = CVPixelBufferGetIOSurface(CMSampleBufferGetImageBuffer(frame));
             id<MTLTexture> texture = [queue.device newTextureWithDescriptor:desc iosurface:surface plane:0];
             valid = texture && avcGpu(queue, pipeline, texture, buffer, received, 2);
+            if (valid && overlay) valid = playSample(surface, overlay, received);
         }
         if (!received) *held = frame;
         else CFRelease(frame);
@@ -82,7 +84,7 @@ static BOOL avcDecodeSamples(id<MTLCommandQueue> queue, id<MTLLibrary> library, 
     return ok;
 }
 
-static BOOL checkAvcSamples(id<MTLCommandQueue> queue, id<MTLLibrary> library)
+static BOOL checkAvcSamples(id<MTLCommandQueue> queue, id<MTLLibrary> library, IOSurfaceRef overlay)
 {
     unsigned slice = 0;
     CMVideoFormatDescriptionRef format = avcFormat(&slice);
@@ -93,7 +95,7 @@ static BOOL checkAvcSamples(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     Class<HKAVCSampleDecoding> type = NSClassFromString(@"HKAVCSampleDecoder");
     id<HKAVCSampleDecoding> decoder = [type decoderWithFormatDescription:format];
     CMSampleBufferRef held = NULL;
-    BOOL ok = decoder && avcDecodeSamples(queue, library, decoder, format, slice, &held);
+    BOOL ok = decoder && avcDecodeSamples(queue, library, decoder, format, slice, &held, overlay);
     [decoder close];
     CFRelease(format);
     ok = ok && held && avcImage(held, 0) && [decoder drain] == HkAvcFailed;
