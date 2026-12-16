@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from probe import verify_luma
+from probe import verify_luma, verify_luma_xpc
 
 
 class LumaTest(unittest.TestCase):
@@ -47,6 +47,48 @@ reims: luma rendered
         lines[4], lines[5] = lines[5], lines[4]
         with self.assertRaises(RuntimeError):
             verify_luma(self.out, "\n".join(lines))
+
+    def test_xpc(self):
+        guest = self.guest.replace("reims: luma rendered", """reims: renderer pid=77 client=76
+Successfully spawned luma-service[77] because ipc (mach)
+reims: renderer completed pid=77 scene=1 signal=1
+(user/501/com.hakios.luma-renderer [77]) <Notice>: exited due to exit(0)
+reims: luma rendered""")
+        host = """reims event export name=3 client=6 value=0
+reims event import name=3 client=5 value=0
+reims host completed id=5497558138905 seq=1 status=0 error=0 queue=5497558138896
+reims relay closed slot=4 client=6
+reims host completed id=4398046511116 seq=1 status=0 error=0 queue=4398046511105
+reims event released name=3
+gpu-host: client 5: context 4 at unit 3
+gpu-host: client 6: context 5 at unit 4
+gpu-host: shared texture export name=1 client=6 status=0
+gpu-host: shared texture import name=1 client=5 status=0
+gpu-host: shared texture release name=1
+"""
+        with self.assertRaisesRegex(RuntimeError, "141, 750"):
+            verify_luma(self.out, guest, host)
+        with self.panel.open("r+b") as file:
+            for y in range(735, 771):
+                radius = 18 if 747 <= y < 759 else 6
+                file.seek(len(self.header) + (1125 * y + 144 - radius) * 3)
+                file.write(bytes((255, 239, 175)) * (2 * radius))
+        verify_luma(self.out, guest, host)
+        for old, new in (("client=76", "client=75"), ("77", "76"), ("ipc (mach)", "timer"),
+                         ("signal=1", "signal=0"), ("exit(0)", "exit(1)"), ("[77])", "[78])"),
+                         ("renderer pid", "renderer pid=77 client=76\nreims: renderer pid")):
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                verify_luma_xpc(guest.replace(old, new), host, "76")
+        for old, new in (("client=6", "client=5"), ("import name=3", "import name=2"),
+                         ("client=5 status=0", "client=7 status=0"), ("status=0", "status=1"),
+                         ("value=0", "value=1"), ("event released", "lost"), ("texture release", "lost"),
+                         ("context 5", "context 4"), ("closed slot=4", "lost"), ("queue=4398046511105", "queue=5497558138896")):
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                verify_luma_xpc(guest, host.replace(old, new), "76")
+        lines = host.splitlines()
+        lines[3], lines[4] = lines[4], lines[3]
+        with self.assertRaisesRegex(RuntimeError, "GPU work"):
+            verify_luma_xpc(guest, "\n".join(lines), "76")
 
     def test_corrupt_frame(self):
         with self.panel.open("r+b") as file:

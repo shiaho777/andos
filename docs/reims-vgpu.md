@@ -278,7 +278,7 @@ Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, AVC, Core Medi
 2. 父进程在创建者退出后打开纹理，再通过 Mach 发送权交给第二个子进程。后者读回原图，用两次 GPU 拷贝交换左右两半。
 3. 父进程在第二个子进程退出后，从原先打开的视图读回交换后的图像。验收核对宿主对同一名称的一次导出、两次导入和一次释放。
 
-此测试覆盖 64 × 16 的 RGBA8 二维私有纹理。跨进程传输直接使用 Mach 端口，NSXPC 编解码另在同一进程内验证。尚未验证独立应用之间的 NSXPC 服务、其他纹理布局或 Android KVM 真机。
+此测试覆盖 64 × 16 的 RGBA8 二维私有纹理。跨进程传输直接使用 Mach 端口，NSXPC 编解码另在同一进程内验证。[Luma 跨进程测试](#通过-nsxpc-共享前台应用的画面)另用 670 × 730 的 BGRA8 私有纹理验证独立服务与应用之间的 NSXPC 传输。其他纹理布局和 Android KVM 真机仍待验证。
 
 ## 跨进程 IOSurface 纹理
 
@@ -538,6 +538,18 @@ open "$work/luma/springboard.ppm"
 
 Metal 命令提交后，驱动按队列和序号登记待写入的 IOSurface，写回完成后解除登记。队列销毁或客户端断开时也会释放引用。合成前各图层共用两秒的等待期限。超时会保留上一帧并记录 `Metal write timeout`，联合测试将其判为失败。
 
+### 通过 NSXPC 共享前台应用的画面
+
+在上面的命令中把 `--luma` 换成 `--luma-xpc`，另选一个空的输出目录。此模式只在临时启动镜像中加入 [渲染服务](../tools/reims/luma_service.m) 和着色器库。输出的 `Luma.ipa` 不含着色器，依赖该服务。单独安装时请使用普通版 `--luma`。
+
+1. Luma 通过 NSXPC 连接 `com.hakios.luma-renderer`。launchd 按需启动服务。服务把私有纹理的 `MTLSharedTextureHandle` 和初始值为 0 的 `MTLSharedEventHandle` 一起发给应用。
+2. [应用](../tools/reims/luma_client.m)检查纹理标签、设备、格式和尺寸，打开两个句柄并注册事件监听，再请求绘制日落。服务向共享纹理绘制，向 GPU 提交值为 1 的信号，等命令完成后退出。
+3. 连接中断和事件通知的先后顺序不固定。应用收到两者后，在自己的命令缓冲中等待事件值 1，向共享纹理左上角写入星形标记，再复制到 `CAMetalLayer` 的 drawable 并显示。
+
+探针对照 launchd 的进程号和服务记录的调用者，验证同一对 GPU 客户端导出、导入两种资源，并检查名称释放和服务断开前后的命令完成顺序。Luma 只需要提交一帧。HVF 在收到完成通知、确认天空和太阳已显示后抓帧，核对原有 144 个像素以及星形中心和四端的 45 个像素。其他桌面测试仍要求连续三帧彩色画面。
+
+此测试使用 HakiOS 客体中的命名 Mach 服务和 iOS 私有接口，只验证了 Apple Silicon HVF 客体连接 ARM64 Android 模拟器的 Vulkan 宿主。尚未验证持续多帧、多客户端并发或 Android 真机上的跨进程 NSXPC。
+
 ## 跨进程 Metal 共享事件
 
 iOS 16.5 的 XNU 将 IOKit 连接端口标记为不可转交。[客体适配](../tools/reims/event_port.hpp)通过每个进程自己的 RGFX 连接导出或导入事件。[内核](../xnu/files/iokit/Kernel/MiniReims.h)把事件包装成单独的 IOKit 对象，给调用者一个可传递的 Mach 发送权。导入时，内核从当前任务查找该发送权，检查对象类型、加速器、上下文和对象 ID。宿主检查监听队列归属。最后一个发送权消失后，内核经独立控制通道释放宿主上的事件名称，不占用已退出进程的会话。
@@ -549,7 +561,7 @@ iOS 16.5 的 XNU 将 IOKit 连接端口标记为不可转交。[客体适配](..
 | 第二个子进程 | 独立导入并检查初值为 7，在命令缓冲区编码等待和信号，完成计算后由 GPU 将值推进到 19 |
 | 父进程 | 收到值为 19 的回调，验证事件值，再在原队列编码等待、计算和绘制。脚本核对同一事件名称的导出、两次导入和最终释放 |
 
-自检使用驱动的 `newSharedEventWithMachPort:` 导入跨进程端口，另行检查同一进程的 `newSharedEventWithHandle:`。尚未覆盖应用通过 NSXPC 编解码句柄的流程。HVF 路径在事件监听队列空闲等待时轮询宿主，先同步记录内容，再发布生产者位置。Android 本机通过共享内存和完成通知传递事件。
+自检使用驱动的 `newSharedEventWithMachPort:` 导入跨进程端口，另行检查同一进程的 `newSharedEventWithHandle:`。[Luma 跨进程测试](#通过-nsxpc-共享前台应用的画面)另行验证了应用通过 NSXPC 接收并打开事件句柄。HVF 路径在事件监听队列空闲等待时轮询宿主，先同步记录内容，再发布生产者位置。Android 本机通过共享内存和完成通知传递事件。
 
 ### 进程在等待共享事件时退出
 

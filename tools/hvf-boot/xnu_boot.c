@@ -327,6 +327,15 @@ has_color(const unsigned char *fb, unsigned stride)
 }
 
 static int
+luma_visible(const unsigned char *fb, unsigned stride)
+{
+	const unsigned char *sky = fb + 664 * stride + 562 * 4;
+	const unsigned char *sun = fb + 998 * stride + 713 * 4;
+	return abs(sky[0] - 148) <= 3 && abs(sky[1] - 60) <= 3 && abs(sky[2] - 81) <= 3 &&
+	    abs(sun[0] - 175) <= 3 && abs(sun[1] - 239) <= 3 && abs(sun[2] - 255) <= 3;
+}
+
+static int
 has_widget_content(const unsigned char *fb, unsigned stride)
 {
 	unsigned sky = 0, weather_text = 0, weekday = 0, date = 0, agenda = 0, agenda_end = 0;
@@ -1499,7 +1508,8 @@ main(int argc, char **argv)
 	player_pending = metal_board && getenv("HAKIOS_REIMS_PLAYER");
 	int prism = metal_board && getenv("HAKIOS_REIMS_PRISM");
 	prism_pending = prism;
-	luma_pending = metal_board && getenv("HAKIOS_REIMS_LUMA");
+	int luma = metal_board && getenv("HAKIOS_REIMS_LUMA");
+	luma_pending = luma;
 	unsigned prism_frames = 0;
 	uint64_t prism_refresh = 0;
 	unsigned fb_row = FB_ROW + (metal_board ? 8 : 0);
@@ -1847,7 +1857,8 @@ main(int argc, char **argv)
 					prism_refresh = first ? now + 150000000ULL : 0;
 				}
 			}
-			capture = stable && !player_pending && !prism_pending && !luma_pending && hk_panel_ready(colored_frames, widgets, rings);
+			capture = stable && !player_pending && !prism_pending && !luma_pending &&
+			    (luma ? snapped >= 3 && luma_visible(fb, fb_row) : hk_panel_ready(colored_frames, widgets, rings));
 			if (widgets && colored_frames >= 3 && rings != HK_RINGS_READY && !waiting_for_rings) {
 				fprintf(stderr, "\n[widgets] waiting for ActivityRingsUI readbacks empty=%d filled=%d\n",
 				    !!(rings & HK_RING_EMPTY), !!(rings & HK_RING_FILL));

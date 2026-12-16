@@ -2,6 +2,11 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
 #include <notify.h>
+#ifdef HK_LUMA_XPC
+#import "../../reims/luma_xpc.h"
+#else
+#import "LumaScene.h"
+#endif
 
 static UIColor *ink(unsigned rgb)
 {
@@ -14,7 +19,9 @@ static UIColor *ink(unsigned rgb)
 @implementation LumaController {
     CAMetalLayer *_canvas;
     id<MTLCommandQueue> _queue;
+#ifndef HK_LUMA_XPC
     id<MTLRenderPipelineState> _pipeline;
+#endif
     NSArray<UIButton *> *_times;
     UILabel *_status;
 }
@@ -67,13 +74,13 @@ static UIColor *ink(unsigned rgb)
     _canvas.device = MTLCreateSystemDefaultDevice();
     [self.view.layer addSublayer:_canvas];
     _queue = [_canvas.device newCommandQueue];
-    id<MTLLibrary> library = [_canvas.device newDefaultLibrary];
-    MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-    desc.vertexFunction = [library newFunctionWithName:@"lumaVertex"];
-    desc.fragmentFunction = [library newFunctionWithName:@"lumaLight"];
-    desc.colorAttachments[0].pixelFormat = _canvas.pixelFormat;
-    if (desc.vertexFunction && desc.fragmentFunction)
-        _pipeline = [_canvas.device newRenderPipelineStateWithDescriptor:desc error:NULL];
+#ifdef HK_LUMA_XPC
+    tag.text = @"XPC";
+    _canvas.framebufferOnly = NO;
+#else
+    _pipeline = lumaPipeline([_canvas.device newDefaultLibrary], _canvas.pixelFormat);
+    if (!_pipeline) _queue = nil;
+#endif
 
     NSMutableArray *buttons = [NSMutableArray array];
     CGFloat step = (w + 8) / 3;
@@ -102,7 +109,7 @@ static UIColor *ink(unsigned rgb)
 
 - (void)render:(UIButton *)selected
 {
-    if (!_pipeline || !_queue) {
+    if (!_queue) {
         _status.text = @"Metal unavailable";
         return;
     }
@@ -112,16 +119,30 @@ static UIColor *ink(unsigned rgb)
         _status.text = @"Could not acquire a drawable";
         return;
     }
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture = drawable.texture;
-    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> encoder = [buffer renderCommandEncoderWithDescriptor:pass];
     uint32_t scene = (uint32_t)selected.tag;
-    [encoder setRenderPipelineState:_pipeline];
-    [encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:0];
-    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [encoder endEncoding];
+#ifdef HK_LUMA_XPC
+    for (UIButton *button in _times) button.enabled = NO;
+    _status.text = @"Waiting for renderer…";
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL ok = copyLumaFrame(drawable.texture.device, scene, buffer, drawable.texture);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (UIButton *button in self->_times) button.enabled = YES;
+            if (ok) [self present:drawable buffer:buffer selected:selected];
+            else self->_status.text = @"Renderer unavailable";
+        });
+    });
+#else
+    if (!drawLuma(buffer, _pipeline, drawable.texture, scene)) {
+        _status.text = @"Rendering failed";
+        return;
+    }
+    [self present:drawable buffer:buffer selected:selected];
+#endif
+}
+
+- (void)present:(id<CAMetalDrawable>)drawable buffer:(id<MTLCommandBuffer>)buffer selected:(UIButton *)selected
+{
+    uint32_t scene = (uint32_t)selected.tag;
     [buffer presentDrawable:drawable];
     [buffer addCompletedHandler:^(id<MTLCommandBuffer> command) {
         BOOL ok = command.status == MTLCommandBufferStatusCompleted;

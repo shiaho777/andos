@@ -206,13 +206,31 @@ def add_media_client(work, sdk, mode, out):
         raise ValueError("Expected a Metal image with mediaserverd and no preinstalled media test")
     frameworks = ["-framework", "Foundation", "-framework", "CoreMedia", "-framework", "CoreVideo"]
     flags = ["-fobjc-arc", "-Os", "-Wall", "-Werror"]
-    app = mode.capitalize() if mode in ("prism", "luma") else None
+    app = {"prism": "Prism", "luma": "Luma", "luma-xpc": "Luma"}.get(mode)
     if app:
         archive = client.with_name(f"{app}.ipa")
         if archive.exists():
             raise ValueError(f"Unexpected preinstalled {app} archive")
         build_fixture = runpy.run_path(str(ROOT / "tools/android/fixtures/build_orbit.py"))["build_fixture"]
-        build_fixture(archive, sdk, app)
+        library = None
+        if mode == "luma-xpc":
+            library = client.with_name("luma.metallib")
+            service = client.with_name("luma-service")
+            label = "com.hakios.luma-renderer"
+            plist = job.with_name(label + ".plist")
+            if any(path.exists() for path in (service, library, plist)):
+                raise ValueError("Unexpected preinstalled Luma service")
+            run("xcrun", "clang", *TARGET, "-isysroot", sdk, *flags, "-framework", "Foundation",
+                "-framework", "Metal", HERE / "luma_service.m", "-o", service)
+            run("codesign", "--force", "--sign", "-", service)
+            plist.write_bytes(plistlib.dumps(dict(Label=label, ProgramArguments=["/redwood/bin/luma-service"],
+                UserName="mobile", StandardErrorPath="/dev/console", StandardOutPath="/dev/console",
+                POSIXSpawnType="Interactive", MachServices={label: True})))
+        build_fixture(archive, sdk, app, renderer_library=library)
+        if library:
+            with ZipFile(archive) as package:
+                if any(name.endswith((".metallib", ".air")) for name in package.namelist()):
+                    raise ValueError("Unexpected local shaders in XPC client")
         (out / archive.name).write_bytes(archive.read_bytes())
     elif mode in ("asset", "player"):
         clip = client.with_name("clip.mp4")
@@ -350,8 +368,8 @@ done
         if args.media:
             guest = (args.out / "guest.log").read_text(errors="replace")
             host = log.read_text(errors="replace")
-            if args.media == "luma":
-                verify_luma(args.out, guest)
+            if args.media in ("luma", "luma-xpc"):
+                verify_luma(args.out, guest, host if args.media == "luma-xpc" else None)
                 print("Verified foreground CAMetalLayer drawable and UIKit overlay")
             elif args.media == "prism":
                 verify_prism(args.out, guest, host)
@@ -505,7 +523,44 @@ def verify_media(guest, host):
     verify_decodes(host, (6, 6))
 
 
-def verify_luma(out, guest):
+def verify_luma_xpc(guest, host, app_pid):
+    events = [line for line in guest.splitlines() if line.startswith("reims: renderer ")]
+    service = re.fullmatch(rf"reims: renderer pid=([1-9]\d*) client={app_pid}", events[0]) if events else None
+    if not service or service[1] == app_pid:
+        raise RuntimeError(f"Unexpected Luma renderer connection {events}")
+    pid = service[1]
+    exits = list(re.finditer(r"com\.hakios\.luma-renderer \[(\d+)\].*?exited due to (.+)$", guest, re.M))
+    if (events[1:] != [f"reims: renderer completed pid={pid} scene=1 signal=1"] or
+            guest.count(f"Successfully spawned luma-service[{pid}] because ipc (mach)") != 1 or
+            len(exits) != 1 or exits[0].groups() != (pid, "exit(0)") or "userabort: luma-service[" in guest or
+            not (guest.index(events[0]) < guest.index(events[1]) < exits[0].start() < guest.index("reims: luma rendered"))):
+        raise RuntimeError(f"Unexpected Luma renderer lifetime {events}")
+
+    def transfer(prefix, status, release):
+        lines = [line[len(prefix):] for line in host.splitlines() if line.startswith(prefix)]
+        pattern = (rf"export name=([1-9]\d*) client=([1-9]\d*) {status}\n"
+                   rf"import name=\1 client=([1-9]\d*) {status}\n{release} name=\1")
+        match = re.fullmatch(pattern, "\n".join(lines))
+        if not match or match[2] == match[3]:
+            raise RuntimeError(f"Unexpected Luma {prefix}lifetime {lines}")
+        return match[2], match[3]
+
+    producer, consumer = transfer("reims event ", "value=0", "released")
+    if transfer("gpu-host: shared texture ", "status=0", "release") != (producer, consumer):
+        raise RuntimeError("Luma texture and event used different clients")
+    contexts = {client: int(context) for client, context in
+                re.findall(r"gpu-host: client (\d+): context (\d+) at unit", host)}
+    closes = list(re.finditer(rf"^reims relay closed slot=\d+ client={producer}$", host, re.M))
+    if len(closes) != 1 or producer not in contexts or consumer not in contexts or contexts[producer] == contexts[consumer]:
+        raise RuntimeError("Missing distinct Luma contexts or renderer disconnect")
+    completed = r"^reims host completed id=\d+ seq=\d+ status=0 error=0 queue=(\d+)$"
+    contexts_in_order = [(int(m[1]) >> 40, m.start() > closes[0].start())
+                         for m in re.finditer(completed, host, re.M)]
+    if (contexts[producer], False) not in contexts_in_order or (contexts[consumer], True) not in contexts_in_order:
+        raise RuntimeError("Missing Luma GPU work before and after the renderer disconnected")
+
+
+def verify_luma(out, guest, xpc_host=None):
     events = [line for line in guest.splitlines() if line.startswith("reims: luma ")]
     if events != ["reims: luma installed org.hakios.luma", "reims: luma open requested", "reims: luma rendered"]:
         raise RuntimeError(f"Unexpected Luma results {events}")
@@ -543,6 +598,11 @@ def verify_luma(out, guest):
         check(x, 998, (255, 239, 175))
     for x in (105, 1000):
         check(x, 1705, (21, 18, 46))
+    if xpc_host is not None:
+        verify_luma_xpc(guest, xpc_host, clients[0])
+        for x, y in ((144, 753), (132, 753), (156, 753), (144, 741), (144, 765)):
+            check(x, y, (255, 239, 175))
+        print("Verified NSXPC renderer exit, shared texture and event, and 45 client-written pixels")
 
 
 def prism_rgb(frame, block):
@@ -1004,7 +1064,7 @@ def run_guest(args, work, link):
             extra["env"].pop("HAKIOS_REIMS_SPRINGBOARD", None)
         for name in ("prism", "luma"):
             key = f"HAKIOS_REIMS_{name.upper()}"
-            if args.media == name:
+            if args.media == name or (name == "luma" and args.media == "luma-xpc"):
                 extra["env"][key] = "1"
             else:
                 extra["env"].pop(key, None)
@@ -1059,6 +1119,8 @@ def main():
     parser.add_argument("--android", metavar="SERIAL", help="Run Metal commands and verify Vulkan readback via adb")
     parser.add_argument("--springboard", action="store_true", help="Boot the packaged Metal SpringBoard image via HVF")
     media = parser.add_mutually_exclusive_group()
+    media.add_argument("--luma-xpc", action="store_const", dest="media", const="luma-xpc",
+                       help="Render in a separate process and import the Metal texture and event via NSXPC")
     media.add_argument("--luma", action="store_const", dest="media", const="luma",
                        help="Install a Metal IPA and check its CAMetalLayer under UIKit")
     media.add_argument("--prism", action="store_const", dest="media", const="prism",
@@ -1080,7 +1142,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--archives", type=Path, help="Directory of pinned iDroid.tar.gz and reims-vgpu.tar.gz")
     args = parser.parse_args()
-    if args.widgets and args.media in ("prism", "luma"):
+    if args.widgets and args.media in ("prism", "luma", "luma-xpc"):
         parser.error(f"--{args.media} opens a foreground app and cannot capture --widgets")
     if args.widgets or args.media:
         args.springboard = True

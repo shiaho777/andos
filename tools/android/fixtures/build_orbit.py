@@ -44,7 +44,7 @@ def icon(size, name="Orbit"):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
 
 
-def build_fixture(output, sdk, name):
+def build_fixture(output, sdk, name, *, renderer_library=None):
     here = Path(__file__).resolve().parent
     with TemporaryDirectory() as work:
         bundle = Path(work) / f"Payload/{name}.app"
@@ -63,10 +63,12 @@ def build_fixture(output, sdk, name):
             subprocess.run([Path(work) / "movie", bundle / "clip.mp4", "--prism"], check=True)
         elif name == "Luma":
             frameworks = ["-framework", "Metal", "-framework", "QuartzCore"]
+            if renderer_library:
+                frameworks.extend(["-DHK_LUMA_XPC", here.parents[1] / "reims/luma_client.m"])
             air = Path(work) / "Luma.air"
             subprocess.run(["xcrun", "-sdk", "iphoneos", "metal", "-target", "air64-apple-ios16.5",
                             "-c", here / "Luma.metal", "-o", air], check=True)
-            subprocess.run(["xcrun", "-sdk", "iphoneos", "metallib", air, "-o", bundle / "default.metallib"],
+            subprocess.run(["xcrun", "-sdk", "iphoneos", "metallib", air, "-o", renderer_library or bundle / "default.metallib"],
                            check=True)
         if name in ("Prism", "Luma"):
             info["UISupportedInterfaceOrientations"] = ["UIInterfaceOrientationPortrait"]
