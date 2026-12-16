@@ -32,6 +32,7 @@ private fun verifyIpaInputs() {
 
 internal fun Instrumentation.verifyLauncherChecks() {
     verifyIpaInputs()
+    verifyBackupCipher()
     val context = targetContext
     val ready = LaunchReadiness(true, null, 0x30000, 4096, 16384, "AVF unavailable", GpuReport("Adreno", "GLES 3"))
     check(ready.xnuIssue == null && ready.iosIssue == null)

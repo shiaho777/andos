@@ -895,4 +895,144 @@ class SavedAppsTest {
         assertEquals(2L, SavedApps.read(old, image.sha256) { false }.single().generation)
         assertFalse(folder.root.listFiles()!!.any { it.extension == "part" })
     }
+
+    @Test fun portableBackupOpensIndependentCipherVector() = verifyBackupCipher()
+
+    private val passphrase get() = "一段私人备份密码".toCharArray()
+
+    private fun portable(): ByteArray {
+        val buffer = ByteArrayOutputStream()
+        AppBackup.export(state.disk, apps().single(), folder.root, passphrase, InstallRequest()).use {
+            it.writeTo(buffer, InstallRequest())
+        }
+        return buffer.toByteArray()
+    }
+
+    private fun unlock(data: ByteArray, password: CharArray = passphrase, app: SavedApp = apps().single()) =
+        AppBackup.prepare(state.disk, app, folder.root, data.inputStream(), password, InstallRequest())
+
+    @Test fun portableBackupRestoresIntoNewContainersAndLeavesOtherDataUnchanged() {
+        val note = ByteArray(198765) { (it * 11).toByte() }
+        resetSave(extra = listOf("$root/Documents/notes/日记" to note, "$root/Library/Application Support/空" to byteArrayOf()))
+        val data = portable()
+        val newBundle = path.replace(uuid, root.substringAfterLast('/'))
+        val dirs = generateSequence(other) { it.substringBeforeLast('/', "").ifEmpty { null } }.toList().reversed() +
+            listOf("Documents", "Library", "Library/Preferences", "Library/Caches", "tmp").map { "$other/$it" }
+        val paths = dirs.map { it to byteArrayOf() } + listOf(
+            newBundle to info(), owner(other), "$other/Documents/old" to byteArrayOf(1),
+            "$other/Library/Preferences/old" to byteArrayOf(8),
+            "$other/Library/Caches/keep" to byteArrayOf(3), "$other/tmp/keep" to byteArrayOf(4),
+            "$root/Documents/not-mine" to byteArrayOf(5), "other" to byteArrayOf(6))
+        save(2, *paths.toTypedArray(), kinds = dirs.associateWith { 1 }, times = dirs.reversed())
+        val before = records(inventory().storage!!)
+        unlock(data, app = apps().single().copy(image = "a".repeat(64))).use {
+            assertEquals(5, it.count)
+            assertEquals(1L, it.generation)
+            assertTrue(it.created > 0)
+            assertEquals(note.size + 70001L + 2, it.bytes)
+            assertEquals(2, it.replaced)
+            assertEquals(2L, it.replacedBytes)
+            it.restore(state.disk, InstallRequest())
+        }
+        val after = inventory().storage!!
+        assertEquals(3L, after.generation)
+        val found = records(after)
+        for ((name, bytes) in before) {
+            if (name.endsWith("/old") || name == "$other/Library/Preferences") continue
+            assertEquals(name, bytes, found[name])
+        }
+        assertFalse(found.keys.any { it.endsWith("/old") })
+        assertArrayEquals(note, documents()["Documents/notes/日记"])
+        assertArrayEquals(byteArrayOf(7), documents()["Documents/notes/diary"])
+        assertTrue(found.containsKey("$other/Library/Application Support/空"))
+        assertTrue(found.containsKey("$other/Library/Preferences/settings"))
+        assertFalse(found.containsKey("$other/.local"))
+        assertFalse(found.containsKey("$other/Library/Caches/preview"))
+        restore().save(state.disk, InstallRequest())
+        assertEquals(before, records(inventory().storage!!))
+    }
+
+    @Test fun portableBackupRejectsWrongPasswordCorruptionTruncationAndExtraData() {
+        resetSave()
+        val before = rawEntries(inventory().storage!!)
+        val data = portable()
+        assertFalse(data.contentEquals(portable()))
+        assertFalse(data.decodeToString().contains("Documents/notes/diary"))
+        assertFalse(data.decodeToString().contains(id))
+        assertThrows(IllegalArgumentException::class.java) { unlock(data, "wrong-password".toCharArray()) }
+        val changed = data.copyOf().also { it[800] = (it[800].toInt() xor 1).toByte() }
+        for (bad in listOf(data.copyOf(7), data.copyOf(data.size - 1), data + byteArrayOf(1), changed)) {
+            assertThrows(IllegalArgumentException::class.java) { unlock(bad) }
+        }
+        assertEquals(before, rawEntries(inventory().storage!!))
+        assertFalse(folder.root.listFiles()!!.any { it.extension == "part" })
+    }
+
+    @Test fun portableBackupChecksIdentifierReleaseAndBuildBeforeRestore() {
+        resetSave()
+        val data = portable()
+        val app = apps().single()
+        for (info in listOf(app.info.copy(id = "org.hakios.other"), app.info.copy(release = "2.1"),
+                app.info.copy(build = "7"))) {
+            val failure = assertThrows(IllegalArgumentException::class.java) { unlock(data, app = app.copy(info = info)) }
+            assertTrue(failure.message!!.contains("构建号"))
+        }
+    }
+
+    @Test fun portableRestoreFailsOnChangedSaveCancellationOrChangedImage() {
+        resetSave()
+        val data = portable()
+        resetSave(2, note = 3)
+        val before = rawEntries(inventory().storage!!)
+        unlock(data).use { backup ->
+            val cancelled = InstallRequest().apply { cancel() }
+            assertThrows(InterruptedIOException::class.java) { backup.restore(state.disk, cancelled) }
+            assertThrows(IllegalStateException::class.java) {
+                backup.restore(state.disk, InstallRequest()) { error("镜像已变化") }
+            }
+            assertEquals(before, rawEntries(inventory().storage!!))
+            resetSave(3, note = 4)
+            assertThrows(IllegalStateException::class.java) { backup.restore(state.disk, InstallRequest()) }
+        }
+        assertArrayEquals(byteArrayOf(4), documents()["Documents/notes/diary"])
+        assertFalse(folder.root.listFiles()!!.any { it.extension == "part" })
+    }
+
+    @Test fun portableBackupRefusesLinksAndProtectedDataInEitherDirection() {
+        resetSave()
+        val data = portable()
+        val link = "$root/Documents/shared"
+        resetSave(2, extra = listOf(link to "../Library".toByteArray()), kinds = mapOf(link to 3))
+        assertThrows(IllegalStateException::class.java) { portable() }
+        assertThrows(IllegalStateException::class.java) { unlock(data) }
+        resetSave(3, flags = mapOf("$root/Library/Preferences/settings" to 2))
+        assertThrows(IllegalStateException::class.java) { unlock(data) }
+        assertThrows(IllegalStateException::class.java) { portable() }
+    }
+
+    @Test fun portableBackupChecksAuthenticatedPathsBeforeAnySaveChange() {
+        resetSave()
+        val original = rawEntries(inventory().storage!!)
+        fun block(body: java.io.DataOutputStream.() -> Unit) = ByteArrayOutputStream().also {
+            java.io.DataOutputStream(it).use(body)
+        }.toByteArray()
+        fun archive(vararg paths: String) = block {
+            val cipher = BackupCipher.create(this, passphrase)
+            cipher.write(this, block {
+                writeUTF(id)
+                writeUTF("2.0")
+                writeUTF("")
+                writeLong(1234567890L)
+                writeLong(1)
+            })
+            for (name in paths) cipher.write(this, block { writeUTF(name); writeLong(0) })
+            cipher.write(this, byteArrayOf())
+        }
+        for (bad in listOf(archive("Documents/../Library"), archive("Library/caches/bad"),
+                archive("Library/Preferences"), archive("Documents/é", "Documents/e\u0301"),
+                archive("Documents/a", "Documents/a/b"), archive("tmp/other"))) {
+            assertThrows(IllegalArgumentException::class.java) { unlock(bad) }
+        }
+        assertEquals(original, rawEntries(inventory().storage!!))
+    }
 }

@@ -19,6 +19,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -183,17 +184,18 @@ class IpaActivity : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        if (code == 3) {
+        if (code == 3 || code == 5) {
             val app = documentTarget
             documentTarget = null
             if (result != RESULT_OK) return
             val uri = data?.data
             if (app == null || uri?.scheme != "content" || job != null) {
-                message("导入已中断，请重新选择应用和文档 ZIP。", true)
-            } else inspectDocuments(app, uri)
+                message("导入已中断，请重新选择应用和文件。", true)
+            } else if (code == 5) backupPassword(app, uri) else inspectDocuments(app, uri)
             return
         }
-        if (code == 2) {
+        if (code == 2 || code == 4) {
+            val target = if (code == 4) "加密备份" else "文档 ZIP"
             val prepared = export
             export = null
             val uri = data?.data
@@ -202,18 +204,19 @@ class IpaActivity : Activity() {
                 if (result == RESULT_OK) message("导出已中断，请重新选择应用和保存位置。", true)
                 return
             }
-            runJob("正在写入文档 ZIP…", true, { request ->
+            runJob("正在写入$target…", true, { request ->
                 prepared.use {
                     try {
                         request.checkActive()
                         val output = checkNotNull(contentResolver.openOutputStream(uri, "wt")) { "无法打开保存位置。" }
                         output.use { prepared.writeTo(it, request) }
                     } catch (error: IOException) {
-                        throw IllegalStateException("文档写入失败，目标 ZIP 可能不完整。请检查可用空间。", error)
+                        throw IllegalStateException("写入失败，目标${target}可能不完整。请检查可用空间。", error)
                     }
                 }
-            }, cancelledText = "已取消导出，目标 ZIP 可能不完整。") {
-                message("已导出「${prepared.app.info.name}」的 ${prepared.count} 个文档。")
+            }, cancelledText = "已取消导出，目标${target}可能不完整。") {
+                message(if (code == 4) "已加密备份「${prepared.app.info.name}」的 ${prepared.count} 个文件。"
+                    else "已导出「${prepared.app.info.name}」的 ${prepared.count} 个文档。")
             }
             return
         }
@@ -398,6 +401,113 @@ class IpaActivity : Activity() {
             .setMessage(details)
             .setNegativeButton("取消", null)
             .setPositiveButton("安排${kind.label}") { _, _ -> select(file, plan, openAfterInstall = open.isChecked) })
+    }
+
+    private fun dataBackup(app: SavedApp) {
+        show(AlertDialog.Builder(this).setTitle("备份与恢复")
+            .setMessage("${app.info.name} · ${app.info.versionText}\n${app.info.id}\n\n备份包含文档、设置和应用支持文件，不含缓存、临时文件、钥匙串、共享容器或 IPA。重装后需使用相同的应用版本和构建号。")
+            .setNegativeButton("取消", null)
+            .setNeutralButton("从文件恢复") { _, _ ->
+                try {
+                    documentTarget = app
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 5)
+                } catch (_: ActivityNotFoundException) {
+                    documentTarget = null
+                    message("没有找到系统文件选择器。", true)
+                }
+            }
+            .setPositiveButton("创建备份") { _, _ -> backupPassword(app, null) })
+    }
+
+    private fun backupPassword(app: SavedApp, uri: Uri?) {
+        val creating = uri == null
+        val fields = column().apply { setPadding(dp(24), dp(4), dp(24), dp(4)) }
+        fun field(text: String) = EditText(this).apply {
+            hint = text
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
+            isSaveEnabled = false
+            fields.addView(this, row(4))
+        }
+        val first = field(if (creating) "备份密码（8 至 256 位）" else "备份密码")
+        val confirm = if (creating) field("再次输入密码") else null
+        val prompt = AlertDialog.Builder(this)
+            .setTitle(if (creating) "设置备份密码" else "解锁应用备份")
+            .setMessage(if (creating) "请妥善保管密码。忘记密码将无法恢复「${app.info.name}」的备份。"
+                else "请只恢复自己创建并信任的备份。核对内容后再确认替换。")
+            .setView(fields)
+            .setNegativeButton("取消", null)
+            .setPositiveButton(if (creating) "加密备份" else "核对备份", null)
+            .setOnDismissListener {
+                first.text.clear()
+                confirm?.text?.clear()
+                if (dialog === it) dialog = null
+            }.show()
+        dialog = prompt
+        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (first.length() !in 8..256) {
+                first.error = "请输入 8 至 256 位密码"
+            } else if (confirm != null && !android.text.TextUtils.equals(first.text, confirm.text)) {
+                confirm.error = "两次输入的密码不同"
+            } else {
+                val password = CharArray(first.length())
+                first.text.getChars(0, password.size, password, 0)
+                prompt.dismiss()
+                if (uri == null) {
+                    runJob("正在核对并加密应用数据…", true, { request ->
+                        try {
+                            QemuLauncher(this).exportBackup(app, password, request)
+                        } finally {
+                            password.fill('\u0000')
+                        }
+                    }) { prepared ->
+                        export = prepared
+                        try {
+                            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+                                .putExtra(Intent.EXTRA_TITLE, "${app.info.id}-${app.generation}.hkbackup"), 4)
+                        } catch (_: ActivityNotFoundException) {
+                            prepared.close()
+                            export = null
+                            message("没有找到系统文件选择器。", true)
+                        }
+                    }
+                } else {
+                    runJob("正在解密并核对应用备份…", true, { request ->
+                        try {
+                            QemuLauncher(this).inspectBackup(app, uri, password, request)
+                        } finally {
+                            password.fill('\u0000')
+                        }
+                    }) { confirmBackup(it) }
+                }
+            }
+        }
+    }
+
+    private fun confirmBackup(backup: AppBackup) {
+        val info = backup.app.info
+        val created = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(backup.created))
+        var saving = false
+        dialog = AlertDialog.Builder(this).setTitle("替换应用文档和设置？")
+            .setMessage("${info.name} · ${info.versionText}\n${info.id}\n$created · 第 ${backup.generation} 代存档\n\n备份中有 ${backup.count} 个文件（${size(backup.bytes)}）。" +
+                "现有的 ${backup.replaced} 个文件（${size(backup.replacedBytes)}）将全部替换，备份里没有的文档和设置也会删除。\n\n" +
+                "将生成新一代存档，当前存档会成为上一代。缓存、临时文件和其他应用保持不变。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("替换并恢复") { _, _ ->
+                saving = true
+                runJob("正在恢复并校验新存档…", true, { request ->
+                    backup.use { QemuLauncher(this).restoreBackup(it, request) }
+                }) {
+                    installed("已恢复「${info.name}」的 ${backup.count} 个文件，下次启动 iOS 时生效。")
+                }
+            }
+            .setOnDismissListener {
+                if (!saving) backup.close()
+                if (dialog === it) dialog = null
+            }.show()
     }
 
     private fun exportDocuments(app: SavedApp) {
@@ -626,6 +736,9 @@ class IpaActivity : Activity() {
             card.addView(action("下次启动时打开", true) { selectApp(AppOperation.OPEN) }, row(10))
             card.addView(action("导出文档") { exportDocuments(app) }, row(6))
             card.addView(action("导入文档") { chooseDocuments(app) }, row(6))
+            if (storage?.get(app)?.data != null) {
+                card.addView(action("备份与恢复") { dataBackup(app) }, row(6))
+            }
             if (storage != null && storage.generation > 1 && storage[app].data != null) {
                 card.addView(action("从上一代恢复数据") { inspectRestore(app, storage) }, row(6))
             }

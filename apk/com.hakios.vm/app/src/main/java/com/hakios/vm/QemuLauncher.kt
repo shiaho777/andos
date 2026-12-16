@@ -143,6 +143,21 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     internal fun resetData(reset: AppDataReset, request: InstallRequest) =
         withSavedApp(reset.app, request) { disk, image -> reset.save(disk, request, image::checkUnchanged) }
 
+    internal fun exportBackup(app: SavedApp, password: CharArray, request: InstallRequest) =
+        withSavedApp(app, request) { disk, image ->
+            AppBackup.export(disk, app, context.cacheDir, password, request, image::checkUnchanged)
+        }
+
+    internal fun inspectBackup(app: SavedApp, uri: Uri, password: CharArray, request: InstallRequest) =
+        withSavedApp(app, request) { disk, _ ->
+            checkNotNull(context.contentResolver.openInputStream(uri)) { "无法读取应用备份。" }.use {
+                AppBackup.prepare(disk, app, context.cacheDir, it, password, request)
+            }
+        }
+
+    internal fun restoreBackup(backup: AppBackup, request: InstallRequest) =
+        withSavedApp(backup.app, request) { disk, image -> backup.restore(disk, request, image::checkUnchanged) }
+
     internal fun exportDocuments(app: SavedApp, request: InstallRequest) =
         withSavedApp(app, request) { disk, _ -> SavedApps.documents(disk, app, context.cacheDir, request) }
 
