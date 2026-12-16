@@ -287,6 +287,31 @@ static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
     return checkVideoFrames(consumer, &frames);
 }
 
+static BOOL checkOverlayLock(id<MTLCommandBuffer> command, IOSurfaceRef surface)
+{
+    uint32_t before = IOSurfaceGetSeed(surface), locked = 0, after = 0;
+    [command commit];
+    if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, &locked)) return NO;
+    const uint32_t *pixels = IOSurfaceGetBaseAddress(surface);
+    BOOL valid = pixels && IOSurfaceGetBytesPerRow(surface) == 320 && locked != before;
+    for (unsigned y = 0; valid && y < 16; y++) {
+        for (unsigned x = 0; x < 64; x++) {
+            uint32_t expected = y / 4 == 1 ? 0 : y / 4 == 2 ? 0x80000080u :
+                                x < 32 ? 0xffff0000u : 0xff00ff00u;
+            if (pixels[y * 80 + x] != expected) valid = NO;
+        }
+    }
+    if (IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, &after)) return NO;
+    [command waitUntilCompleted];
+    if (!valid || after != locked || command.status != MTLCommandBufferStatusCompleted) {
+        printf("reims: overlay lock failed seeds %u %u %u status=%lu\n",
+               before, locked, after, (unsigned long)command.status);
+        return NO;
+    }
+    printf("reims: IOSurface CPU lock verified 1024 BGRA pixels before completion wait\n");
+    return YES;
+}
+
 static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay)
 {
     io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOMobileFramebuffer"));
@@ -472,8 +497,10 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         readFrame(blit, image, output);
     }
     [blit endEncoding];
-    if (!finish(command)) return NO;
-    if (!mode) {
+    if (mode) {
+        if (!finish(command)) return NO;
+    } else {
+        if (!checkOverlayLock(command, overlay.iosurface)) return NO;
         if (!checkFrame(output.contents, 64, SecondDraw)) return NO;
         printf("reims: IOSurface GPU frame 2 verified\n");
         if (!presentLayers(image.iosurface, overlay.iosurface)) return NO;

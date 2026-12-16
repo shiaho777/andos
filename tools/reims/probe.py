@@ -249,6 +249,8 @@ def android_link(args, work, idroid, reims):
         test = bootstrap / "redwood/bin/session-test"
         run("xcrun", "clang", *TARGET, "-isysroot", args.sdk16, "-Os", "-Wall", "-Werror",
             "-I", reims / "guest/kext/src", "-framework", "IOKit", "-framework", "CoreFoundation",
+            "-fobjc-arc", "-framework", "Foundation", "-framework", "IOSurface",
+            *(["-DHK_TEST_PIPELINES"] if args.pipelines else []),
             HERE / "session_test.m", "-o", test)
         run("codesign", "--force", "--sign", "-", test)
         with (bootstrap / "redwood/etc/rc").open("a") as script:
@@ -774,12 +776,27 @@ def verify_avc(host, log):
             raise RuntimeError(f"Expected {expected}, got {actual}, see {log}")
 
 
+def verify_surface_locks(results, pipelines):
+    if any("Metal write timeout" in line or "refused the naming" in line for line in results):
+        raise RuntimeError("Metal surface write synchronization failed")
+    locks = [line for line in results if line.startswith(("reims: IOSurface CPU lock ", "reims: panel swap 1 ",
+                                                         "reims: surface lock ", "reims: session reopen "))]
+    expected = ["reims: IOSurface CPU lock verified 1024 BGRA pixels before completion wait",
+                "reims: panel swap 1 layers=1 display=1125x2436 completed",
+                "reims: surface lock waited for both queues and peer read 1024 pixels"]
+    if pipelines:
+        expected.append("reims: surface lock timed out without changing the seed")
+    expected.extend(["reims: surface lock released on disconnect and write seeds verified",
+                     "reims: session reopen and zero fill verified"])
+    if locks != expected:
+        raise RuntimeError(f"Invalid IOSurface lock results {locks}")
+
+
 def verify_android(out, pipelines=False):
     log = out / "android.log"
     host = log.read_text(errors="replace")
     results = (out / "guest.log").read_text(errors="replace").splitlines()
-    if any("Metal write timeout" in line or "refused the naming" in line for line in results):
-        raise RuntimeError(f"Metal surface write synchronization failed, see {out}")
+    verify_surface_locks(results, pipelines)
     if pipelines:
         misses = verify_bgra("\n".join(results), host, True)
         states = 24 - misses
@@ -812,8 +829,8 @@ def verify_android(out, pipelines=False):
             host.count("reims host texture lifecycle verified") != 2):
         raise RuntimeError(f"Missing guest or host texture confirmation, see {out}")
     limit = re.search(r"reims: session limit (\d+) verified", "\n".join(results))
-    if not limit or "reims: session reopen and zero fill verified" not in results:
-        raise RuntimeError(f"Session capacity or page reuse check failed, see {out}")
+    if not limit:
+        raise RuntimeError(f"Session capacity check failed, see {out}")
     capacity = int(limit[1])
     sessions = re.findall(r"reims relay (opened|closed) slot=(\d+) client=(\d+)", host)
     opened = [(int(slot), client) for op, slot, client in sessions if op == "opened"]
@@ -861,7 +878,9 @@ def verify_android(out, pipelines=False):
             "reims: exporter exiting while waiting for 19 at 7",
             "reims: child abrupt exited", "reims: IOSurface CPU frame 1 and padding verified",
             "reims: IOSurface GPU frame 1 verified", "reims: child normal exited",
-            "reims: IOSurface CPU frame 2 and padding verified", "reims: IOSurface GPU frame 2 verified",
+            "reims: IOSurface CPU frame 2 and padding verified",
+            "reims: IOSurface CPU lock verified 1024 BGRA pixels before completion wait",
+            "reims: IOSurface GPU frame 2 verified",
             "reims: two commands waiting before cross-queue signal",
             "reims: child patch exited", "reims: IOSurface CPU frame 0 and padding verified",
             "reims: child video exited", "reims: child video-full exited",

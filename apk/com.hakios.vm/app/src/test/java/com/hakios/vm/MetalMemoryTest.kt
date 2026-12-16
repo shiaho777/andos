@@ -174,6 +174,7 @@ class MetalMemoryTest {
         val computed = "reims: 1024 compute results verified"
         val rendered = "reims: 1024 pixels and 2048 guard words verified"
         val waiting = "reims: two commands waiting before cross-queue signal"
+        val locked = "reims: IOSurface CPU lock verified 1024 BGRA pixels before completion wait"
         val peer = "reims: child patch exited"
         val video = "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes"
         val avc = "reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels"
@@ -190,13 +191,15 @@ class MetalMemoryTest {
             "reims: event survived exporter exit at 7" + startClient(1) +
             "reims: peer imported event at 7" + computed + rendered + "reims: child normal exited" +
             "reims: IOSurface CPU frame 2 and padding verified" + "reims: cross-process GPU event notification at 19 verified" +
-            "reims: parent buffer preserved" + computed + frame(2) +
+            "reims: parent buffer preserved" + computed + locked + frame(2) +
             "reims: panel swap 1 layers=1 display=1125x2436 completed" +
             "reims: panel swap 2 layers=2 display=1125x2436 completed" + rendered + waiting +
             peer + "reims: IOSurface CPU frame 0 and padding verified" +
             "reims: child video exited" + full + resumed + patched + video + color + avc + samples + vt +
             "reims: probe finished"
         assertTrue(MetalMemory.verified(records))
+        assertFalse(MetalMemory.verified(records + locked))
+        assertFalse(MetalMemory.verified(records - locked + locked))
         assertFalse(MetalMemory.verified(records - full + full))
         assertFalse(MetalMemory.verified(records + video))
         assertFalse(MetalMemory.verified(records - vt))

@@ -73,6 +73,7 @@ enum {
 };
 
 #define kSurfaceLockReadOnly    1u
+#define kSurfaceLockAvoidSync   2u
 
 #define MINISURF_TABLE_SIZE     16384
 #define MINISURF_MAX_DIMENSION  16384
@@ -742,6 +743,7 @@ MiniIOSurface::beginMetalWrite()
 {
 	IOLockLock(gSurfaceLock);
 	metalWrites++;
+	shared()->seed += 2;
 	IOLockUnlock(gSurfaceLock);
 }
 
@@ -753,13 +755,19 @@ MiniIOSurface::endMetalWrite()
 	IOLockUnlock(gSurfaceLock);
 }
 
+static bool
+waitForMetalLocked(MiniIOSurface *surface, uint64_t deadline)
+{
+	while (surface->metalWrites && mach_absolute_time() < deadline)
+		IOLockSleepDeadline(gSurfaceLock, &surface->metalWrites, deadline, THREAD_UNINT);
+	return !surface->metalWrites;
+}
+
 bool
 MiniIOSurface::waitForMetal(uint64_t deadline)
 {
 	IOLockLock(gSurfaceLock);
-	while (metalWrites && mach_absolute_time() < deadline)
-		IOLockSleepDeadline(gSurfaceLock, &metalWrites, deadline, THREAD_UNINT);
-	bool done = !metalWrites;
+	bool done = waitForMetalLocked(this, deadline);
 	IOLockUnlock(gSurfaceLock);
 	return done;
 }
@@ -940,7 +948,7 @@ class IOSurfaceRootUserClient : public IOUserClient
 	IOReturn trapUnlock(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
 	IOReturn trapDetach(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
 	IOReturn trapRelease(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6);
-	IOReturn lockCommon(uint32_t sid, uint32_t options, user_addr_t seedOut);
+	IOReturn lockCommon(uint32_t sid, uint32_t options, user_addr_t seedOut, bool acquire);
 	IOReturn useCountCommon(uint32_t sid, uint32_t category, int delta);
 
 public:
@@ -1866,30 +1874,37 @@ IOSurfaceRootUserClient::trapDecrementUseCount(void * p1, void * p2, void * p3, 
 	return useCountCommon((uint32_t) (uintptr_t) p1, (uint32_t) (uintptr_t) p2, -1);
 }
 
-/*
- * Lock and unlock do not exclude anybody: the memory is shared and always mapped.
- * What matters is the seed, which tells readers that the pixels may have changed.
- */
 IOReturn
-IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t seedOut)
+IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t seedOut, bool acquire)
 {
-	struct minisurf_client_ref * ref;
 	uint32_t seed = 0;
-
 	IOLockLock(gSurfaceLock);
-	ref = findRef(sid, false);
-	if (ref != NULL) {
-		struct minisurf_shared * sh = ref->surface->shared();
-
-		if (!(options & kSurfaceLockReadOnly)) {
-			sh->seed++;
-		}
-		seed = sh->seed;
-	}
-	IOLockUnlock(gSurfaceLock);
-	if (ref == NULL) {
+	auto *ref = findRef(sid, false);
+	if (!ref) {
+		IOLockUnlock(gSurfaceLock);
 		return kIOReturnNotFound;
 	}
+	auto *surface = ref->surface;
+	if (acquire && surface->metalWrites) {
+		if (options & kSurfaceLockAvoidSync) {
+			IOLockUnlock(gSurfaceLock);
+			return kIOReturnCannotLock;
+		}
+		uint64_t deadline;
+		clock_interval_to_deadline(10000, NSEC_PER_MSEC, &deadline);
+		surfaceHold(surface);
+		bool done = waitForMetalLocked(surface, deadline);
+		ref = findRef(sid, false);
+		surfaceUnhold(surface);
+		if (!ref || !done) {
+			IOLockUnlock(gSurfaceLock);
+			return ref ? kIOReturnTimeout : kIOReturnNotFound;
+		}
+	}
+	auto *sh = ref->surface->shared();
+	if (!(options & kSurfaceLockReadOnly)) sh->seed++;
+	seed = sh->seed;
+	IOLockUnlock(gSurfaceLock);
 	if (seedOut != 0) {
 		copyout(&seed, seedOut, sizeof(seed));
 	}
@@ -1899,13 +1914,13 @@ IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t 
 IOReturn
 IOSurfaceRootUserClient::trapLock(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6)
 {
-	return lockCommon((uint32_t) (uintptr_t) p1, (uint32_t) (uintptr_t) p2, (user_addr_t) (uintptr_t) p3);
+	return lockCommon((uint32_t) (uintptr_t) p1, (uint32_t) (uintptr_t) p2, (user_addr_t) (uintptr_t) p3, true);
 }
 
 IOReturn
 IOSurfaceRootUserClient::trapUnlock(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6)
 {
-	return lockCommon((uint32_t) (uintptr_t) p1, (uint32_t) (uintptr_t) p2, (user_addr_t) (uintptr_t) p3);
+	return lockCommon((uint32_t) (uintptr_t) p1, (uint32_t) (uintptr_t) p2, (user_addr_t) (uintptr_t) p3, false);
 }
 
 /*
