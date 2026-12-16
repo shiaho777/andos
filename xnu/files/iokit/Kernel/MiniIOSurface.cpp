@@ -29,6 +29,7 @@
 #include <sys/proc.h>
 
 #include "MiniIOSurface.h"
+#include "MiniVideo.h"
 
 static_assert(sizeof(struct minisurf_plane) == 0x80, "plane layout");
 static_assert(sizeof(struct minisurf_result) == 0x68, "result layout");
@@ -413,6 +414,30 @@ biplanarLayout(uint32_t format, uint32_t * hsub, uint32_t * vsub, bool * wide)
 	default:
 		return false;
 	}
+}
+
+bool
+MiniIOSurface::videoFrame(MiniVideoFrame *frame) const
+{
+	uint32_t dx, dy;
+	bool wide;
+	if (info.planeCount != 2 || !kpixels || info.offset > info.allocSize ||
+	    !info.width || !info.height || info.width > 16384 || info.height > 16384 ||
+	    !biplanarLayout(info.pixelFormat, &dx, &dy, &wide)) return false;
+	uint32_t available = info.allocSize - info.offset;
+	uint32_t width = (info.width + dx - 1) / dx, height = (info.height + dy - 1) / dy;
+	if (!MiniVideoFrame::fits(planes[0], info.width, info.height, wide ? 2 : 1, available) ||
+	    !MiniVideoFrame::fits(planes[1], width, height, wide ? 4 : 2, available)) return false;
+	if (!frame) return true;
+	const uint8_t *base = pixels();
+	IOLockLock(gSurfaceLock);
+	uint8_t coefficients = shared()->attachments[0x3a];
+	IOLockUnlock(gSurfaceLock);
+	unsigned matrix = coefficients == 1 ? 1 : coefficients == 9 ? 2 : 0;
+	bool full = ((info.pixelFormat >> (wide ? 16 : 0)) & 255) == 'f';
+	*frame = {base + planes[0].offset, base + planes[1].offset, planes[0].bytesPerRow,
+	    planes[1].bytesPerRow, width, height, wide, full, dx == 2, dy == 2, matrix};
+	return true;
 }
 
 static void

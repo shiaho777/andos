@@ -122,7 +122,7 @@ internal fun Instrumentation.verifyMetalLongWait() {
     var elapsed = 0L
     var serial = ""
     val mode = context.assets.open("long-wait.bin").use { image ->
-        QemuLauncher(targetContext).verifyMetalGuest(QemuLauncher.LongWaitTest(image) { text ->
+        QemuLauncher(targetContext).verifyMetalGuest(QemuLauncher.MetalGuestTest(image) { text ->
             serial = text
             if (start == 0L && begin in text) {
                 start = SystemClock.elapsedRealtime()

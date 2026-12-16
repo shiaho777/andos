@@ -103,6 +103,8 @@ struct MiniApkSurfaceContent {
 	uint64_t ticket;
 };
 
+struct MiniVideoFrame;
+
 class MiniIOSurface : public OSObject
 {
 	OSDeclareDefaultStructors(MiniIOSurface);
@@ -129,6 +131,7 @@ public:
 	void beginMetalWrite();
 	void endMetalWrite();
 	bool waitForMetal(uint64_t deadline);
+	bool videoFrame(MiniVideoFrame *frame) const;
 	struct minisurf_result          info;           /* addresses not filled in */
 	struct minisurf_plane           planes[MINISURF_MAX_PLANES];
 	OSDictionary *                  values;

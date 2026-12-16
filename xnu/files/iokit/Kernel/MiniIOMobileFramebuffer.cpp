@@ -40,6 +40,7 @@ extern struct vc_info vinfo;            /* the boot framebuffer, as the text con
 #include <IOKit/IOBufferMemoryDescriptor.h>
 
 #include "MiniIOSurface.h"
+#include "MiniVideo.h"
 #include "../../bsd/sys/hakios.panel.h"
 
 extern "C" void hakios_tl(const char * format, ...) __printflike(1, 2);
@@ -361,7 +362,7 @@ public:
 	void show(const uint8_t * swap, MiniIOSurface ** surfaces, const MiniApkSurfaceContent *content);
 	void kickGpu(void);
 	void updateApkLayers(const uint8_t *swap, MiniIOSurface **surfaces, const MiniApkSurfaceContent *content);
-	void prepareApkScene(struct hakios_apk_scene *scene);
+	void prepareApkScene(struct hakios_apk_scene *scene, bool video = false);
 	unsigned selectApkBandPlane(const struct hakios_apk_scene &scene);
 	void publishApkScene(struct hakios_apk_layer_channel *channel, const struct hakios_apk_scene *scene, bool direct);
 	void presenter(void);
@@ -701,6 +702,7 @@ sample_at(int64_t i, int64_t in, int64_t out)
  * out between N of them, each with rows of its own and a row of blending of its own.
  */
 struct RowJob {
+	MiniVideoFrame  video;
 	const uint8_t * pixels;
 	uint32_t        stride;
 	int32_t         sx, sy, sw, sh, px0, py0, px1, py1, cx0, cx1;
@@ -738,7 +740,21 @@ IOMobileFramebuffer::drawRow(const RowJob *job, int32_t y, uint32_t *to, uint32_
 	bool filter = job->filter;
 
 	const uint32_t *from;
-	if (job->unscaled) {
+	if (job->video.luma) {
+		if (!filter) {
+			uint32_t row = sy + (int64_t)(y - py0) * sh / (py1 - py0);
+			for (int32_t x = cx0; x < cx1; x++) to[x] = job->video.pixel(fColumn[x], row);
+			return;
+		}
+		int64_t at = sample_at(y - py0, sh, py1 - py0);
+		uint32_t row = sy + (at >> 8), weight = at & 255;
+		uint32_t last = fColumn[cx1 - 1] + (fColumnWeight[cx1 - 1] != 0);
+		for (uint32_t c = fColumn[cx0]; c <= last; c++) {
+			uint32_t upper = job->video.pixel(sx + c, row);
+			blendRow[c] = weight ? blend(upper, job->video.pixel(sx + c, row + 1), weight) : upper;
+		}
+		from = blendRow;
+	} else if (job->unscaled) {
 		/* not scaled at all */
 		from = (const uint32_t *)(pixels + (size_t)(sy + y - py0) * stride) + sx;
 		if (job->rgba || job->over) {
@@ -747,15 +763,13 @@ IOMobileFramebuffer::drawRow(const RowJob *job, int32_t y, uint32_t *to, uint32_
 			memcpy(to + px0, from, (size_t)sw * 4);
 		}
 		return;
-	}
-	if (job->half) {
+	} else if (job->half) {
 		from = (const uint32_t *) (pixels + (size_t) (sy + 2 * (y - py0)) * stride) + sx;
 		for (int32_t x = px0; x < px1; x++) {
 			job->store(to[x], from[2 * (x - px0)]);
 		}
 		return;
-	}
-	if (filter) {
+	} else if (filter) {
 		int64_t at = sample_at(y - py0, sh, py1 - py0);
 		uint32_t row = (uint32_t) (at >> 8), weight = (uint32_t) (at & 255);
 		const uint32_t * upper = (const uint32_t *) (pixels + (size_t) (sy + row) * stride) + sx;
@@ -901,7 +915,8 @@ IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int
 	int32_t dx = dst[0], dy = dst[1], dw = dst[2], dh = dst[3];
 	int32_t px0, py0, px1, py1, cx0, cx1;
 	bool filter = gFilter != 0;
-	RowJob job;
+	RowJob job = {};
+	if (s->info.planeCount && !s->videoFrame(&job.video)) return;
 
 	if (sw <= 0 || sh <= 0) {
 		sx = sy = 0;
@@ -1349,7 +1364,7 @@ IOMobileFramebuffer::updateApkLayers(const uint8_t *swap, MiniIOSurface **surfac
 }
 
 void
-IOMobileFramebuffer::prepareApkScene(struct hakios_apk_scene *scene)
+IOMobileFramebuffer::prepareApkScene(struct hakios_apk_scene *scene, bool video)
 {
 	scene->sequence = ++fDrawSequence;
 	scene->generation = fDrawCtrl ? __atomic_load_n(fDrawCtrl + HAKIOS_APKGPU_GENERATION_OFFSET / 4, __ATOMIC_ACQUIRE) : 0;
@@ -1360,7 +1375,10 @@ IOMobileFramebuffer::prepareApkScene(struct hakios_apk_scene *scene)
 		MiniIOSurface *s = fApkSurface[i];
 		const auto &content = fApkContent[i];
 		if (content.texture && content.generation != scene->generation) continue;
-		if (!s || s->info.planeCount || s->info.bytesPerElement != 4 || !s->info.width || !s->info.height ||
+		if (!s) continue;
+		if (s->info.planeCount) {
+			if (!video || !s->videoFrame(nullptr)) continue;
+		} else if (s->info.bytesPerElement != 4 || !s->info.width || !s->info.height ||
 		    s->info.width > 16384 || s->info.height > 16384 || s->info.bytesPerRow < s->info.width * 4 ||
 		    s->info.offset > s->info.allocSize || (uint64_t)s->info.bytesPerRow * (s->info.height - 1) +
 		    s->info.width * 4 > s->info.allocSize - s->info.offset) continue;
@@ -1448,7 +1466,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 	bool directScene = false;
 	const bool composite = gMetalScanout && !apk_gpu && !gHakiosGpu;
 	if (channel || composite) updateApkLayers(swap, surfaces, composite ? nullptr : content);
-	if (composite) prepareApkScene(&scene);
+	if (composite) prepareApkScene(&scene, true);
 	if (layered) {
 		prepareApkScene(&scene);
 		auto &base = scene.layers[0];
@@ -1592,7 +1610,8 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 		if (s == NULL) {
 			continue;
 		}
-		if (s->info.bytesPerElement == 4 && s->info.planeCount == 0) {
+		const bool video = composite && s->info.planeCount && scene.layers[layer].surface;
+		if (video || (s->info.bytesPerElement == 4 && s->info.planeCount == 0)) {
 			int handed = 0;
 
 			if (!fGraphics) {
@@ -1618,7 +1637,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 			if (!composite && !layered && !handed && !(apk_gpu_drawing && layer == 0)) {
 				drawLayer(s, src, dst);
 			}
-			if (layer == 0) {
+			if (layer == 0 && !video) {
 				recorded = s;   /* (recorded once the frame is in the panel's memory: see below) */
 			}
 		}

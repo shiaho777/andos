@@ -552,6 +552,19 @@ Metal 命令提交后，驱动按队列和序号登记待写入的 IOSurface，�
 
 此测试使用 HakiOS 客体中的命名 Mach 服务和 iOS 私有接口。上述命令使用 Apple Silicon HVF 客体和 ARM64 Android 模拟器的 Vulkan 宿主。也可以在 [Android 本机运行 QEMU 和 Vulkan 宿主](android-metal.md#在-android-本机验证跨进程-metal-显示)，用虚拟触屏逐帧切换场景。尚未覆盖持续高帧率、多客户端并发或 Android 真机上的跨进程 NSXPC。
 
+## 双平面视频合成
+
+在 Metal 帧缓冲合成路径中，[MiniIOSurface](../xnu/files/iokit/Kernel/MiniIOSurface.cpp)检查亮度和交错色度平面的尺寸、单元大小、行跨度、偏移和最后一行的可读范围。压缩、非线性或超出分配范围的平面会被跳过。iOS 16.5 客体调用 `IOSurfaceSetValue` 设置 `IOSurfaceYCbCrMatrix` 时，实际更新共享页批量附件的第 5 位字段，字节偏移为 `0x3a`。实测 BT.709 对应 1，BT.601 对应 6，BT.2020 对应 9。没有指定或无法识别时使用 BT.601。
+
+[转换代码](../xnu/files/iokit/Kernel/MiniVideo.h)读取 8 位样本或 16 位字的高 10 位，支持 4:2:0、4:2:2 和 4:4:4 两种范围共 12 种布局。先按原图坐标重建居中的色度，再转换为不透明 BGRA8。颜色矩阵和量化范围沿用 Metal 采样规则，未做 HDR 色调映射。最近邻直接读取对应像素，双线性逐行转换可见区再复用原来的缩放逻辑。合成由 XNU 的 CPU 工作线程完成，输入仍来自同步写回的 IOSurface。
+
+[Android 四图层测试](android-metal.md#验证双平面视频图层)覆盖 NV12 和 P010 的最近邻、双线性和奇数裁切起点。[独立测试](../tools/reims/video_frame_test.cpp)覆盖全部 12 种布局、奇数宽高、带填充的行、过小的平面和越界偏移。可以从仓库根目录运行。
+
+```sh
+clang++ -std=c++17 -O2 -Wall -Wextra -Werror tools/reims/video_frame_test.cpp -o /tmp/hakios-video-frame-test
+/tmp/hakios-video-frame-test
+```
+
 ## 跨进程 Metal 共享事件
 
 iOS 16.5 的 `MTLSharedEventListener` 通过 [MiniIOSurface](../xnu/files/iokit/Kernel/MiniIOSurface.cpp) 的方法 40 注册异步通知端口，通过方法 41 注销。内核按连接和 64 位回调上下文区分监听器，每个连接最多保留 1,024 个。注销或关闭连接时释放对应的 Mach 发送权。此处负责监听器的注册和回收，Metal 事件的值和通知仍由 reims 驱动传递，未实现通用 IOSurface 事件投递。

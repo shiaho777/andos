@@ -136,6 +136,27 @@ API 35 ARM64 模拟器在 TCG 下连续两次完成该测试。两次关闭都�
 
 API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连续启动、异步通知、缓冲区填充、计算、绘制和双图层显示。尚未在提供 KVM 的 Android 真机上验证。
 
+### 验证双平面视频图层
+
+Metal 启动时，显示驱动可以直接合成双平面 YCbCr 图层。更新 XNU 内核，按[客体自检](#构建-android-本机的客体自检)的步骤给 `build_host.py` 增加 `--video-panel-test`，安装配套的调试 APK 和测试 APK。导入系统盘后运行以下命令。
+
+```sh
+adb shell am instrument -w -r -e metal video-panel com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb exec-out run-as com.hakios.vm cat cache/video-panel-0.png > video-panel-0.png
+adb exec-out run-as com.hakios.vm cat cache/video-panel-1.png > video-panel-1.png
+```
+
+测试 APK 分别提供最近邻和双线性两种缩放配置。两份镜像使用与主 APK 的 `guest.bin` 相同的内核和内存盘。测试先核对源镜像摘要，再分别启动 iOS。每次运行都在[双图层显示](reims-vgpu.md#双图层显示)之后追加第三次交换，把四张 54 × 18 的 IOSurface 同时交给显示驱动。每张图的一个平面来自其他进程，另一个平面由 Metal 提交到 Vulkan 绘制。右半屏两张图从 (1, 1) 开始裁切至 52 × 16。
+
+| 位置 | 像素格式 | 范围 | 颜色矩阵 | Metal 写入 |
+| --- | --- | --- | --- | --- |
+| 左上 | NV12 `420v` | 视频 | 默认 BT.601 | 色度 |
+| 右上 | P010 `x420` | 视频 | BT.709 | 亮度 |
+| 左下 | NV12 `420f` | 全范围 | BT.2020 | 亮度 |
+| 右下 | P010 `xf20` | 全范围 | BT.601 | 色度 |
+
+[Android 验证程序](../apk/com.hakios.vm/app/src/androidTest/java/com/hakios/vm/MetalVideoPanel.kt)要求复制前后显示序号均为 6，使用浮点参考公式生成预期颜色。每个像素必须不透明，RGB 各通道误差上限为 2。API 35 ARM64 模拟器上使用 TCG 和硬件 Vulkan，两次均通过 563 × 1218 个像素的校验，最大通道误差均为 1。普通自检仍然只提交两帧。该测试使用静态图案，尚未验证真机视频播放的帧率或功耗。
+
 ## 用 Metal 启动 iOS
 
 使用上面的 `--springboard-root` 构建选项。在单独的工作目录按项目说明运行 `make fetch` 和 `SHARE=1 make images`，保留原有系统盘和用户数据。导入更新后的 `userland/system.apfs`，在提供 KVM 的设备上打开「高级选项」，点「使用 Metal 启动 iOS（实验）」。普通启动的自动选择和手动软件渲染保持原样。

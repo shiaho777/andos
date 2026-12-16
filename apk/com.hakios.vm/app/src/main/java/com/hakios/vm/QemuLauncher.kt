@@ -538,9 +538,11 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         "-numa", "node,nodeid=0,memdev=scanout-ram",
         "-numa", "node,nodeid=1,memdev=guest-ram,cpus=0-${cpus - 1}")
 
-    internal class LongWaitTest(val image: java.io.InputStream, val observe: (String) -> Unit)
+    internal class MetalGuestTest(val image: java.io.InputStream,
+                                  val capture: ((SharedScanout) -> Bitmap)? = null,
+                                  val observe: ((String) -> Unit)? = null)
 
-    internal fun verifyMetalGuest(test: LongWaitTest? = null, onPanel: (Bitmap) -> Unit = {}): String = synchronized(runtimeLock) {
+    internal fun verifyMetalGuest(test: MetalGuestTest? = null, onPanel: (Bitmap) -> Unit = {}): String = synchronized(runtimeLock) {
         check(BuildConfig.METAL_GUEST && available()) { "此构建未包含 Metal 客体自检。" }
         val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
         val kvm = kvmStatus() == null
@@ -583,7 +585,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     }
 
     private fun runMetalGuest(args: List<String>, metal: MetalVm, ram: SharedRam,
-                              kvm: Boolean, test: LongWaitTest?, onPanel: (Bitmap) -> Unit) {
+                              kvm: Boolean, test: MetalGuestTest?, onPanel: (Bitmap) -> Unit) {
         val directory = metal.directory
         val errors = directory.resolve("qemu.log")
         val serial = directory.resolve("guest.log")
@@ -594,7 +596,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         process.set(vm)
         val timeout = Thread {
             try {
-                if (!vm.waitFor(if (test == null) 150 else 300, java.util.concurrent.TimeUnit.SECONDS)) vm.destroyForcibly()
+                if (!vm.waitFor(if (test?.observe == null) 150 else 300, java.util.concurrent.TimeUnit.SECONDS)) vm.destroyForcibly()
             } catch (_: InterruptedException) {
                 return@Thread
             }
@@ -621,8 +623,8 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             metal.failure()?.let { error(it) }
             check(MetalMemory.verified(lines)) { "iOS 客体未通过 Metal 设备、计算、像素或显示提交验证。" }
             val frame = checkNotNull(ram.map(lines.joinToString("\n"))) { "找不到 iOS 共享帧缓冲。" }
-            val panel = MetalPanel.capture(frame)
-            Log.i("HakiOSMetal", "Verified Metal panel ${panel.width}x${panel.height} with two layers")
+            val panel = test?.capture?.invoke(frame) ?: MetalPanel.capture(frame)
+            if (test?.capture == null) Log.i("HakiOSMetal", "Verified Metal panel ${panel.width}x${panel.height} with two layers")
             onPanel(panel)
         } catch (error: Exception) {
             Log.e("HakiOSMetal", errorTail(errors, serial), error)

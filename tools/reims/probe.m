@@ -249,6 +249,8 @@ static IOSurfaceRef inheritedSurface(unsigned index) CF_RETURNS_RETAINED
 #include "avc_samples_test.h"
 #include "avc_vt_test.h"
 
+static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay, VideoFrames *video);
+
 static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
 {
     id<MTLDevice> device = consumer.device;
@@ -338,6 +340,7 @@ static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
     [target getBytes:pixels bytesPerRow:256 fromRegion:MTLRegionMake2D(0, 0, 64, 16) mipmapLevel:0];
     if (!checkFrame(pixels, 64, Patched)) return NO;
     printf("reims: IOSurface partial blits, peer pixels and padding verified\n");
+    if (strstr(arguments, "hk_video_panel=1") && !presentLayers(NULL, NULL, &frames)) return NO;
     return checkVideoFrames(consumer, &frames);
 }
 
@@ -366,7 +369,7 @@ static BOOL checkOverlayLock(id<MTLCommandBuffer> command, IOSurfaceRef surface)
     return YES;
 }
 
-static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay)
+static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay, VideoFrames *video)
 {
     io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOMobileFramebuffer"));
     if (!service) return NO;
@@ -386,7 +389,20 @@ static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay)
     swap.source[0] = swap.source[1] = (struct HkPanelRect){0, 0, 64, 16};
     swap.destination[0] = (struct HkPanelRect){0, 0, w, h};
     swap.destination[1] = (struct HkPanelRect){w / 4, h / 4, w - 2 * (w / 4), h - 2 * (h / 4)};
-    for (unsigned i = 0; i < 2; ++i) {
+    if (video) {
+        CFStringRef matrices[] = {NULL, CFSTR("ITU_R_709_2"), CFSTR("ITU_R_2020"), CFSTR("ITU_R_601_4")};
+        for (unsigned i = 0; i < 4; ++i) {
+            IOSurfaceRef surface = video->planes[i][0].iosurface;
+            if (matrices[i]) IOSurfaceSetValue(surface, CFSTR("IOSurfaceYCbCrMatrix"), matrices[i]);
+            swap.surface[i] = IOSurfaceGetID(surface);
+            swap.enabled[i] = 1;
+            int x = (i & 1) ? w / 2 : 0, y = (i & 2) ? h / 2 : 0;
+            swap.destination[i] = (struct HkPanelRect){x, y, x ? w - x : w / 2, y ? h - y : h / 2};
+            swap.source[i] = (i & 1) ? (struct HkPanelRect){1, 1, 52, 16} : (struct HkPanelRect){0, 0, 54, 18};
+        }
+        swap.set = 15;
+    }
+    for (unsigned i = 0; i < (video ? 1u : 2u); ++i) {
         uint64_t ticket = 0;
         count = 1;
         result = IOConnectCallScalarMethod(fb, kFBMethodSwapBegin, NULL, 0, &ticket, &count);
@@ -395,15 +411,18 @@ static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay)
             return NO;
         }
         swap.id = (uint32_t)ticket;
-        swap.surface[0] = 0;
-        swap.enabled[0] = 0;
-        swap.surface[i] = IOSurfaceGetID(i ? overlay : base);
-        swap.enabled[i] = 1;
-        swap.set = 1u << i;
+        if (!video) {
+            swap.surface[0] = 0;
+            swap.enabled[0] = 0;
+            swap.surface[i] = IOSurfaceGetID(i ? overlay : base);
+            swap.enabled[i] = 1;
+            swap.set = 1u << i;
+        }
         result = IOConnectCallStructMethod(fb, kFBMethodSwapEnd, &swap, sizeof(swap), NULL, NULL);
         if (!result) result = IOConnectCallScalarMethod(fb, kFBMethodSwapWait, &ticket, 1, NULL, NULL);
         if (result) break;
-        printf("reims: panel swap %u layers=%u display=%dx%d completed\n", swap.id, i + 1, w, h);
+        if (video) printf("reims: video swap %u layers=4 display=%dx%d completed\n", swap.id, w, h);
+        else printf("reims: panel swap %u layers=%u display=%dx%d completed\n", swap.id, i + 1, w, h);
     }
     IOServiceClose(fb);
     return result == KERN_SUCCESS;
@@ -621,7 +640,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         if (!checkOverlayLock(command, overlay.iosurface)) return NO;
         if (!checkFrame(output.contents, 64, SecondDraw)) return NO;
         printf("reims: IOSurface GPU frame 2 verified\n");
-        if (!presentLayers(image.iosurface, overlay.iosurface)) return NO;
+        if (!presentLayers(image.iosurface, overlay.iosurface, NULL)) return NO;
     }
     if (!checkFrame(privatePixels.contents, 64, mode ? FirstDraw : SecondDraw)) return NO;
     printf("reims: private texture %s verified 1024 pixels\n", exporting ? "render" : mode ? "peer read" : "peer update");

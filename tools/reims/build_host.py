@@ -120,12 +120,20 @@ def build(work, args):
         run("python3", ROOT / "xnuloader/mkpayload.py", "-o", payload, f"kernel={args.guest_kernel}",
             f"ramdisk={disk}", "--cmdline", command)
         artifacts.append(payload)
-        if args.long_wait_test:
+        if args.long_wait_test or args.video_panel_test:
             tests = work / "runtime/androidTestAssets"
             tests.mkdir()
-            run("python3", ROOT / "xnuloader/mkpayload.py", "-o", tests / "long-wait.bin",
-                f"kernel={args.guest_kernel}", f"ramdisk={disk}", "--cmdline", command + " hk_queue_test=1 hk_reims_stats=1")
-            (tests / "long-wait-source.sha256").write_text(hashlib.sha256(payload.read_bytes()).hexdigest())
+            digest = hashlib.sha256(payload.read_bytes()).hexdigest()
+            if args.long_wait_test:
+                run("python3", ROOT / "xnuloader/mkpayload.py", "-o", tests / "long-wait.bin",
+                    f"kernel={args.guest_kernel}", f"ramdisk={disk}", "--cmdline", command + " hk_queue_test=1 hk_reims_stats=1")
+                (tests / "long-wait-source.sha256").write_text(digest)
+            if args.video_panel_test:
+                for filtering in (0, 1):
+                    options = command.replace("fb_filter=0", f"fb_filter={filtering}") + " hk_video_panel=1"
+                    run("python3", ROOT / "xnuloader/mkpayload.py", "-o", tests / f"video-panel-{filtering}.bin",
+                        f"kernel={args.guest_kernel}", f"ramdisk={disk}", "--cmdline", options)
+                (tests / "video-panel-source.sha256").write_text(digest)
         if args.springboard_root:
             board = assets / "springboard.bin"
             run("bash", ROOT / "userland/build-disk-boot.sh", board, args.springboard_root, args.guest_kernel,
@@ -162,12 +170,15 @@ def main():
     parser.add_argument("--luma-test", action="store_true", help="Build a six-frame NSXPC payload for the Android test APK")
     parser.add_argument("--queue-stall-test", action="store_true", help="Build a test-only Vulkan host with a submission gate")
     parser.add_argument("--long-wait-test", action="store_true", help="Package a prolonged cross-queue wait in the test APK")
+    parser.add_argument("--video-panel-test", action="store_true", help="Package nearest and filtered video layer checks in the test APK")
     parser.add_argument("--sdk16", type=Path, default=ROOT / "xnu-deps/theos-mac/sdks/iPhoneOS16.5.sdk")
     args = parser.parse_args()
     if args.queue_stall_test and args.guest_kernel:
         parser.error("--queue-stall-test requires a standalone test host without a guest image")
     if args.long_wait_test and not args.guest_kernel:
         parser.error("--long-wait-test requires --guest-kernel and --guest-apk")
+    if args.video_panel_test and not args.guest_kernel:
+        parser.error("--video-panel-test requires --guest-kernel and --guest-apk")
     if args.luma_test and not args.springboard_root:
         parser.error("--luma-test requires --springboard-root")
     if args.springboard_root and (not args.guest_kernel or not (args.springboard_root / "LaunchDaemons/com.apple.backboardd.plist").is_file()):
