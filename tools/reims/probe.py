@@ -98,7 +98,7 @@ def build_guest(idroid, reims, sdk16, bootstrap, work, pipelines=False):
         userland / "src/disk_stage0.c", mini / "mini.c", mini / "start.S")
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
     run("git", "apply", "--unidiff-zero", HERE / "ios-events.patch", HERE / "ios-surface.patch",
-        HERE / "ios-profile.patch", HERE / "ios-pipeline.patch", cwd=reims)
+        HERE / "ios-profile.patch", HERE / "ios-pipeline.patch", HERE / "ios-avc.patch", cwd=reims)
     source = reims / "guest/bundle/src"
     flags = ["xcrun", "clang++", *TARGET, "-isysroot", sdk, "-std=c++17", "-Os",
              "-I", idroid / "gpu/bundle/compat", "-I", HERE, "-I", source, "-I", reims / GRAPHICS]
@@ -111,7 +111,7 @@ def build_guest(idroid, reims, sdk16, bootstrap, work, pipelines=False):
         run(*flags, *(objc if path.suffix == ".mm" else []), "-c", path, "-o", obj)
         return obj
 
-    files = sorted(source.glob("*.cpp")) + sorted(source.glob("*.mm")) + [HERE / "pipeline_library.mm"]
+    files = sorted(source.glob("*.cpp")) + sorted(source.glob("*.mm")) + [HERE / "pipeline_library.mm", HERE / "avc_guest.mm"]
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         objects = list(pool.map(compile_source, files))
     bundle = bootstrap / "redwood/lib/Extensions" / BUNDLE
@@ -222,7 +222,7 @@ def android_link(args, work, idroid, reims):
     compiler = args.ndk / "toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android31-clang++"
     run(compiler, "-O2", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", idroid / "kernel",
         "-I", reims / "guest/kext/src", "-I", reims / GRAPHICS, HERE / "host_check.cpp",
-        "-static-libstdc++", "-Wl,-z,max-page-size=16384", "-o", staging / "relay")
+        "-lmediandk", "-static-libstdc++", "-Wl,-z,max-page-size=16384", "-o", staging / "relay")
     adb = ["adb", "-s", args.android]
     name = "hakios-" + secrets.token_hex(10)
     remote = "/data/local/tmp/" + name
@@ -469,6 +469,20 @@ def verify_deferred_close(host, abrupt, normal):
         raise RuntimeError("Host failed to close a GPU context")
 
 
+def verify_avc(host, log):
+    records = [line for line in host.splitlines() if line.startswith(("reims AVC ", "reims host completed "))]
+    video = records[-14:]
+    if len(video) != 14 or not re.fullmatch(r"reims AVC decoder=\S+ size=176x96", video[0]):
+        raise RuntimeError(f"Missing AVC decoder, see {log}")
+    if any(line.startswith("reims AVC ") for line in records[:-14]) or records[-1] != "reims AVC closed":
+        raise RuntimeError(f"Unexpected AVC session lifetime, see {log}")
+    for index in range(6):
+        frame, completion = video[1 + index * 2:3 + index * 2]
+        if (frame != f"reims AVC frame pts={1234 + index * 40000} bytes=25344" or
+                not completion.startswith("reims host completed ")):
+            raise RuntimeError(f"Unexpected AVC frame {index}, see {log}")
+
+
 def verify_android(out, pipelines=False):
     log = out / "android.log"
     host = log.read_text(errors="replace")
@@ -560,7 +574,8 @@ def verify_android(out, pipelines=False):
             "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes",
             "reims: IOSurface partial blits, peer pixels and padding verified",
             "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes",
-            "reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples"]:
+            "reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples",
+            "reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels"]:
         raise RuntimeError(f"Unexpected IOSurface readback {frames}, see {out}")
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+) queue=([1-9]\d*)", host)
     sequences = [(0, 1), (1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3), (0, 2), (0, 3)]
@@ -575,9 +590,11 @@ def verify_android(out, pipelines=False):
     main = 21 if pipelines else 4
     producer = 4 if pipelines else 3
     start_wait = len(sequences)
-    if len(actual) != start_wait + 5 or actual[-2:] != [(0, main + 2), (0, main + 3)]:
-        raise RuntimeError(f"Missing ordered video plane and color readbacks, see {log}")
-    last = actual[start_wait:-2]
+    video = [(0, main + i) for i in range(2, 10)]
+    if len(actual) != start_wait + 3 + len(video) or actual[-len(video):] != video:
+        raise RuntimeError(f"Missing ordered plane, color and AVC readbacks, see {log}")
+    verify_avc(host, log)
+    last = actual[start_wait:-len(video)]
     if (last.count((producer, 1)) != 1 or
             [pair for pair in last if pair[0] == 0] != [(0, main), (0, main + 1)]):
         raise RuntimeError(f"Unexpected cross-queue completions {last}, see {log}")
@@ -599,7 +616,7 @@ def verify_android(out, pipelines=False):
                 "reims: 1024 compute results verified", "reims: 1024 pixels and 2048 guard words verified"]
     if not all(results.count(line) == 3 for line in expected) or "reims: parent buffer preserved" not in results:
         raise RuntimeError(f"Missing iOS default device or GPU readback, see {out}")
-    print(f"Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, deferred context close, cross-queue GPU events, three Metal clients, {len(completions)} Vulkan completions "
+    print(f"Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, AVC decode, deferred context close, cross-queue GPU events, three Metal clients, {len(completions)} Vulkan completions "
           f"and the {capacity}-session limit")
 
 

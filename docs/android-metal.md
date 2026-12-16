@@ -87,7 +87,9 @@ cd apk/com.hakios.vm
 
 跨队列等待期间，另一个只使用 CPU 的子进程会改写第二张 IOSurface。Android 依次核对等待、子进程退出、CPU 图案、队列恢复和[局部写回](reims-vgpu.md#等待期间的局部写回)。成功时日志包含 `reims: IOSurface partial blits, peer pixels and padding verified`。另两个子进程更新[四张双平面视频图像](reims-vgpu.md#nv12-和-p010-双平面写回)。自检还要验证亮度和色度分别作为渲染附件时不会覆盖另一平面，检查 CPU 局部更新，并用 GPU 回读全部八个平面。成功日志须包含 `reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes`。
 
-随后执行[双平面视频采样](reims-vgpu.md#双平面视频采样)，检查 8 位和 10 位的 4:2:0、4:2:2、4:4:4 纹理的直接读取、最近邻和双线性采样。成功日志须包含 `reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples`。请同步更新 APK、`video.metallib` 和 `guest.bin`。
+随后执行[双平面视频采样](reims-vgpu.md#双平面视频采样)，检查 8 位和 10 位的 4:2:0、4:2:2、4:4:4 纹理的直接读取、最近邻和双线性采样。成功日志须包含 `reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples`。
+
+最后运行 [AVC 解码与 Metal 回读](reims-vgpu.md#avc-解码与-metal-回读)。Android 端须提供能向 AImageReader 输出可读 YUV 420 888 的 H.264 解码器。宿主记录解码器名称、前六帧的微秒时间戳和字节数，客体成功时输出 `reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels`。请同步更新 APK、客体驱动、`video.metallib` 和 `guest.bin`。
 
 ### 排查宿主通信故障
 

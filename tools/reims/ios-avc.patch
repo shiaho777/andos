@@ -1,0 +1,16 @@
+diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
+--- a/guest/bundle/src/RgfxMetalDevice.mm
++++ b/guest/bundle/src/RgfxMetalDevice.mm
+@@ -1633,2 +1633,12 @@
++- (kern_return_t)hkAvcCall:(const uint64_t *)args input:(const void *)input length:(size_t)length
++                      reply:(uint64_t *)reply output:(void *)output size:(size_t *)size
++{
++    if (!_conn) return kIOReturnNotOpen;
++    uint32_t count = 2;
++    auto result = IOConnectCallMethod(rgfxKextConn(&_link), kRgfxAccelMethodSubmit, args, 4,
++                                      input, length, reply, &count, output, size);
++    return count == 2 ? result : kIOReturnBadArgument;
++}
++
+ - (void)rgfxRingDoorbell:(uint32_t)ringId
+ {

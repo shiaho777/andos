@@ -231,16 +231,17 @@ reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes
 reims: IOSurface partial blits, peer pixels and padding verified
 reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes
 reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples
+reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels
 reims: probe finished
 reims: session limit 8 verified
 reims: session reopen and zero fill verified
 Verified RGBA scanout and BGRA overlay across both 1125x2436 frames
-Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, deferred context close, cross-queue GPU events, three Metal clients, 14 Vulkan completions and the 8-session limit
+Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, AVC decode, deferred context close, cross-queue GPU events, three Metal clients, 20 Vulkan completions and the 8-session limit
 ```
 
 父进程完成填充后保留队列和缓冲区，依次启动两个子进程。每个子进程独立创建默认 Metal 设备，完成填充、计算和离屏绘制。第一个在队列有命令等待另一进程发出信号时调用 `_exit`，第二个正常退出。脚本检查第一个子进程的宿主上下文退出时仍有计算绘制队列和事件监听队列待回收，第二个子进程复用同一槽位并获得新客户端 ID。父进程检查原有缓冲区，随后在原队列上完成计算和绘制。
 
-三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。默认测试检查 14 条成功完成记录，核对三个 Metal 客户端的回读结果、父进程的跨队列等待，以及最后两次提交的视频平面回读和颜色采样。启用 `--pipelines` 时，父进程额外提交两次 RGB444 绘制、一次五输入附件绘制，以及三种 XR sRGB 格式各自的绘制、跨命令缓冲区读取、跨 mip 层采样和着色器写入。553 和 555 各增加一次传输测试，其中两次上传和两次 CPU 回读通过独立的传输队列完成。脚本按队列 ID 分别核对父进程主队列的 24 条记录、传输队列的 8 条记录、发信号队列的 1 条记录和两个子进程各 3 条记录，共检查 39 条成功完成记录。两个模式都另外检查第一个子进程在退出时留下的一条等待命令。
+三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。默认测试检查 20 条成功完成记录，核对三个 Metal 客户端的回读结果、父进程的跨队列等待，以及最后八次提交的视频平面回读、颜色采样和六次 AVC 解码帧读取。启用 `--pipelines` 时，父进程额外提交两次 RGB444 绘制、一次五输入附件绘制，以及三种 XR sRGB 格式各自的绘制、跨命令缓冲区读取、跨 mip 层采样和着色器写入。553 和 555 各增加一次传输测试，其中两次上传和两次 CPU 回读通过独立的传输队列完成。脚本按队列 ID 分别核对父进程主队列的 30 条记录、传输队列的 8 条记录、发信号队列的 1 条记录和两个子进程各 3 条记录，共检查 45 条成功完成记录。两个模式都另外检查第一个子进程在退出时留下的一条等待命令。
 
 | 提交 | iOS 端校验 |
 | --- | --- |
@@ -319,7 +320,35 @@ xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Me
 "$work/video-native" tools/reims/video.metal
 ```
 
-10 位分量存放在 16 位字的高 10 位。上述验证不覆盖打包的 10 位格式、sRGB 视图或视频解码。
+10 位分量存放在 16 位字的高 10 位。上述采样验证不覆盖打包的 10 位格式和 sRGB 视图。
+
+### AVC 解码与 Metal 回读
+
+参考 [iDroid 的 AVC 实验](https://github.com/tiann/iDroid/tree/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/spikes/avc)，HakiOS 在 Android 本机和 HVF 转发两条路径上通过 MediaCodec 解码 H.264。iOS 进程先创建设备以加载图形驱动，再用 `NSClassFromString(@"HKAVCDecoder")` 取得实现 [HKAVCDecoding](../tools/reims/avc_guest.h) 的类。XNU 每个进程只允许一个图形连接，[客体驱动](../tools/reims/avc_guest.mm)复用 Metal 设备的连接。每个连接同时只能打开一个解码器。
+
+1. 用 `decoderWithWidth:height:` 指定实际画面尺寸。两边须为偶数，介于 16 和 1,920 之间，总像素数不超过 1,920 × 1,080。具体支持的分辨率取决于设备解码器。
+2. 在同一串行队列上按解码顺序调用 `enqueueAnnexB:presentationTimeUs:`，每次提交一个完整的 Annex B 访问单元，首个关键帧包含 SPS 和 PPS。时间戳为非负微秒数。单个访问单元上限为 4 MiB，仍须能放入 MediaCodec 提供的输入缓冲区。
+3. 交替调用 `receiveInto:presentationTimeUs:`，提供尺寸匹配的双平面 `420v` IOSurface。返回 `HkAvcOK` 时读取输出时间戳和图像。若输入端返回 `HkAvcAgain`，先尝试取出输出，再用原数据和时间戳重试。若输出端返回该状态，可继续送入数据或稍后重试。
+4. 最后一帧入队后调用 `drain`，遇到 `HkAvcAgain` 继续收帧并重试。排空请求成功后继续接收，直到 `HkAvcEnd`，然后调用 `close`。收到 `HkAvcInvalid` 时检查参数和调用顺序，收到 `HkAvcFailed` 时关闭解码器。进程退出时 Android 一并释放该连接的解码器。
+
+[传输协议](../tools/reims/avc_wire.h)复用图形提交消息，每段最多 16 KiB，按字节偏移拼接。[Android 解码器](../tools/reims/avc_host.hpp)从 AImageReader 读取 YUV 420 888 图像，按裁剪范围、行跨度和像素间距提取 Y、Cb、Cr，按 NV12 顺序送回。客体收齐一帧后才在写锁内逐行更新两个平面，保留行尾填充。这条路径有 CPU 复制，当前适用于显式调用该接口的开发程序。尚未接入系统 VideoToolbox、Safari 播放或音视频同步，也没有验证物理设备的硬件加速和持续吞吐量。
+
+[自检](../tools/reims/avc_test.h)生成 176 × 96 的[测试码流](../tools/reims/avc_clip.h)，包含一个 IDR 帧和五个只更新一个宏块的 P 帧。每帧 25,344 字节，首帧时间戳为 1,234 微秒，之后每帧增加 40,000 微秒。自检检查全部 152,064 字节及行尾填充，复用同一张 IOSurface 和格式 500 的纹理，通过 Metal 读取 101,376 个像素，逐个对照 CPU 的色度插值和 BT.601 转换结果。
+
+可在 ARM64 Android 上独立运行[通道测试](../tools/reims/avc_channel_test.cpp)，检查越界、非连续偏移、分块读写、排空和重新打开。以下命令在 Apple Silicon 上从仓库根目录执行，`ANDROID_SERIAL` 指向测试设备。
+
+```sh
+work=$(mktemp -d)
+ndk="$HOME/Library/Android/sdk/ndk/28.2.13676358"
+"$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android31-clang++" \
+  -std=c++17 -O2 -Wall -Wextra -Werror tools/reims/avc_channel_test.cpp \
+  -static-libstdc++ -lmediandk -o "$work/channel-test"
+remote=$(adb shell mktemp -d /data/local/tmp/hkavc.XXXXXXXX)
+adb push "$work/channel-test" "$remote/channel-test"
+adb shell "$remote/channel-test"
+adb shell rm "$remote/channel-test"
+adb shell rmdir "$remote"
+```
 
 ## 双图层显示
 

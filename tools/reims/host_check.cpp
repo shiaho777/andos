@@ -17,6 +17,7 @@
 #include "gpu_link.h"
 #include "../../xnu/files/bsd/sys/hakios.reims.h"
 #include "wire_bytes.hpp"
+#include "avc_host.hpp"
 #include "RgfxUserClientABI.hpp"
 
 namespace linkabi = idroid::gpulink;
@@ -42,6 +43,7 @@ struct Link {
     uint64_t regionSize = 0;
     uint64_t client = 0, key = 0;
     Bytes answer;
+    AvcChannel avc;
 
     explicit Link(const char *name, bool quiet = false, const Link *attach = nullptr)
     {
@@ -482,6 +484,13 @@ static int relay(const char *socket, Link &device, FILE *widgets)
             break;
         default:
             return 1;
+        }
+        if (link.avc.handle(m)) {
+            memory.collect(session->rings.get());
+            m.event = memory.waiting();
+            require(hk_transfer(STDOUT_FILENO, &m, sizeof(m), 1), "AVC response");
+            memory.sendChanges();
+            continue;
         }
         linkabi::Request request{};
         auto reply = forwardMethod(link, m, request);

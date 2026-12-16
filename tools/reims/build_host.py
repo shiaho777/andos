@@ -77,7 +77,7 @@ def build(work, args):
     run(cxx, work / "host.o", "-L", libs, "-lreims_vgpu", "-lmediandk", "-lnativewindow", "-landroid",
         "-Wl,-rpath,$ORIGIN", *link, "-o", libs / "libhakios_metal_host.so")
     run(cxx, "-O2", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", idroid / "kernel",
-        "-I", reims / "guest/kext/src", "-I", reims / GRAPHICS, HERE / "host_check.cpp", *link,
+        "-I", reims / "guest/kext/src", "-I", reims / GRAPHICS, HERE / "host_check.cpp", "-lmediandk", *link,
         "-o", libs / "libhakios_metal_check.so")
     for binary in libs.glob("*.so"):
         headers = subprocess.check_output([llvm / "llvm-readelf", "-lW", binary], text=True)

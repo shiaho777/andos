@@ -76,7 +76,8 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                 "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes",
                 "reims: IOSurface partial blits, peer pixels and padding verified",
                 "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes",
-                "reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples")
+                "reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples",
+                "reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels")
 
         fun verifiedDeferredClose(host: List<String>, abrupt: String): Boolean {
             if (host.any { "its close was answered" in it || "close notification failed" in it }) return false
@@ -97,11 +98,18 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
             val name = events.firstOrNull()?.let {
                 Regex("""reims event export name=([1-9]\d*) client=$abrupt value=0""").matchEntire(it)
             }?.groupValues?.get(1) ?: return false
+            val decoder = lines.singleOrNull { it.startsWith("reims AVC decoder=") } ?: return false
+            if (!Regex("""reims AVC decoder=\S+ size=176x96""").matches(decoder)) return false
+            val frames = List(6) { "reims AVC frame pts=${1234 + it * 40000} bytes=25344" }
             val expected = listOf("reims vm opened slot=0 client=$parent", "reims vm opened slot=1 client=$abrupt",
                 "reims event export name=$name client=$abrupt value=0", "reims vm closed slot=1 client=$abrupt",
                 "reims event import name=$name client=$parent value=7", "reims vm opened slot=1 client=$normal",
                 "reims event import name=$name client=$normal value=7", "reims vm closed slot=1 client=$normal",
                 "reims event released name=$name", "reims vm closed slot=0 client=$parent")
+            val avc = lines.filter { it.startsWith("reims AVC ") }
+            if (avc != listOf(decoder) + frames + "reims AVC closed" ||
+                lines.indexOf(decoder) < lines.indexOf("reims vm closed slot=1 client=$normal") ||
+                lines.indexOf(avc.last()) > lines.indexOf(expected.last())) return false
             return lines.filter { it.startsWith("reims event ") || event.matches(it) } == expected && clients.all { client ->
                 "reims vm method=0x103 result=0 client=$client" in lines &&
                     lines.any { it.startsWith("reims vm wake=") && it.endsWith(" client=$client") }

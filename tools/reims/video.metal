@@ -17,3 +17,10 @@ kernel void hakios_video(texture2d<float> image [[texture(0)]],
     pixels[index + 2] = image.sample(edge, uv, level(0));
     pixels[index + 3] = image.sample(border, uv, level(0), int2(1, -1));
 }
+
+kernel void hakios_avc(texture2d<float> image [[texture(0)]],
+                       device float4 *pixels [[buffer(0)]],
+                       uint2 position [[thread_position_in_grid]])
+{
+    pixels[position.y * image.get_width() + position.x] = image.read(position);
+}

@@ -66,7 +66,8 @@ static int colorChroma(ColorLayout layout, int x, int y, int channel)
             3 * colorCode(layout, a, d, channel) + colorCode(layout, c, d, channel) + 8) >> 4;
 }
 
-static void colorTexel(ColorLayout layout, unsigned full, unsigned matrix, unsigned raw, int x, int y, int *rgb)
+static void colorConvert(unsigned wide, unsigned full, unsigned matrix, unsigned raw,
+                         int luma, int cb, int cr, int *rgb)
 {
     static const int factors[2][3][3][2] = {
         {{{-9, 13123}, {-3218, -6686}, {16591, 9}},
@@ -77,9 +78,7 @@ static void colorTexel(ColorLayout layout, unsigned full, unsigned matrix, unsig
          {{0, 12080}, {-1348, -4680}, {15412, -1}}}
     };
     const int (*coeff)[2] = factors[full][matrix ? matrix - 1 : 0];
-    int limit = layout.wide ? 1023 : 255, shift = layout.wide ? 0 : 2;
-    int luma = colorCode(layout, x, y, 0);
-    int cb = colorChroma(layout, x, y, 1), cr = colorChroma(layout, x, y, 2);
+    int limit = wide ? 1023 : 255, shift = wide ? 0 : 2;
     if (raw) {
         rgb[0] = cr;
         rgb[1] = luma;
@@ -92,6 +91,13 @@ static void colorTexel(ColorLayout layout, unsigned full, unsigned matrix, unsig
         int v = (l + coeff[k][0] * b + coeff[k][1] * r + 2048) >> 12;
         rgb[k] = MAX(0, MIN(2048, v));
     }
+}
+
+static void colorTexel(ColorLayout layout, unsigned full, unsigned matrix, unsigned raw, int x, int y, int *rgb)
+{
+    int luma = colorCode(layout, x, y, 0);
+    int cb = colorChroma(layout, x, y, 1), cr = colorChroma(layout, x, y, 2);
+    colorConvert(layout.wide, full, matrix, raw, luma, cb, cr, rgb);
 }
 
 static void colorLinear(ColorLayout layout, unsigned full, unsigned matrix, unsigned raw,

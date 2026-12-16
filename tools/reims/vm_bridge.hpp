@@ -62,6 +62,7 @@ static void serveVm(Link &link, HkReimsMessage &message)
     default:
         require(false, "unknown VM selector");
     }
+    if (link.avc.handle(message)) return;
     linkabi::Request request{};
     auto reply = forwardMethod(link, message, request);
     copyReply(message, reply, link.answer);
