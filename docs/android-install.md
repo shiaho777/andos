@@ -63,6 +63,20 @@ TCG 模拟 Cortex-A76，在虚拟机中运行 XNU 和 iOS 服务。软件启动�
 
 导入的 IPA 保存在 HakiOS 私有目录中，更换系统镜像后仍会保留。「删除」只移除该副本。清除 HakiOS 数据或卸载 HakiOS 也会移除这些副本。
 
+### 检查 IPA 的目标平台和系统版本
+
+ARM64 模拟器程序也能打包成 IPA。导入时，HakiOS 会[读取主程序的 Mach-O 加载命令](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/IpaExecutable.kt)。已有应用包在重新打开列表时也会检查，无需再次导入。
+
+- 若所有 ARM64 切片都明确面向 iOS 模拟器、macOS、Mac Catalyst 等其他平台，页面会标明平台。仍可保存本地副本和「仅传入临时目录」，不提供安装、更新或无 KVM 启动。替换同标识的本地副本不会改动 iOS 中已安装的应用。
+- 对 iOS 真机构建，列表比较主程序部署目标和 `Info.plist` 的 `MinimumOSVersion`，显示两者中较高的有效版本。超过本项目使用的 iOS 16.5 时，导入预览、应用列表和安装确认都会提醒，仍可继续安装。构建使用的 SDK 版本不参与比较。
+- 检查覆盖单架构 Mach-O 和 FAT、FAT64 通用二进制，按文件偏移读取 ARM64 切片中的 `LC_BUILD_VERSION` 或旧版 `LC_VERSION_MIN_*`。多个 iOS 切片取其中最低部署目标。旧程序缺少目标平台记录时沿用清单信息。加载命令越界、长度不一致或 ARM64 切片重叠时会拒绝导入。
+
+这项检查只分析主程序。扩展、动态库、设备能力和系统服务仍可能影响安装和运行。
+
+在 Android 15 ARM64 模拟器上，覆盖安装新版后，旧版导入的模拟器包已隐藏安装入口。用 Xcode 编译的测试包在清单中填写 iOS 15.0，主程序要求 17.2.1，三个页面均提示 17.2.1。包含 x86_64 和 ARM64 的 FAT、FAT64 测试包也按 ARM64 的目标平台显示。
+
+在同一模拟器上用 TCG 和 Metal 启动，iOS 成功安装并自动打开 Luma 2.1，三个场景各通过 108 个像素采样点检查。保存退出后，用同标识的 2.2 模拟器包替换 Android 本地副本，已安装列表仍可安排打开 2.1，没有提供更新，存档的代数、长度和 CRC 均保持不变。
+
 ### 打开需要 Metal 的应用
 
 导入预览、本地应用包和已安装应用列表会标出「需要 Metal」。HakiOS 读取主应用 `Info.plist` 中的 [UIRequiredDeviceCapabilities](https://developer.apple.com/documentation/bundleresources/information-property-list/uirequireddevicecapabilities)。XML 和二进制 plist 均支持。数组中有 `metal` 或字典中 `metal` 为布尔真值时会显示提示。扩展的声明不会影响主应用。没有标记的应用也可能调用 Metal。

@@ -1,31 +1,31 @@
 package com.hakios.vm
 
+internal fun compareVersions(local: String?, installed: String?): Int? {
+    if (local == null && installed == null) return 0
+    fun parts(value: String?) = value?.split('.')?.takeIf { fields ->
+        fields.all { it.isNotEmpty() && it.all { ch -> ch in '0'..'9' } }
+    }?.map { it.trimStart('0') }
+    val a = parts(local) ?: return null
+    val b = parts(installed) ?: return null
+    for (i in 0 until maxOf(a.size, b.size)) {
+        val x = a.getOrNull(i).orEmpty()
+        val y = b.getOrNull(i).orEmpty()
+        if (x.length != y.length) return x.length.compareTo(y.length)
+        if (x != y) return x.compareTo(y)
+    }
+    return 0
+}
+
 internal enum class InstallKind(val label: String) {
     INSTALL("安装"), UPDATE("更新"), REINSTALL("重新安装"), OLDER("安装旧版"), REPLACE("替换");
 
     companion object {
-        private fun compare(local: String?, installed: String?): Int? {
-            if (local == null && installed == null) return 0
-            fun parts(value: String?) = value?.split('.')?.takeIf { fields ->
-                fields.all { it.isNotEmpty() && it.all { ch -> ch in '0'..'9' } }
-            }?.map { it.trimStart('0') }
-            val a = parts(local) ?: return null
-            val b = parts(installed) ?: return null
-            for (i in 0 until maxOf(a.size, b.size)) {
-                val x = a.getOrNull(i).orEmpty()
-                val y = b.getOrNull(i).orEmpty()
-                if (x.length != y.length) return x.length.compareTo(y.length)
-                if (x != y) return x.compareTo(y)
-            }
-            return 0
-        }
-
         fun forPackage(local: IpaInfo, installed: IpaInfo?): InstallKind {
             if (installed == null) return INSTALL
             require(local.id == installed.id) { "应用标识符不一致。" }
             if (local.version == null || installed.version == null) return REPLACE
-            val release = compare(local.release, installed.release) ?: return REPLACE
-            val order = if (release != 0) release else compare(local.build, installed.build) ?: return REPLACE
+            val release = compareVersions(local.release, installed.release) ?: return REPLACE
+            val order = if (release != 0) release else compareVersions(local.build, installed.build) ?: return REPLACE
             return when {
                 order > 0 -> UPDATE
                 order < 0 -> OLDER
@@ -63,6 +63,7 @@ internal class AppInventory(val image: String, val apps: List<SavedApp>, val sto
     }
 
     fun plan(local: IpaInfo): InstallPlan {
+        local.checkPlatform()
         val saved = find(local.id)
         return InstallPlan(image, InstallKind.forPackage(local, saved?.info), saved?.container,
             saved?.generation ?: 0, saved?.info?.release, saved?.info?.build)

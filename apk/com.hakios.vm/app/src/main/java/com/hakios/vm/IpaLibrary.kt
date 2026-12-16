@@ -3,6 +3,7 @@ package com.hakios.vm
 import java.io.DataInputStream
 import java.io.File
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -15,10 +16,21 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 internal data class IpaInfo(val id: String, val name: String, val release: String?, val minimumOS: String?,
-                           val build: String? = null, val requiresMetal: Boolean = false) {
+                           val build: String? = null, val requiresMetal: Boolean = false,
+                           val unsupportedPlatform: String? = null) {
     val version get() = release ?: build
     val versionText get() = listOfNotNull(release?.let { "版本 $it" }, build?.let { "构建 $it" })
         .joinToString(" · ").ifEmpty { "版本未知" }
+
+    val compatibilityNote: String? get() = when {
+        unsupportedPlatform != null -> "主程序面向 $unsupportedPlatform，无法安装到 iOS。仅可传入临时目录。"
+        (compareVersions(minimumOS, "16.5") ?: 0) > 0 -> "应用至少需要 iOS $minimumOS，在 iOS 16.5 上可能无法安装或打开。"
+        else -> null
+    }
+
+    fun checkPlatform() {
+        check(unsupportedPlatform == null) { checkNotNull(compatibilityNote) }
+    }
 
     companion object {
         fun parse(fields: Map<String, String>): IpaInfo {
@@ -76,6 +88,7 @@ internal class IpaLibrary(private val folder: File) {
         }
 
         fun unpackForUserspace(root: File, expectedId: String, expectedDigest: String): String {
+            info.checkPlatform()
             checkStaged(expectedId, expectedDigest)
             val prefix = "Payload/${bundle.directory}/"
             val path = "Applications/${bundle.directory}"
@@ -145,6 +158,7 @@ internal class IpaLibrary(private val folder: File) {
 
     fun select(item: Item, install: Boolean = false, cancelled: () -> Boolean): IpaSelection {
         val info = checkNotNull(item.info)
+        if (install) info.checkPlatform()
         require(!install || !info.id.startsWith("com.apple.", ignoreCase = true)) { "不能覆盖系统应用。" }
         val source = synchronized(lock) {
             check(unchanged(item)) { "应用包已变更，请刷新后重试。" }
@@ -159,6 +173,13 @@ internal class IpaLibrary(private val folder: File) {
     fun serve(selection: IpaSelection, disk: File, cancelled: () -> Boolean): IpaTransfer {
         val file = target(selection.id)
         check(file.parentFile == folder && file.isFile) { "所选 IPA 已删除，请重新选择。" }
+        if (selection.install) {
+            val info = inspect(file, null) {
+                if (cancelled() || Thread.currentThread().isInterrupted) throw InterruptedIOException()
+            }.info
+            check(info.id == selection.id) { "所选 IPA 已变更，请重新选择。" }
+            info.checkPlatform()
+        }
         return IpaTransfer.open(disk, file, selection.sha256, selection.takeIf { it.install }, cancelled)
     }
 
@@ -223,7 +244,7 @@ internal class IpaLibrary(private val folder: File) {
         }
     }
 
-    private fun inspect(file: File, request: InstallRequest?): Bundle {
+    private fun inspect(file: File, request: InstallRequest?, checkActive: () -> Unit = { request?.checkActive() }): Bundle {
         val error = "请选择包含一个 Payload/*.app 的有效 IPA 文件。"
         checkZipDirectory(file, 50000)
         ZipFile(file).use { zip ->
@@ -231,7 +252,7 @@ internal class IpaLibrary(private val folder: File) {
             val names = mutableSetOf<String>()
             var total = 0L
             for (entry in zip.entries()) {
-                request?.checkActive()
+                checkActive()
                 val path = entry.name.removeSuffix("/")
                 require(path.length <= 1024 && '\\' !in path && '\u0000' !in path &&
                     path.split('/').none { it.isEmpty() || it == "." || it == ".." } &&
@@ -256,43 +277,15 @@ internal class IpaLibrary(private val folder: File) {
             val binary = zip.getEntry(app + exe)
             require(exe.isNotBlank() && '/' !in exe && '\\' !in exe && binary != null &&
                 !binary.isDirectory && binary.size >= 32) { "找不到有效的应用主程序。" }
+            val checked = zip.getInputStream(binary).buffered().use {
+                IpaExecutable(it, binary.size, checkActive).inspect(info)
+            }
             if (request != null) {
-                zip.getInputStream(binary).use { checkExecutable(DataInputStream(it), binary.size, request) }
                 val buffer = ByteArray(64 * 1024)
                 for (entry in zip.entries()) verify(zip, entry, buffer, request)
             }
-            return Bundle(info, bundle, exe)
+            return Bundle(checked, bundle, exe)
         }
-    }
-
-    private fun checkExecutable(input: DataInputStream, length: Long, request: InstallRequest) {
-        val error = "应用需要包含 ARM64 版 Mach-O 主程序。"
-        var magic = input.readInt()
-        if (magic == 0xcafebabe.toInt() || magic == 0xcafebabf.toInt()) {
-            val wide = magic == 0xcafebabf.toInt()
-            val count = input.readInt()
-            require(count in 1..64) { error }
-            val stride = if (wide) 32 else 20
-            val table = ByteBuffer.allocate(count * stride)
-            input.readFully(table.array())
-            val index = (0 until count).firstOrNull { table.getInt(it * stride) == ARM64 }
-            require(index != null) { error }
-            table.position(index * stride + 8)
-            val offset = if (wide) table.long else table.int.toLong()
-            val size = if (wide) table.long else table.int.toLong()
-            var remaining = offset - 8 - table.capacity()
-            require(remaining >= 0 && offset <= length && size in 32..length - offset) { error }
-            while (remaining > 0) {
-                request.checkActive()
-                val skipped = input.skip(minOf(remaining, 65536))
-                require(skipped > 0) { error }
-                remaining -= skipped
-            }
-            magic = input.readInt()
-        }
-        require(magic == 0xcffaedfe.toInt() && Integer.reverseBytes(input.readInt()) == ARM64) { error }
-        input.readInt()
-        require(Integer.reverseBytes(input.readInt()) == 2) { error }
     }
 
     private fun verify(zip: ZipFile, entry: ZipEntry, buffer: ByteArray, request: InstallRequest) {
@@ -312,7 +305,6 @@ internal class IpaLibrary(private val folder: File) {
     }
 
     private companion object {
-        const val ARM64 = 0x0100000c
         const val MAX_BYTES = 2L * 1024 * 1024 * 1024
         val lock = Any()
         val active = mutableSetOf<File>()

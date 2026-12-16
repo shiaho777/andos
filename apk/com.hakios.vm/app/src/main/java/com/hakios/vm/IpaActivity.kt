@@ -192,8 +192,9 @@ class IpaActivity : Activity() {
             val note = if (old == null) "请仅导入来源可信的应用包。"
                 else "已有同标识的应用包（${old.info?.versionText ?: size(old.bytes)}），确认后会替换本地副本。"
             val info = pending.info
+            val warning = info.compatibilityNote?.let { "\n\n$it" }.orEmpty()
             show(AlertDialog.Builder(this).setTitle(if (old == null) "确认导入" else "替换应用包")
-                .setMessage("${info.name}\n${info.id}\n${description(info, pending.bytes)}\n\nSHA-256\n${pending.sha256}\n\n$note")
+                .setMessage("${info.name}\n${info.id}\n${description(info, pending.bytes)}$warning\n\nSHA-256\n${pending.sha256}\n\n$note")
                 .setNegativeButton("取消", null)
                 .setPositiveButton(if (old == null) "导入" else "替换") { _, _ ->
                     review = null
@@ -231,6 +232,7 @@ class IpaActivity : Activity() {
             append("${local.name}\n${local.id}\n\n")
             inventory.find(local.id)?.let { append("已安装  ${it.info.versionText}\n") }
             append("本地包  ${local.versionText}\n\n")
+            local.compatibilityNote?.let { append("$it\n\n") }
             if (local.requiresMetal) append(if (BuildConfig.METAL_BOARD) "此应用需要 Metal。打开时请选择「Metal 启动」。\n\n"
                 else "此应用需要 Metal。当前版本没有 Metal 启动镜像，安装后可能无法显示画面。\n\n")
             append(when (kind) {
@@ -457,6 +459,8 @@ class IpaActivity : Activity() {
             card.addView(action("导入文档") { chooseDocuments(app) }, row(6))
             files[info.id]?.let { file ->
                 val local = checkNotNull(file.info)
+                local.compatibilityNote?.let { card.addView(label("本地包 · $it", 14f, 0xffffcc8a.toInt()), row(8)) }
+                if (local.unsupportedPlatform != null) return@let
                 val kind = InstallKind.forPackage(local, info)
                 val note = when (kind) {
                     InstallKind.UPDATE -> "可更新"
@@ -505,7 +509,8 @@ class IpaActivity : Activity() {
                 card.addView(line)
                 card.addView(label(info?.id ?: file.file.name, 14f))
                 card.addView(label(description(info, file.bytes), 14f, primary), row(6))
-                if (allowTransfer && info != null) {
+                info?.compatibilityNote?.let { card.addView(label(it, 14f, 0xffffcc8a.toInt()), row(6)) }
+                if (allowTransfer && info != null && info.unsupportedPlatform == null) {
                     val window = catalog.singleOrNull { it.bundle == info.id }
                     if (window != null) {
                         card.addView(action("核对并运行 · 无 KVM（实验）", true) {
@@ -521,6 +526,8 @@ class IpaActivity : Activity() {
                             QemuLauncher(this).installedApps { request.cancelled }
                         }) { confirmInstall(file, it) }
                     }, row(12))
+                }
+                if (allowTransfer && info != null) {
                     card.addView(action("仅传入临时目录") { select(file) }, row(6))
                 }
                 items.addView(card, row(10))
@@ -611,7 +618,7 @@ class IpaActivity : Activity() {
     }
 
     private fun description(info: IpaInfo?, bytes: Long) = listOfNotNull(
-        info?.versionText, info?.minimumOS?.let { "iOS $it+" }, size(bytes),
+        info?.versionText, info?.minimumOS?.takeIf { info.unsupportedPlatform == null }?.let { "iOS $it+" }, size(bytes),
         "需要 Metal".takeIf { info?.requiresMetal == true }).joinToString("  ·  ")
 
     private fun size(bytes: Long) = Formatter.formatFileSize(this, bytes)

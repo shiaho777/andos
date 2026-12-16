@@ -391,4 +391,154 @@ class IpaLibraryTest {
         stage(ipa(exe = fat.array())).use { assertEquals("org.hakios.orbit", it.info.id) }
         reject(ipa(exe = fat.putInt(36, Int.MAX_VALUE).array()))
     }
+
+    private fun buildVersion(platform: Int, minimum: Int = 0x100500) =
+        ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(0x32).putInt(32).putInt(platform).putInt(minimum).putInt(0x1a0200).putInt(1)
+            .putInt(3).putInt(0x010000).array()
+
+    private fun legacy(command: Int, minimum: Int) = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+        .putInt(command).putInt(16).putInt(minimum).putInt(0x100500).array()
+
+    private fun program(vararg commands: ByteArray, subtype: Int = 0): ByteArray {
+        val bytes = commands.sumOf { it.size }
+        val output = ByteBuffer.allocate(32 + bytes).order(ByteOrder.LITTLE_ENDIAN).put(arm)
+            .putInt(8, subtype).putInt(16, commands.size).putInt(20, bytes)
+        for (command in commands) output.put(command)
+        return output.array()
+    }
+
+    private fun universal(wide: Boolean, first: ByteArray, second: ByteArray): ByteArray {
+        val offset = 80
+        val table = ByteBuffer.allocate(offset + first.size + second.size)
+            .putInt(if (wide) 0xcafebabf.toInt() else 0xcafebabe.toInt()).putInt(2)
+        fun slice(subtype: Int, start: Int, size: Int) {
+            table.putInt(0x0100000c).putInt(subtype)
+            if (wide) table.putLong(start.toLong()).putLong(size.toLong()).putInt(3).putInt(0)
+            else table.putInt(start).putInt(size).putInt(3)
+        }
+        slice(2, offset + first.size, second.size)
+        slice(0, offset, first.size)
+        table.position(offset)
+        return table.put(first).put(second).array()
+    }
+
+    @Test fun simulatorPackagesAreTransferOnlyAcrossReopeningSchedulingAndGuestDelivery() {
+        val bytes = ipa(binary, program(buildVersion(7)))
+        stage(bytes).use {
+            assertEquals("iOS 模拟器", it.info.unsupportedPlatform)
+            assertTrue(it.info.compatibilityNote!!.contains("临时目录"))
+            assertThrows(IllegalStateException::class.java) {
+                it.unpackForUserspace(folder.root, it.info.id, it.sha256)
+            }
+            it.save()
+        }
+        val item = IpaLibrary(folder.root).items().single()
+        val info = checkNotNull(item.info)
+        assertEquals("iOS 模拟器", info.unsupportedPlatform)
+        assertThrows(IllegalStateException::class.java) { AppInventory("image", emptyList()).plan(info) }
+        val installed = SavedApp(info.copy(unsupportedPlatform = null), "image", 2, "bundle")
+        assertThrows(IllegalStateException::class.java) { AppInventory("image", listOf(installed)).plan(info) }
+        assertThrows(IllegalStateException::class.java) { store.select(item, true) { false } }
+        val transfer = store.select(item) { false }
+        val disk = folder.newFile("state").apply { writeBytes(ByteArray(4096)) }
+        assertThrows(IllegalStateException::class.java) {
+            store.serve(transfer.copy(installBytes = bytes.size.toLong()), disk) { false }.close()
+        }
+        assertArrayEquals(ByteArray(4096), disk.readBytes())
+        store.serve(transfer, disk) { false }.use { assertFalse(transfer.install) }
+        assertArrayEquals(bytes, item.file.readBytes())
+    }
+
+    @Test fun usesStricterMinimumAcrossBinaryPlistAndDeviceCommandsWithoutReadingSdkAsMinimum() {
+        fun checkOS(plist: ByteArray, version: Int, expected: String, warned: Boolean) {
+            stage(ipa(plist, program(buildVersion(2, version)))).use {
+                assertEquals(expected, it.info.minimumOS)
+                assertEquals(warned, it.info.compatibilityNote != null)
+                assertNull(it.info.unsupportedPlatform)
+                assertEquals(InstallKind.INSTALL, AppInventory("image", emptyList()).plan(it.info).kind)
+            }
+        }
+        checkOS(binary, 0x0e0000, "16.0", false)
+        checkOS(binary, 0x100500, "16.5", false)
+        checkOS(binary, 0x100501, "16.5.1", true)
+        checkOS(xml.toByteArray(), 0x110201, "17.2.1", true)
+        val higher = xml.replace("<key>Other</key>", "<key>MinimumOSVersion</key><string>16.10</string><key>Other</key>")
+        checkOS(higher.toByteArray(), 0x100600, "16.10", true)
+    }
+
+    @Test fun legacyDeploymentCommandsAndMultiPlatformExecutablesAreDistinguished() {
+        stage(ipa(exe = program(legacy(0x25, 0x0c0302)))).use {
+            assertEquals("12.3.2", it.info.minimumOS)
+            assertNull(it.info.compatibilityNote)
+        }
+        for ((cmd, name) in listOf(0x24 to "macOS", 0x2f to "tvOS", 0x30 to "watchOS")) {
+            stage(ipa(exe = program(legacy(cmd, 0x100000)))).use { assertEquals(name, it.info.unsupportedPlatform) }
+        }
+        for (commands in listOf(arrayOf(buildVersion(6), buildVersion(2)), arrayOf(buildVersion(2), buildVersion(6)))) {
+            stage(ipa(exe = program(*commands))).use {
+                assertNull(it.info.unsupportedPlatform)
+                assertEquals("16.5", it.info.minimumOS)
+            }
+        }
+        stage(ipa(binary, arm)).use { assertNull(it.info.compatibilityNote) }
+    }
+
+    @Test fun distinguishesArm64PlatformsEvenWithMatchingBundleMetadata() {
+        for ((platform, name) in listOf(1 to "macOS", 3 to "tvOS", 4 to "watchOS", 6 to "Mac Catalyst",
+            8 to "tvOS 模拟器", 9 to "watchOS 模拟器", 11 to "visionOS", 12 to "visionOS 模拟器")) {
+            stage(ipa(binary, program(buildVersion(platform)))).use { assertEquals(name, it.info.unsupportedPlatform) }
+        }
+    }
+
+    @Test fun scansBothFatFormatsInPhysicalOrderAndUsesOnlyDeviceDeploymentTargets() {
+        for (wide in listOf(false, true)) {
+            val device = program(buildVersion(2, 0x110001))
+            val simulator = program(buildVersion(7), subtype = 2)
+            stage(ipa(exe = universal(wide, device, simulator))).use {
+                assertNull(it.info.unsupportedPlatform)
+                assertEquals("17.0.1", it.info.minimumOS)
+            }
+            stage(ipa(exe = universal(wide, program(buildVersion(6)), simulator))).use {
+                assertNotNull(it.info.unsupportedPlatform)
+            }
+            stage(ipa(exe = universal(wide, program(buildVersion(1)), program(buildVersion(2), subtype = 2)))).use {
+                assertEquals("16.5", it.info.minimumOS)
+                assertNull(it.info.unsupportedPlatform)
+            }
+        }
+    }
+
+    @Test fun canCancelWhileAdvancingToAnotherArchitectureWithoutReadingItsBody() {
+        val first = program(buildVersion(7)) + ByteArray(256 * 1024)
+        val bytes = universal(true, first, program(buildVersion(2), subtype = 2))
+        val input = bytes.inputStream()
+        val reader = IpaExecutable(input, bytes.size.toLong()) {
+            if (bytes.size - input.available() >= 65536) throw InterruptedIOException()
+        }
+        assertThrows(InterruptedIOException::class.java) { reader.inspect(IpaInfo.parse(IpaPlist.read(binary))) }
+        assertTrue(input.available() >= 128 * 1024)
+    }
+
+    @Test fun malformedCommandTablesCannotReadIntoOtherSlicesOrReplaceSavedCopies() {
+        val valid = program(buildVersion(2))
+        for ((offset, value) in listOf(16 to -1, 16 to 0, 16 to 2, 20 to 40, 20 to -1,
+            36 to 0, 36 to 31, 36 to 40, 52 to 2, 52 to -1)) {
+            val invalid = ByteBuffer.wrap(valid.copyOf()).order(ByteOrder.LITTLE_ENDIAN).putInt(offset, value).array()
+            reject(ipa(exe = invalid))
+        }
+        reject(ipa(exe = program(buildVersion(2).copyOf(16))))
+        for (wide in listOf(false, true)) {
+            val fat = universal(wide, valid, program(buildVersion(2), subtype = 2))
+            val table = ByteBuffer.wrap(fat)
+            if (wide) table.putLong(56, 40) else table.putInt(40, 40)
+            reject(ipa(exe = fat))
+            if (wide) table.putLong(16, 88) else table.putInt(16, 88)
+            reject(ipa(exe = fat))
+        }
+        val bytes = ipa(exe = valid)
+        stage(bytes).use { it.save() }
+        assertThrows(IllegalArgumentException::class.java) { stage(ipa(exe = valid.copyOf(48))).close() }
+        assertArrayEquals(bytes, store.items().single().file.readBytes())
+    }
 }
