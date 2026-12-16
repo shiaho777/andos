@@ -141,7 +141,7 @@ Apple M4 Pro 上，553、555 的七层结果与 CPU 参考一致。551 的多层
 
 测试分别验证 QuartzCore 的真实命名状态和[同格式的绘制](../tools/reims/xr_fetch_test.h)。[测试着色器](../tools/reims/xr_fetch.metal)先在 64 × 16 的纹理上写入随行列变化的颜色、透明度和像素序号，再在同一渲染通道内读回五个输入，将结果编码到第三张纹理。客体逐像素核对 1,024 个浮点结果。这个测试覆盖了两个透明度平面的绑定和读取，未覆盖 QuartzCore 原始着色器的全部运算或扩展色域的精度。
 
-APK 将附件读取与采样测试打包到 `xr_fetch.metallib`，着色器写入测试打包到 `xr_write.metallib`，避免宿主自检使用的 `check.metallib` 超过单条控制命令的长度限制。仅 `--pipelines` 需要额外的库，测试脚本对三个文件分别核对 SHA-256。
+APK 将附件读取与采样测试打包到 `xr_fetch.metallib`，着色器写入测试打包到 `xr_write.metallib`，避免宿主自检使用的 `check.metallib` 超过单条控制命令的长度限制。默认自检还会加载[视频采样着色器](../tools/reims/video.metal)编译成的 `video.metallib`。仅 `--pipelines` 需要两个 XR 库，测试脚本对加载的每个文件分别核对 SHA-256。
 
 ### RenderBox 双平面颜色附件
 
@@ -230,16 +230,17 @@ reims: child video-full exited
 reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes
 reims: IOSurface partial blits, peer pixels and padding verified
 reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes
+reims: IOSurface 96 YCbCr and code textures verified across 24576 reads and samples
 reims: probe finished
 reims: session limit 8 verified
 reims: session reopen and zero fill verified
 Verified RGBA scanout and BGRA overlay across both 1125x2436 frames
-Verified IOSurface sharing, NV12 and P010 planes, deferred context close, cross-queue GPU events, three Metal clients, 13 Vulkan completions and the 8-session limit
+Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, deferred context close, cross-queue GPU events, three Metal clients, 14 Vulkan completions and the 8-session limit
 ```
 
 父进程完成填充后保留队列和缓冲区，依次启动两个子进程。每个子进程独立创建默认 Metal 设备，完成填充、计算和离屏绘制。第一个在队列有命令等待另一进程发出信号时调用 `_exit`，第二个正常退出。脚本检查第一个子进程的宿主上下文退出时仍有计算绘制队列和事件监听队列待回收，第二个子进程复用同一槽位并获得新客户端 ID。父进程检查原有缓冲区，随后在原队列上完成计算和绘制。
 
-三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。默认测试检查 13 条成功完成记录，核对三个 Metal 客户端的回读结果、父进程的跨队列等待和最后一次视频平面回读。启用 `--pipelines` 时，父进程额外提交两次 RGB444 绘制、一次五输入附件绘制，以及三种 XR sRGB 格式各自的绘制、跨命令缓冲区读取、跨 mip 层采样和着色器写入。553 和 555 各增加一次传输测试，其中两次上传和两次 CPU 回读通过独立的传输队列完成。脚本按队列 ID 分别核对父进程主队列的 23 条记录、传输队列的 8 条记录、发信号队列的 1 条记录和两个子进程各 3 条记录，共检查 38 条成功完成记录。两个模式都另外检查第一个子进程在退出时留下的一条等待命令。
+三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。默认测试检查 14 条成功完成记录，核对三个 Metal 客户端的回读结果、父进程的跨队列等待，以及最后两次提交的视频平面回读和颜色采样。启用 `--pipelines` 时，父进程额外提交两次 RGB444 绘制、一次五输入附件绘制，以及三种 XR sRGB 格式各自的绘制、跨命令缓冲区读取、跨 mip 层采样和着色器写入。553 和 555 各增加一次传输测试，其中两次上传和两次 CPU 回读通过独立的传输队列完成。脚本按队列 ID 分别核对父进程主队列的 24 条记录、传输队列的 8 条记录、发信号队列的 1 条记录和两个子进程各 3 条记录，共检查 39 条成功完成记录。两个模式都另外检查第一个子进程在退出时留下的一条等待命令。
 
 | 提交 | iOS 端校验 |
 | --- | --- |
@@ -288,7 +289,24 @@ Verified IOSurface sharing, NV12 and P010 planes, deferred context close, cross-
 
 GPU 等待共享事件期间，两个只使用 CPU 的子进程通过 Mach 端口取得图像，分别写入视频范围和全范围的测试图案。父进程在发信号前检查两个平面，再在渲染后检查共享内存。随后主队列用一条新命令将八个纹理复制到每行 256 字节的缓冲区，核对像素、行尾和缓冲区剩余空间。旧版渲染写回曾把 `420v` 未参与绘制的亮度首字节从 `0x10` 改回零。
 
-在驱动使用进程私有副本时，上表四种直接绑定到单个平面的纹理只写回目标纹理覆盖的行和有效字节。合并访问两个平面的格式仍走原有路径。CPU 的 `replaceRegion` 直接更新指定平面上的矩形，后续访问按 IOSurface 版本号刷新副本。测试在同一次写锁内读取纹理、改动另一平面和行尾、替换三个像素，并在解锁后重新读取纹理。这里验证的是平面数据的读写和隔离，视频解码和 YCbCr 到 RGB 的色彩转换仍需单独验证。
+在驱动使用进程私有副本时，上表四种直接绑定到单个平面的纹理只写回目标纹理覆盖的行和有效字节。CPU 的 `replaceRegion` 直接更新指定平面上的矩形，后续访问按 IOSurface 版本号刷新副本。测试在同一次写锁内读取纹理、改动另一平面和行尾、替换三个像素，并在解锁后重新读取纹理。
+
+### 双平面视频采样
+
+[宿主补丁](../tools/reims/video-plane-conversion.patch)按 IOSurface 的像素格式区分视频范围和全范围，读取 `IOSurfaceYCbCrMatrix` 选择 BT.601、BT.709 或 BT.2020。未指定时使用 BT.601。[着色器转换器](../tools/reims/video-plane-formats.patch)把两个平面分别绑定为单通道和双通道纹理，按下表的 Metal 格式返回转换后的 RGB 或归一化的 Cr、Y、Cb。两种视图的透明度均为 1。
+
+| 采样 | 位深 | 视频范围 | 全范围 | RGB 转换 | 原始分量 |
+| --- | --- | --- | --- | --- | --- |
+| 4:2:0 | 8 | `420v` | `420f` | 500 | 540 |
+| 4:2:0 | 10 | `x420` | `xf20` | 505 | 543 |
+| 4:2:2 | 8 | `422v` | `422f` | 502 | 541 |
+| 4:2:2 | 10 | `x422` | `xf22` | 506 | 544 |
+| 4:4:4 | 8 | `444v` | `444f` | 503 | 542 |
+| 4:4:4 | 10 | `x444` | `xf44` | 507 | 545 |
+
+[颜色自检](../tools/reims/video_color_test.h)用 12 种 IOSurface 像素格式和 4 种矩阵设置生成 48 张 16 × 8 图像。每张图像依次绑定两种视图，对所有像素执行整数坐标读取和像素中心的归一化最近邻采样，共 24,576 个四通道结果。CPU 按每个降采样方向 3 比 1 的权重重建色度，边缘坐标取最近的有效值。RGB 转换结果按 1/2048 的量化步长精确比较，原始分量允许的绝对误差为 0.000002。
+
+10 位分量存放在 16 位字的高 10 位。测试只覆盖表内格式的读取，未验证打包的 10 位格式、sRGB 视图、线性采样或视频解码。
 
 ## 双图层显示
 

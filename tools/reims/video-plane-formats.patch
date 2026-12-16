@@ -1,0 +1,26 @@
+diff --git a/crates/metal2vulkan/src/metal/format/planes.rs b/crates/metal2vulkan/src/metal/format/planes.rs
+--- a/crates/metal2vulkan/src/metal/format/planes.rs
++++ b/crates/metal2vulkan/src/metal/format/planes.rs
+@@ -11 +11 @@
+-use super::{ycbcr_format, ChromaSubsampling, YCbCrReads};
++use super::{ycbcr_format, YCbCrReads};
+@@ -48,14 +48,11 @@ pub enum YCbCrMatrix {
+ pub fn plane_formats(pf: PixelFormat) -> Option<[PixelFormat; 2]> {
+     let f = ycbcr_format(pf)?;
+-    match (f.bits, f.packed, f.subsampling, f.reads) {
+-        (10, false, ChromaSubsampling::Chroma420, YCbCrReads::Converted) => {
++    match (f.bits, f.packed, f.reads) {
++        (10, false, YCbCrReads::Codes | YCbCrReads::Converted) => {
+             Some([PixelFormat::R16Unorm, PixelFormat::RG16Unorm])
+         }
+-        (
+-            8,
+-            false,
+-            ChromaSubsampling::Chroma420 | ChromaSubsampling::Chroma444,
+-            YCbCrReads::Codes | YCbCrReads::Converted,
+-        ) => Some([PixelFormat::R8Unorm, PixelFormat::RG8Unorm]),
++        (8, false, YCbCrReads::Codes | YCbCrReads::Converted) => {
++            Some([PixelFormat::R8Unorm, PixelFormat::RG8Unorm])
++        }
+         _ => None,
+     }

@@ -202,7 +202,7 @@ def android_link(args, work, idroid, reims):
             (work / "test.apfs").write_bytes(ramdisk)
             print("SpringBoard XNU SHA-256", hashlib.sha256(kernel).hexdigest())
         else:
-            shaders = ["check.metallib"]
+            shaders = ["check.metallib", "video.metallib"]
             if args.pipelines:
                 shaders.extend(("xr_fetch.metallib", "xr_write.metallib"))
             for name in shaders:
@@ -545,6 +545,8 @@ def verify_android(out, pipelines=False):
                                             "reims: invalid event requests rejected"]):
         raise RuntimeError(f"Missing guest event verification, see {out}")
     verify_deferred_close(host, abrupt, normal)
+    if "rt-unbuilt-iosurface-texture" in host:
+        raise RuntimeError(f"Host refused an IOSurface texture, see {log}")
     frames = [line for line in results if "cross-queue" in line or
               line.startswith(("reims: IOSurface ", "reims: child ", "reims: exporter exiting "))]
     if frames != ["reims: IOSurface GPU frame 0 verified"] * 2 + [
@@ -557,7 +559,8 @@ def verify_android(out, pipelines=False):
             "reims: child video exited", "reims: child video-full exited",
             "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes",
             "reims: IOSurface partial blits, peer pixels and padding verified",
-            "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes"]:
+            "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes",
+            "reims: IOSurface 96 YCbCr and code textures verified across 24576 reads and samples"]:
         raise RuntimeError(f"Unexpected IOSurface readback {frames}, see {out}")
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+) queue=([1-9]\d*)", host)
     sequences = [(0, 1), (1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3), (0, 2), (0, 3)]
@@ -572,9 +575,9 @@ def verify_android(out, pipelines=False):
     main = 21 if pipelines else 4
     producer = 4 if pipelines else 3
     start_wait = len(sequences)
-    if len(actual) != start_wait + 4 or actual[-1] != (0, main + 2):
-        raise RuntimeError(f"Missing ordered video plane readback, see {log}")
-    last = actual[start_wait:-1]
+    if len(actual) != start_wait + 5 or actual[-2:] != [(0, main + 2), (0, main + 3)]:
+        raise RuntimeError(f"Missing ordered video plane and color readbacks, see {log}")
+    last = actual[start_wait:-2]
     if (last.count((producer, 1)) != 1 or
             [pair for pair in last if pair[0] == 0] != [(0, main), (0, main + 1)]):
         raise RuntimeError(f"Unexpected cross-queue completions {last}, see {log}")
@@ -596,7 +599,7 @@ def verify_android(out, pipelines=False):
                 "reims: 1024 compute results verified", "reims: 1024 pixels and 2048 guard words verified"]
     if not all(results.count(line) == 3 for line in expected) or "reims: parent buffer preserved" not in results:
         raise RuntimeError(f"Missing iOS default device or GPU readback, see {out}")
-    print(f"Verified IOSurface sharing, NV12 and P010 planes, deferred context close, cross-queue GPU events, three Metal clients, {len(completions)} Vulkan completions "
+    print(f"Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, deferred context close, cross-queue GPU events, three Metal clients, {len(completions)} Vulkan completions "
           f"and the {capacity}-session limit")
 
 

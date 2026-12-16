@@ -209,6 +209,7 @@ static IOSurfaceRef inheritedSurface(unsigned index) CF_RETURNS_RETAINED
 }
 
 #include "video_planes_test.h"
+#include "video_color_test.h"
 
 static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
 {
@@ -483,6 +484,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     if (!mode && (!checkRGB444(queue, library) || !checkXRFetch(queue, library))) return NO;
 #endif
     if (!mode && !checkQueueWait(queue, texture)) return NO;
+    if (!mode && !checkVideoColor(queue)) return NO;
     if (exporting) {
         id<MTLCommandBuffer> blocked = [queue commandBuffer];
         [blocked encodeWaitForEvent:event value:19];

@@ -8,9 +8,9 @@
 
 ## 复用着色器和 Vulkan 管线缓存
 
-[MetalHost](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/MetalHost.kt) 只给图形宿主设置 `HAKIOS_REIMS_CACHE`，指向应用私有的 `code_cache/hakios-metal-v1`。自检和常规启动共用该目录。套接字、GPU 共享文件、日志及临时文件仍在每次运行单独创建的工作目录中，退出后清理。持久目录不可用时，图形宿主仍可使用临时目录。清除应用缓存后，首次启动需要重新编译。
+[MetalHost](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/MetalHost.kt) 只给图形宿主设置 `HAKIOS_REIMS_CACHE`，指向应用私有的 `code_cache/hakios-metal-v2`。自检和常规启动共用该目录。套接字、GPU 共享文件、日志及临时文件仍在每次运行单独创建的工作目录中，退出后清理。持久目录不可用时，图形宿主仍可使用临时目录。清除应用缓存后，首次启动需要重新编译。
 
-[Android 后端](../tools/reims/android-shader-cache.patch)为翻译结果和渲染描述符记录设置了 256 MiB 的两代缓存。运行时按着色器内容、特化参数、设备配置和翻译器版本查找记录。修改翻译语义且上游版本号未变时，需一并更新 `hakios-metal-v1` 的目录版本。[Vulkan 管线缓存](../tools/reims/android-pipeline-cache.patch)另保留至多两个驱动版本的数据文件，单份数据上限为 64 MiB。运行时按驱动返回的缓存头区分文件，校验失败时重新编译。这些阈值用于运行时回收，临时写入和待清理的文件可能额外占用空间。
+[Android 后端](../tools/reims/android-shader-cache.patch)为翻译结果和渲染描述符记录设置了 256 MiB 的两代缓存。运行时按着色器内容、特化参数、设备配置和翻译器版本查找记录。修改翻译语义且上游版本号未变时，需一并更新 `hakios-metal-v2` 的目录版本。[Vulkan 管线缓存](../tools/reims/android-pipeline-cache.patch)另保留至多两个驱动版本的数据文件，单份数据上限为 64 MiB。运行时按驱动返回的缓存头区分文件，校验失败时重新编译。这些阈值用于运行时回收，临时写入和待清理的文件可能额外占用空间。
 
 在装好同一构建的主 APK 和测试 APK 后，可单独运行[缓存自检](../apk/com.hakios.vm/app/src/androidTest/java/com/hakios/vm/MetalCacheChecks.kt)。测试在隔离目录中连续执行冷启动、复用、缓存损坏后重建、再次复用和目录不可用五次绘制，同时核对计算结果、像素和会话清理。该测试不会改写常规启动的缓存。
 
@@ -85,7 +85,9 @@ cd apk/com.hakios.vm
 
 三个进程还会读写[同一张 IOSurface 纹理](reims-vgpu.md#跨进程-iosurface-纹理)。客体在两个子进程退出后分别检查图像、版本号和行尾填充，父进程复用旧纹理回读最新画面。Android 按顺序核对初始图案、两次写回和 GPU 回读记录。IOSurface 在客体内使用像素复制，GPU 数据区的共享映射仍保持原样。
 
-跨队列等待期间，另一个只使用 CPU 的子进程会改写第二张 IOSurface。Android 依次核对等待、子进程退出、CPU 图案、队列恢复和[局部写回](reims-vgpu.md#等待期间的局部写回)。成功时日志包含 `reims: IOSurface partial blits, peer pixels and padding verified`。另两个子进程更新[四张双平面视频图像](reims-vgpu.md#nv12-和-p010-双平面写回)。自检还要验证亮度和色度分别作为渲染附件时不会覆盖另一平面，检查 CPU 局部更新，并用 GPU 回读全部八个平面。成功日志须包含 `reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes`。需要同步更新 APK 和 `guest.bin`。
+跨队列等待期间，另一个只使用 CPU 的子进程会改写第二张 IOSurface。Android 依次核对等待、子进程退出、CPU 图案、队列恢复和[局部写回](reims-vgpu.md#等待期间的局部写回)。成功时日志包含 `reims: IOSurface partial blits, peer pixels and padding verified`。另两个子进程更新[四张双平面视频图像](reims-vgpu.md#nv12-和-p010-双平面写回)。自检还要验证亮度和色度分别作为渲染附件时不会覆盖另一平面，检查 CPU 局部更新，并用 GPU 回读全部八个平面。成功日志须包含 `reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes`。
+
+随后执行[双平面视频采样](reims-vgpu.md#双平面视频采样)，检查 8 位和 10 位的 4:2:0、4:2:2、4:4:4 纹理。成功日志须包含 `reims: IOSurface 96 YCbCr and code textures verified across 24576 reads and samples`。请同步更新 APK、`video.metallib` 和 `guest.bin`。
 
 ### 排查宿主通信故障
 

@@ -48,7 +48,7 @@ def build(work, args):
     libs.mkdir(parents=True)
     assets.mkdir(parents=True)
     shaders = []
-    for name in ("check", "xr_fetch", "xr_write"):
+    for name in ("check", "video", "xr_fetch", "xr_write"):
         air = work / f"{name}.air"
         shader = assets / f"{name}.metallib"
         run("xcrun", "-sdk", "iphoneos", "metal", "-target", "air64-apple-ios16.5",
@@ -67,6 +67,8 @@ def build(work, args):
     run("git", "apply", HERE / "xr-srgb-mip.patch", cwd=work / "metal2vulkan")
     run("git", "apply", HERE / "xr-srgb-write.patch", cwd=work / "metal2vulkan")
     run("git", "apply", HERE / "xr-srgb-transfer.patch", cwd=work / "metal2vulkan")
+    run("git", "apply", HERE / "video-plane-conversion.patch", cwd=reims)
+    run("git", "apply", "--unidiff-zero", HERE / "video-plane-formats.patch", cwd=work / "metal2vulkan")
     cxx = build_backend(work, reims, llvm, libs)
     compile_host(idroid, reims, cxx, work / "host.o")
     run(llvm / f"{TARGET}31-clang", "-O2", "-Wall", "-Werror", "-c", HERE / "parent_guard.c", "-o", work / "guard.o")
@@ -86,7 +88,8 @@ def build(work, args):
         bootstrap = work / "bootstrap"
         unpack_bootstrap(args.guest_apk, bootstrap, work)
         build_guest(idroid, reims, args.sdk16, bootstrap, work)
-        shutil.copyfile(assets / "check.metallib", bootstrap / "redwood/lib/check.metallib")
+        for name in ("check.metallib", "video.metallib"):
+            shutil.copyfile(assets / name, bootstrap / "redwood/lib" / name)
         disk = work / "guest.apfs"
         run("python3", "-B", APFS / "mkapfs.py", "-z", "-o", disk, f"Bootstrap={bootstrap}")
         payload = assets / "guest.bin"
