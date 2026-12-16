@@ -251,6 +251,9 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
 {
     CFStringRef matrices[] = {NULL, CFSTR("ITU_R_601_4"), CFSTR("ITU_R_709_2"), CFSTR("ITU_R_2020")};
     enum { Layouts = sizeof(colorLayouts) / sizeof(ColorLayout), Views = Layouts * 2 * 4 * ColorViews };
+    const MTLPixelFormat formats[] = {MTLPixelFormatR8Unorm, MTLPixelFormatRGBA8Unorm,
+                                      MTLPixelFormatRG8Snorm, MTLPixelFormatR16Unorm};
+    enum { Textures = Views + sizeof(formats) / sizeof(formats[0]), IndirectStride = ColorWidth * ColorHeight * 8 };
     NSError *error = nil;
     id<MTLFunction> function = [library newFunctionWithName:@"hakios_video"];
     if (!function) {
@@ -258,7 +261,25 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
         return NO;
     }
     id<MTLComputePipelineState> pipeline = [queue.device newComputePipelineStateWithFunction:function error:&error];
-    id<MTLBuffer> output = [queue.device newBufferWithLength:Views * ColorStride * sizeof(float)
+    id<MTLFunction> indirect = [library newFunctionWithName:@"hakios_indirect"];
+    if (!indirect || !pipeline) {
+        printf("reims: video kernel setup failed %s\n", error.description.UTF8String ?: "unknown");
+        return NO;
+    }
+    id<MTLComputePipelineState> sampling = [queue.device newComputePipelineStateWithFunction:indirect error:&error];
+    if (!sampling) {
+        printf("reims: indirect pipeline failed %s\n", error.description.UTF8String ?: "unknown");
+        return NO;
+    }
+    id<MTLArgumentEncoder> args = [indirect newArgumentEncoderWithBufferIndex:1];
+    if (!args.encodedLength) {
+        printf("reims: missing texture argument encoder\n");
+        return NO;
+    }
+    NSUInteger stride = (args.encodedLength + 255) & ~(NSUInteger)255;
+    id<MTLBuffer> arguments = [queue.device newBufferWithLength:Textures * stride options:MTLResourceStorageModeShared];
+    NSMutableArray<id<MTLTexture>> *images = [NSMutableArray arrayWithCapacity:Textures];
+    id<MTLBuffer> output = [queue.device newBufferWithLength:Textures * (ColorStride + IndirectStride) * sizeof(float)
                                                     options:MTLResourceStorageModeShared];
     MTLSamplerDescriptor *sampler = [MTLSamplerDescriptor new];
     sampler.minFilter = sampler.magFilter = MTLSamplerMinMagFilterLinear;
@@ -277,11 +298,11 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     sampler.magFilter = MTLSamplerMinMagFilterLinear;
     sampler.maxAnisotropy = 16;
     id<MTLSamplerState> wideLinear = [queue.device newSamplerStateWithDescriptor:sampler];
-    if (!pipeline || !output.contents || !border || !smooth || !point || !wideNearest || !wideLinear) {
+    if (!arguments.contents || !output.contents || !border || !smooth || !point || !wideNearest || !wideLinear) {
         printf("reims: video pipeline failed %s\n", error.description.UTF8String ?: "unknown");
         return NO;
     }
-    memset(output.contents, 0xcd, output.length);
+    memset(output.contents, 0xff, output.length);
     id<MTLCommandBuffer> command = [queue commandBuffer];
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
     [encoder setComputePipelineState:pipeline];
@@ -322,10 +343,7 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
             id<MTLTexture> image = [queue.device newTextureWithDescriptor:desc iosurface:surface plane:0];
             valid = image.pixelFormat == layout.formats[view] && image.width == ColorWidth && image.height == ColorHeight;
             if (!valid) break;
-            [encoder setTexture:image atIndex:0];
-            [encoder setBuffer:output offset:(slot + view) * ColorStride * sizeof(float) atIndex:0];
-            [encoder dispatchThreadgroups:MTLSizeMake(ColorWidth / 8, ColorHeight / 4, 1)
-                    threadsPerThreadgroup:MTLSizeMake(8, 4, 1)];
+            [images addObject:image];
         }
         CFRelease(surface);
         if (!valid) {
@@ -334,12 +352,58 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
             return NO;
         }
     }
+    uint8_t bytes[ColorHeight * ColorWidth * 4];
+    for (unsigned i = 0; i < sizeof(bytes); ++i) bytes[i] = (uint8_t)(i * 79 + (i >> 2) * 17);
+    for (unsigned i = 0; i < Textures - Views; ++i) {
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:formats[i]
+            width:ColorWidth height:ColorHeight mipmapped:NO];
+        desc.storageMode = MTLStorageModeShared;
+        id<MTLTexture> image = [queue.device newTextureWithDescriptor:desc];
+        if (!image) {
+            [encoder endEncoding];
+            printf("reims: ordinary texture setup failed at %u\n", i);
+            return NO;
+        }
+        [image replaceRegion:MTLRegionMake2D(0, 0, ColorWidth, ColorHeight) mipmapLevel:0
+                   withBytes:bytes bytesPerRow:ColorWidth * 4];
+        [images addObject:image];
+    }
+    for (unsigned slot = 0; slot < Textures; ++slot) {
+        [args setArgumentBuffer:arguments offset:slot * stride];
+        [args setTexture:images[slot] atIndex:0];
+        [encoder setTexture:images[slot] atIndex:0];
+        [encoder setBuffer:output offset:slot * ColorStride * sizeof(float) atIndex:0];
+        [encoder dispatchThreadgroups:MTLSizeMake(ColorWidth / 8, ColorHeight / 4, 1)
+                threadsPerThreadgroup:MTLSizeMake(8, 4, 1)];
+    }
+    [encoder setComputePipelineState:sampling];
+    for (unsigned slot = 0; slot < Textures; ++slot) {
+        [encoder useResource:images[slot] usage:MTLResourceUsageRead];
+        [encoder setBuffer:arguments offset:slot * stride atIndex:1];
+        [encoder setBuffer:output offset:(Textures * ColorStride + slot * IndirectStride) * sizeof(float) atIndex:0];
+        [encoder dispatchThreadgroups:MTLSizeMake(ColorWidth / 8, ColorHeight / 4, 1)
+                threadsPerThreadgroup:MTLSizeMake(8, 4, 1)];
+    }
     [encoder endEncoding];
     if (!finish(command)) return NO;
     for (unsigned slot = 0; slot < Views; ++slot) {
         if (!verifyColor((const float *)output.contents + slot * ColorStride, colorLayouts[slot / (8 * ColorViews)],
                          (slot / (4 * ColorViews)) % 2, (slot / ColorViews) % 4, slot % ColorViews)) return NO;
     }
+    for (unsigned slot = 0; slot < Textures; ++slot) {
+        const float *direct = (const float *)output.contents + slot * ColorStride;
+        const float *actual = (const float *)output.contents + Textures * ColorStride + slot * IndirectStride;
+        for (unsigned i = 0; i < IndirectStride; ++i) {
+            float expected = direct[(i / 8) * 72 + 48 + i % 8];
+            if (!(fabsf(actual[i] - expected) <= 1.0f / 2048)) {
+                printf("reims: indirect texture %u pixel %u lane %u got %.8g expected %.8g\n",
+                       slot, i / 8, i % 8, actual[i], expected);
+                return NO;
+            }
+        }
+    }
+    printf("reims: %u argument buffer bicubic samples matched %u direct textures\n",
+           (unsigned)(Textures * ColorWidth * ColorHeight * 2), (unsigned)Textures);
     unsigned count = Views * ColorWidth * ColorHeight;
     printf("reims: IOSurface %u YCbCr, code and sRGB textures verified across %u reads, %u nearest, %u linear, %u mixed, %u anisotropic, %u bicubic samples and %u gathers\n",
            Views, count, count, count * 2, count * 4, count * 4, count * 2, count * 4);

@@ -1,0 +1,269 @@
+diff --git a/crates/metal2vulkan/src/lower/emit.rs b/crates/metal2vulkan/src/lower/emit.rs
+--- a/crates/metal2vulkan/src/lower/emit.rs
++++ b/crates/metal2vulkan/src/lower/emit.rs
+@@ -172,4 +172,5 @@
+     /// values [`EmitCx::hold`] binds for the whole function.
+     env: Vec<Option<SValue>>,
++    pub(super) texture_ids: BTreeMap<ValueId, SValue>,
+     /// The values bound in `env` since the block opened, so opening the next block clears them.
+     bound: Vec<ValueId>,
+@@ -293,4 +294,5 @@
+             decl: self.decl,
+             env: Vec::new(),
++            texture_ids: BTreeMap::new(),
+             bound: Vec::new(),
+             memo: Vec::new(),
+@@ -878,4 +880,5 @@
+         let later: Vec<ValueId> = self.bound.drain(bound.min(self.bound.len())..).collect();
+         for v in later {
++            self.texture_ids.remove(&v);
+             if let Some(slot) = self.env.get_mut(v.index()) {
+                 *slot = None;
+@@ -1002,4 +1005,5 @@
+                 decl,
+                 env: vec![None; plan.values.len()],
++                texture_ids: BTreeMap::new(),
+                 bound: Vec::new(),
+                 memo: Vec::new(),
+diff --git a/crates/metal2vulkan/src/lower/access/handle.rs b/crates/metal2vulkan/src/lower/access/handle.rs
+--- a/crates/metal2vulkan/src/lower/access/handle.rs
++++ b/crates/metal2vulkan/src/lower/access/handle.rs
+@@ -1352,4 +1352,5 @@
+         false => h,
+     };
++    cx.texture_ids.insert(vid, id);
+     cx.define(vid, h);
+     Ok(())
+diff --git a/crates/metal2vulkan/src/lower/sampler/mod.rs b/crates/metal2vulkan/src/lower/sampler/mod.rs
+--- a/crates/metal2vulkan/src/lower/sampler/mod.rs
++++ b/crates/metal2vulkan/src/lower/sampler/mod.rs
+@@ -626,5 +626,5 @@
+             ..key
+         });
+-        let SampleOp::Bicubic(b) = &mut k.op else {
++        let SampleOp::Bicubic(b) = &k.op else {
+             return None;
+         };
+@@ -632,5 +632,4 @@
+             return None;
+         }
+-        b.texture = 0;
+         Some(k)
+     }
+diff --git a/crates/metal2vulkan/src/lower/sampler/select.rs b/crates/metal2vulkan/src/lower/sampler/select.rs
+--- a/crates/metal2vulkan/src/lower/sampler/select.rs
++++ b/crates/metal2vulkan/src/lower/sampler/select.rs
+@@ -1198,5 +1198,5 @@
+         Some(s) => {
+             super::bicubic::check(&s, shape.dim, (false, false, false), true)?;
+-            Some(super::bicubic::plan(&s, index, shape.dim, offset.clone())?)
++            Some(super::bicubic::plan(&s, shape.dim, offset.clone())?)
+         }
+     };
+@@ -1489,5 +1489,17 @@
+             offset: has_offset,
+         } if bicubic.is_some() => {
+-            let (Some(state), ImageRef::Slot(index)) = (&bicubic, image) else {
++            if let ImageRef::Heap { handle, .. } = image {
++                let Some(Value::Inst(load)) = cx.values.value(handle) else {
++                    return Err(bicubic_refused());
++                };
++                let direct = matches!(
++                    cx.body.insts.get(load).map(|i| &i.kind),
++                    Some(InstKind::Load { .. })
++                );
++                if !direct || !cx.body.blocks.values().any(|b| b.start <= load && load < at && at < b.end) {
++                    return Err(bicubic_refused());
++                }
++            }
++            let Some(state) = &bicubic else {
+                 return Err(bicubic_refused());
+             };
+@@ -1500,5 +1512,5 @@
+                 Some(Offset::Dynamic(..)) => return Err(bicubic_refused()),
+             };
+-            let b = super::bicubic::plan(state, index, shape.dim, offset)?;
++            let b = super::bicubic::plan(state, shape.dim, offset)?;
+             let (form, class) = texel(t, 4)?;
+             (SampleOp::Bicubic(b), Some(form), Some(class), false)
+@@ -1837,6 +1849,8 @@
+         );
+     }
+-    if let SampleOp::Bicubic(b) = &op {
+-        cx.families.sampler.bicubic.insert(b.texture);
++    if matches!(op, SampleOp::Bicubic(_)) {
++        if let ImageRef::Slot(index) = image {
++            cx.families.sampler.bicubic.insert(index);
++        }
+         // A 2D sample's level below four texels on an axis takes the linear 2D routines.
+         let routines: &[_] = if shape.dim == ImageDim::D1 {
+diff --git a/crates/metal2vulkan/src/lower/sampler/shared.rs b/crates/metal2vulkan/src/lower/sampler/shared.rs
+--- a/crates/metal2vulkan/src/lower/sampler/shared.rs
++++ b/crates/metal2vulkan/src/lower/sampler/shared.rs
+@@ -96,8 +96,8 @@
+ /// block (`bicubic::format_bits`).
+ fn bits(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, a: &Sampling) -> BResult<SValue> {
+-    let Some(b) = bicubic(a) else {
++    if bicubic(a).is_none() {
+         return Err(cx.fail("a shared switch's arm without its bicubic sample"));
+-    };
+-    Ok(super::bicubic::format_bits(cx, fb, b.texture)?.value())
++    }
++    Ok(super::bicubic::format_bits(cx, fb, a)?.value())
+ }
+
+diff --git a/crates/metal2vulkan/src/lower/sampler/chroma.rs b/crates/metal2vulkan/src/lower/sampler/chroma.rs
+--- a/crates/metal2vulkan/src/lower/sampler/chroma.rs
++++ b/crates/metal2vulkan/src/lower/sampler/chroma.rs
+@@ -374,5 +374,5 @@
+             ..b.clone()
+         };
+-        let bits = super::bicubic::format_bits(cx, fb, b.texture)?;
++        let bits = super::bicubic::format_bits(cx, fb, s)?;
+         let half = super::bicubic::half_result(cx, s)?;
+         let span = b.span();
+diff --git a/crates/metal2vulkan/src/lower/sampler/bicubic.rs b/crates/metal2vulkan/src/lower/sampler/bicubic.rs
+--- a/crates/metal2vulkan/src/lower/sampler/bicubic.rs
++++ b/crates/metal2vulkan/src/lower/sampler/bicubic.rs
+@@ -129,7 +129,4 @@
+ pub struct Bicubic {
+     pub(super) two_plane: bool,
+-    /// The texture slot whose `BicubicTexels` specialization (under the identity domains, push
+-    /// field) states the bound format's treatment.
+-    pub texture: u32,
+     /// The addressing of each plane axis (`s`, then `t` for a 2D texture).
+     pub address: Vec<TapAddress>,
+@@ -217,5 +214,8 @@
+         && s.mag_filter == Filter::Bicubic
+         && s.mip_filter == crate::air::abi::MipFilter::None;
+-    if !bicubic_only || depth || integer || heap || s.max_anisotropy > 1 {
++    if !bicubic_only || depth || integer || s.max_anisotropy > 1 {
++        return Err(refuse());
++    }
++    if heap && (dim != ImageDim::D2 || !sample) {
+         return Err(refuse());
+     }
+@@ -254,5 +254,4 @@
+ pub(super) fn plan(
+     s: &SamplerState,
+-    texture: u32,
+     dim: ImageDim,
+     offset: Option<Vec<i32>>,
+@@ -272,5 +271,4 @@
+     Ok(Bicubic {
+         two_plane: false,
+-        texture,
+         address,
+         border: s.border_color,
+@@ -1193,11 +1191,47 @@
+ }
+
+-/// The bound format's treatment of texture slot `texture` under the bicubic filter: its push
+-/// field, which the consumer writes from the bound texture, read in the open block.
++fn argument_bits(fb: &mut FunctionBuilder<'_>, id: SValue) -> BResult<Bits> {
++    use crate::metal::PixelFormat;
++    use crate::metal::resource_word::TextureWord;
++
++    fn uint(fb: &mut FunctionBuilder<'_>, n: u32) -> BResult<SValue> {
++        let c = fb.u32_const(n)?;
++        value(fb, c)
++    }
++
++    let word = fb.composite_extract(id, &[1])?;
++    let shift = uint(fb, TextureWord::PIXEL_FORMAT_SHIFT)?;
++    let format = fb.binary(BinOp::ShiftRightLogical, word, shift)?;
++    let mask = uint(fb, TextureWord::BORDER_TEXELS)?;
++    let border = fb.binary(BinOp::BitwiseAnd, word, mask)?;
++    let shift = uint(fb, BicubicTexels::BORDER)?;
++    let border = fb.binary(BinOp::ShiftLeftLogical, border, shift)?;
++    let mut bits = uint(fb, BicubicTexels::NEUTRAL.0 & ((1 << BicubicTexels::BORDER) - 1))?;
++    for &pf in PixelFormat::ALL {
++        if let Some(t) = crate::metal::bicubic::texels(pf) {
++            let raw = uint(fb, pf.as_raw())?;
++            let named = fb.binary(BinOp::IEqual, format, raw)?;
++            let flags = uint(fb, t.0 & ((1 << BicubicTexels::BORDER) - 1))?;
++            bits = fb.select(named, flags, bits)?;
++        }
++    }
++    Ok(Bits(fb.binary(BinOp::BitwiseOr, bits, border)?))
++}
++
+ pub(super) fn format_bits(
+     cx: &mut EmitCx<'_>,
+     fb: &mut FunctionBuilder<'_>,
+-    texture: u32,
++    s: &Sampling,
+ ) -> BResult<Bits> {
++    use crate::lower::texture::chroma::Bound;
++    let texture = match super::chroma::bound(s) {
++        Bound::Slot(slot) => slot,
++        Bound::Handle(handle) => {
++            let Some(&id) = cx.texture_ids.get(&handle) else {
++                return Err(cx.fail("a bicubic texture handle without its resource ID"));
++            };
++            return argument_bits(fb, id);
++        }
++    };
+     let Some(slot) = cx.plan.families.texture.slots.get(&texture) else {
+         return Err(cx.fail(format!("texture slot {texture} is not planned")));
+@@ -1218,5 +1252,5 @@
+     b: &Bicubic,
+ ) -> BResult<SValue> {
+-    let bits = format_bits(cx, fb, b.texture)?;
++    let bits = format_bits(cx, fb, s)?;
+     let half = half_result(cx, s)?;
+     let t = Tys::new(fb)?;
+@@ -1500,5 +1534,5 @@
+             };
+             assert!(check(&colored, ImageDim::D2, (false, false, false), true).is_ok());
+-            let planned = plan(&colored, 0, ImageDim::D2, None).expect("planned");
++            let planned = plan(&colored, ImageDim::D2, None).expect("planned");
+             assert_eq!(planned.border, border);
+             assert_eq!(planned.address, vec![TapAddress::Border; 2]);
+diff --git a/crates/metal2vulkan/src/tests/engine_bicubic.rs b/crates/metal2vulkan/src/tests/engine_bicubic.rs
+--- a/crates/metal2vulkan/src/tests/engine_bicubic.rs
++++ b/crates/metal2vulkan/src/tests/engine_bicubic.rs
+@@ -1019,17 +1019,6 @@
+ }
+
+-/// A heap texture (an argument buffer's member) through a bicubic sampler is refused, by
+-/// `check`'s heap term before the operation is chosen. `handles`' `argument_buffer_sample`
+-/// samples a heap texture through a linear and a pixel nearest sampler, and compiles where the
+-/// device has the heap. Two variants are refused there:
+-/// - both samplers made bicubic (a sample, which the sample arm's slot guard also refuses: no
+-///   texture slot specializes the bound format);
+-/// - the linear sample turned into a gather and its sampler made bicubic. The heap term alone
+-///   refuses this one: a gather through a bicubic sampler is otherwise an ordinary gather, and no
+-///   reading covers it on a heap texture.
+-///
+-/// Each variant is compiled beside its control, the same module with the samplers' own words.
+ #[test]
+-fn a_heap_texture_through_a_bicubic_sampler_is_refused() {
++fn heap_bicubic_sampling_accepts_samples_and_refuses_gathers() {
+     let text = std::fs::read_to_string(engine_dir().join("handles.ll")).expect("handles.ll");
+     let linear = "@__air_sampler_state = internal addrspace(2) constant [2 x i64] [i64 34901797601020489, i64 0]";
+@@ -1074,5 +1063,5 @@
+             return;
+         };
+-        let mut refused_on = 0;
++        let mut checked = 0;
+         for (stem, p) in &profiles {
+             if compile(&plain, "argument_buffer_sample", p).is_err() {
+@@ -1080,5 +1069,9 @@
+             }
+             match compile(&bc, "argument_buffer_sample", p) {
+-                Err(e) if refused(&e) => refused_on += 1,
++                Ok(a) if name == "sample" => {
++                    link_and_validate(&a, p).unwrap_or_else(|e| panic!("{name} on {stem}: {e}"));
++                    checked += 1;
++                }
++                Err(e) if name == "gather" && refused(&e) => checked += 1,
+                 other => panic!(
+                     "{name} on {stem}: {:?}",
+@@ -1087,5 +1080,5 @@
+             }
+         }
+-        assert!(refused_on > 0, "{name}: no committed profile has the heap");
++        assert!(checked > 0, "{name}: no committed profile has the heap");
+     }
+ }

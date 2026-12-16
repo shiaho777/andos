@@ -252,6 +252,7 @@ reims: child video-full exited
 reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes
 reims: IOSurface partial blits, peer pixels and padding verified
 reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes
+reims: 37888 argument buffer bicubic samples matched 148 direct textures
 reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed, 73728 anisotropic, 36864 bicubic samples and 73728 gathers
 reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels
 reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709
@@ -391,7 +392,7 @@ xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Me
 
 同一份测试着色器和客体镜像在 Android 15 ARM64 模拟器上只替换两个图形库进行对照。旧库在创建 `hakios_video` 管线时报告 `IdentityDomains / TextureState`。更新后，M4 Pro 原生 Metal 和模拟器的两次 TCG 自检均通过，每轮包含 36,864 个双三次采样结果。第二次启动复用了 9 份着色器记录。普通纹理另用转换器的解释器测试 4 × 4 视图，父纹理宽高分别取 16 或 17，四种组合均通过。
 
-上述误差限用于这组测试坐标。另测横向重复、纵向零边界且不加偏移时，M4 Pro 对 `444f` 的一个绿色通道返回 0.77734375，浮点参考值为 0.77787310，差约 0.00053。尚未在 Android 真机上验证，也没有覆盖通过参数缓冲区间接绑定的纹理。
+上述误差限用于这组测试坐标。另测横向重复、纵向零边界且不加偏移时，M4 Pro 对 `444f` 的一个绿色通道返回 0.77734375，浮点参考值为 0.77787310，差约 0.00053。尚未在 Android 真机上验证。
 
 #### 四点读取
 
@@ -402,6 +403,20 @@ Metal 的 `texture2d.gather` 从相邻的 2 × 2 个像素提取同一个通道�
 [测试着色器](../tools/reims/video.metal)在两个轴上各取距像素中心 5/2048、4/2048、3/2048 和 2/2048 像素的位置。红色通道用边缘钳位，绿色和透明度通道使用运行时零边界采样器，蓝色通道横向重复、纵向零边界。后三种读取分别加上 (1, −1)、(−1, −1) 和 (−1, 1) 偏移。CPU 按输入位置独立确定四个像素，逐个检查结果。
 
 在 Android 15 ARM64 模拟器中，使用相同的 iOS 镜像和着色器，仅换回 `091532e` 的两个图形库，`420v` 的 RGB 视图在 (1, 0) 得到的首个红色值为 0，原生 Metal 为 0.55517578。更新后，Apple M4 Pro 原生 Metal 和 Android 上两次 TCG 客体自检均通过，每轮包含 73,728 次四点读取。第二次启动从缓存加载 9 份记录。此项验证覆盖直接绑定的单层双平面视频纹理及计算着色器，尚未在 Android 真机上复测。
+
+#### 参数缓冲区中的双三次采样
+
+[参数缓冲区补丁](../tools/reims/argument-bicubic.patch)让二维浮点采样纹理通过 Metal 参数缓冲区使用编译期 `filter::bicubic` 采样器。直接绑定时，宿主按纹理槽提供格式信息。间接绑定时，转译器保留加载纹理时读到的资源 ID，用其中的像素格式选择过滤规则，用格式字低 12 位中的边界数据恢复缺失通道及通道重排后的边界值。双平面视频仍逐点解码后过滤。
+
+[客体驱动](../tools/reims/ios-argument-texture.patch)原先只将资源索引写入纹理 ID。现在二维纹理的 ID 低 32 位仍是原索引，高 32 位存放[格式字](../tools/reims/argument_texture.h)。IOSurface 的矩阵与全范围标记取自创建纹理时发给宿主的同一份描述。该信息在后续读取 ID 时保持不变。对照固定版本的 `TextureWord::of`，191 种格式与每种格式的 1,296 种通道映射共 247,536 组格式字全部相符。
+
+[自检](../tools/reims/video_color_test.h)通过 `MTLArgumentEncoder` 把 144 个视频视图和 4 张普通纹理写入同一缓冲区的不同位置。普通纹理使用 R8Unorm、RGBA8Unorm、RG8Snorm 和 R16Unorm。每张 16 × 8 纹理执行两组双三次采样，逐通道比较间接绑定和直接绑定的 37,888 个结果，绝对误差上限为 1/2048。视频的直接绑定结果另与 CPU 参考值比较。
+
+输出缓冲区用 NaN 填充。即使同一张纹理在两条路径上都没执行，残留的初始值也会让比较失败。用 M4 Pro 故意跳过第 148 张纹理的两次派发，测试在该纹理的第一个像素报错。
+
+Android 15 ARM64 模拟器中，同一客体镜像配合 `d15c254` 的图形库在创建 `hakios_indirect` 管线时报告 `SamplerBicubicFilter`。更新两个图形库后，M4 Pro 原生 Metal 和 Android 两次 TCG 启动都通过了对照。第二次启动从缓存读入 11 份记录，新转译数为零。
+
+支持范围限于在同一基本块中从参数缓冲区加载后采样的二维纹理。跨块传递、条件选择后的纹理和使用双三次采样器的间接 `gather` 仍会被拒绝。未覆盖依赖父纹理尺寸的小 mip 视图、普通 RGBA8Unorm_sRGB 纹理或 Android 真机。当前直接绑定路径会拒绝 RGBA8Unorm_sRGB 的双三次采样。
 
 ### AVC 解码与 Metal 回读
 

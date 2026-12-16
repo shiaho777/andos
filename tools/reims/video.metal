@@ -58,3 +58,22 @@ kernel void hakios_avc(texture2d<float> image [[texture(0)]],
 {
     pixels[position.y * image.get_width() + position.x] = image.read(position);
 }
+
+struct HkVideoArguments {
+    texture2d<float> image [[id(0)]];
+};
+
+kernel void hakios_indirect(constant HkVideoArguments &args [[buffer(1)]],
+                            device float4 *pixels [[buffer(0)]],
+                            uint2 position [[thread_position_in_grid]])
+{
+    auto image = args.image;
+    uint2 size = uint2(image.get_width(), image.get_height());
+    uint index = 2 * (position.y * size.x + position.x);
+    int2 grid = int2(position.x * 293 + position.y * 31, position.y * 307 + position.x * 13) - int2(321, 241);
+    float2 uv = (float2(grid) + float2(127.5f, 128.25f)) / (256.0f * float2(size));
+    constexpr sampler cubic(coord::normalized, address::clamp_to_edge, filter::bicubic);
+    constexpr sampler tiled(coord::normalized, s_address::repeat, t_address::clamp_to_zero, filter::bicubic);
+    pixels[index] = image.sample(cubic, uv, level(0));
+    pixels[index + 1] = image.sample(tiled, uv, level(2), int2(1, -1));
+}

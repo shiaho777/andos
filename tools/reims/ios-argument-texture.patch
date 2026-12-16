@@ -1,0 +1,37 @@
+--- a/guest/bundle/src/RgfxTexture.mm
++++ b/guest/bundle/src/RgfxTexture.mm
+@@ -30,0 +31 @@
++#include "argument_texture.h"
+@@ -1897,0 +1899,2 @@
++	if (_desc.texture_type == MTLTextureType2D && _resourceId != 0)
++		rid._impl |= uint64_t(hkTextureWord(_desc.pixel_format, _desc.swizzle)) << 32;
+--- a/guest/bundle/src/RgfxIOSurface.mm
++++ b/guest/bundle/src/RgfxIOSurface.mm
+@@ -1758,0 +1759 @@
++	uint32_t _conversion;
+@@ -1839,0 +1841 @@
++	const RgfxSurfaceFacts facts = shadow->facts();
+@@ -1842 +1844 @@
+-	    static_cast<uint32_t>(plane), hostDesc, shadow->writersAt, shadow->facts());
++	    static_cast<uint32_t>(plane), hostDesc, shadow->writersAt, facts);
+@@ -1864,0 +1867,11 @@
++	if (desc.pixel_format >= 500 && desc.pixel_format <= 545) {
++		switch (facts.surface_pixel_format) {
++		case '420f': case '422f': case '444f': case 'xf20': case 'xf22': case 'xf44':
++			t->_conversion |= 1u << 13;
++			break;
++		}
++		if (facts.ycbcr_matrix == RGFX_YCBCR_MATRIX_ITU_R_709_2)
++			t->_conversion |= 1u << 14;
++		if (facts.ycbcr_matrix == RGFX_YCBCR_MATRIX_ITU_R_2020)
++			t->_conversion |= 2u << 14;
++	}
+@@ -1896,0 +1910,8 @@
++}
++
++- (MTLResourceID)gpuResourceID
++{
++	MTLResourceID rid = [super gpuResourceID];
++	if (rid._impl != 0)
++		rid._impl |= uint64_t(_conversion) << 32;
++	return rid;

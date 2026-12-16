@@ -101,6 +101,7 @@ def build_guest(idroid, reims, sdk16, bootstrap, work, pipelines=False, draw_err
     run("git", "apply", "--unidiff-zero", HERE / "ios-events.patch", HERE / "ios-surface.patch",
         HERE / "ios-profile.patch", HERE / "ios-pipeline.patch", HERE / "ios-avc.patch",
         HERE / "ios-texture.patch", cwd=reims)
+    run("git", "apply", "--unidiff-zero", HERE / "ios-argument-texture.patch", cwd=reims)
     source = reims / "guest/bundle/src"
     flags = ["xcrun", "clang++", *TARGET, "-isysroot", sdk, "-std=c++17", "-Os",
              "-I", idroid / "gpu/bundle/compat", "-I", HERE, "-I", source, "-I", reims / GRAPHICS]
@@ -1074,7 +1075,7 @@ def verify_android(out, pipelines=False, draw_error=False):
     verify_deferred_close(host, abrupt, normal)
     if "rt-unbuilt-iosurface-texture" in host:
         raise RuntimeError(f"Host refused an IOSurface texture, see {log}")
-    frames = [line for line in results if "cross-queue" in line or
+    frames = [line for line in results if "cross-queue" in line or "argument buffer bicubic" in line or
               line.startswith(("reims: IOSurface ", "reims: child ", "reims: exporter exiting "))]
     if frames != ["reims: IOSurface GPU frame 0 verified"] * 2 + [
             "reims: exporter exiting while waiting for 19 at 7",
@@ -1089,6 +1090,7 @@ def verify_android(out, pipelines=False, draw_error=False):
             "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes",
             "reims: IOSurface partial blits, peer pixels and padding verified",
             "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes",
+            "reims: 37888 argument buffer bicubic samples matched 148 direct textures",
             "reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed, 73728 anisotropic, 36864 bicubic samples and 73728 gathers",
             "reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels",
             "reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709",
