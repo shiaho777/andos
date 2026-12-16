@@ -29,23 +29,41 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-internal fun Activity.showTcgBoot(launch: (RenderMode, GuestCpu) -> Unit): AlertDialog {
+internal fun Activity.showBootChoice(tcg: Boolean, normal: RenderMode, metalApp: String?,
+                                     launch: (RenderMode, GuestCpu) -> Unit): AlertDialog {
     val metal = BuildConfig.METAL_BOARD
-    val widgets = if (metal) CheckBox(this).apply {
+    val cpu = if (tcg) GuestCpu.TCG else GuestCpu.KVM
+    val widgets = if (tcg && metal) CheckBox(this).apply {
         id = android.R.id.checkbox
         text = "仅本次 Metal 启动使用慢速时钟"
     } else null
-    val graphics = if (metal) "Metal 需要兼容的 Vulkan 设备和系统镜像。建议先运行高级选项里的 Metal 自检。若天气和日历一直空白，可试用慢速时钟。iOS 计时和动画会降至 1/3 速，时间可能不准。" else "此版本使用软件渲染。"
+    val details = buildString {
+        if (metalApp != null) {
+            append("$metalApp 需要 Metal。")
+            append(if (metal) "建议选择「Metal 启动」。" else "当前版本不含 Metal 启动镜像，建议换用支持 Metal 的版本。")
+            append("使用${normal.label}可能出现黑屏或闪退。\n\n")
+        }
+        if (tcg) append("TCG 会模拟 CPU 来运行完整 iOS。启动可能需要数分钟，操作会有延迟，耗电和发热也会增加。\n\n")
+        if (metal) {
+            append("Metal 需要兼容的 Vulkan 设备和系统镜像。建议先运行高级选项里的 Metal 自检。")
+            if (tcg) append("若天气和日历一直空白，可试用慢速时钟。iOS 计时和动画会降至 1/3 速，时间可能不准。")
+            append("\n\n")
+        } else if (metalApp == null) append("此版本使用软件渲染。\n\n")
+        append("本次将沿用当前镜像的 iOS 数据盘和待办应用操作。退出时请选择「保存并退出」。")
+    }
+    val ordinary = if (normal == RenderMode.SOFTWARE) "软件启动" else "普通启动"
+    fun startMetal() = launch(RenderMode.METAL, if (widgets?.isChecked == true) GuestCpu.TCG_WIDGETS else cpu)
     return AlertDialog.Builder(this)
-        .setTitle("使用 TCG 模拟启动 iOS？")
-        .setMessage("TCG 会模拟 CPU 来运行完整 iOS。启动可能需要数分钟，操作会有延迟，耗电和发热也会增加。\n\n$graphics\n\n本次将沿用当前镜像的 iOS 数据盘和待办应用操作。退出时请选择「保存并退出」。")
-        .setPositiveButton("软件启动") { _, _ -> launch(RenderMode.SOFTWARE, GuestCpu.TCG) }
+        .setTitle(if (metalApp != null) "应用需要 Metal" else "使用 TCG 模拟启动 iOS？")
+        .setMessage(details)
         .apply {
-            if (widgets != null) {
-                setView(widgets)
-                setNeutralButton("Metal 启动") { _, _ ->
-                    launch(RenderMode.METAL, if (widgets.isChecked) GuestCpu.TCG_WIDGETS else GuestCpu.TCG)
-                }
+            if (widgets != null) setView(widgets)
+            if (metal && metalApp != null) {
+                setPositiveButton("Metal 启动") { _, _ -> startMetal() }
+                setNeutralButton(ordinary) { _, _ -> launch(normal, cpu) }
+            } else {
+                setPositiveButton(if (metalApp == null) ordinary else "仍然启动") { _, _ -> launch(normal, cpu) }
+                if (metal) setNeutralButton("Metal 启动") { _, _ -> startMetal() }
             }
         }
         .setNegativeButton("取消", null)
@@ -150,8 +168,11 @@ class MainActivity : Activity() {
         setup.cancel.setOnClickListener { cancelInstall() }
         setup.forceSoftware.setOnCheckedChangeListener { _, _ -> updateControls() }
         setup.start.setOnClickListener {
-            if (readiness?.useTcg == true) {
-                bootDialog = showTcgBoot { selected, cpu ->
+            val state = readiness ?: return@setOnClickListener
+            val metalApp = ipaToSend?.takeIf { it.opensMetalApp }?.id
+            if (state.useTcg || metalApp != null) {
+                val normal = state.renderMode(setup.forceSoftware.isChecked)
+                bootDialog = showBootChoice(state.useTcg, normal, metalApp) { selected, cpu ->
                     if (!isDestroyed && !isFinishing && !running && !importing) {
                         boot(true, mode = selected, cpu = cpu)
                     }
@@ -248,11 +269,12 @@ class MainActivity : Activity() {
         if (result != RESULT_OK || importing || running) return
         if (code == ipaRequest) {
             val id = data?.getStringExtra("ipaId") ?: return
+            val requiresMetal = data.getBooleanExtra("requiresMetal", false)
             val container = data.getStringExtra("appContainer")
             if (container != null) {
                 val operation = AppOperation.entries.singleOrNull { it.name == data.getStringExtra("appOperation") } ?: return
                 ipaToSend = SavedAppAction(id, data.getStringExtra("appImage") ?: return,
-                    data.getLongExtra("appGeneration", -1L), container, operation)
+                    data.getLongExtra("appGeneration", -1L), container, operation, requiresMetal)
                 setup.status(if (operation == AppOperation.OPEN) "下次启动 iOS 后会自动请求打开该应用。"
                     else "下次启动时会卸载该应用及其数据。卸载后请保存并退出。")
                 updateControls()
@@ -267,7 +289,7 @@ class MainActivity : Activity() {
             val bytes = data.getLongExtra("installBytes", 0L).takeIf { it > 0 }
             val open = bytes != null && data.getBooleanExtra("openAfterInstall", false)
             val plan = if (bytes != null) data.installPlan() ?: return else null
-            ipaToSend = IpaSelection(id, digest, bytes, open, plan)
+            ipaToSend = IpaSelection(id, digest, bytes, open, plan, requiresMetal)
             setup.status(when {
                 plan != null -> {
                     val next = if (open) "，并在 iOS 桌面就绪后请求打开" else ""

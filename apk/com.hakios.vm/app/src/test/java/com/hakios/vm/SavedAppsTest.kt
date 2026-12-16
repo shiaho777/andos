@@ -60,6 +60,21 @@ class SavedAppsTest {
         }
     }
 
+    @Test fun savedMetalRequirementSurvivesWithoutTheImportedPackage() {
+        val contents = info().decodeToString().replace("</dict>", "<key>UIRequiredDeviceCapabilities</key>" +
+            "<dict><key>metal</key><true/></dict></dict>")
+        save(1, path to contents.toByteArray())
+        val app = apps().single()
+        assertTrue(app.info.requiresMetal)
+        assertFalse(app.request(AppOperation.REMOVE).opensMetalApp)
+        val open = app.request(AppOperation.OPEN)
+        assertTrue(open.opensMetalApp)
+        assertThrows(IllegalStateException::class.java) {
+            SavedAppSession.open(state, open.copy(requiresMetal = false)) { false }
+        }
+        SavedAppSession.open(state, open) { false }.use { assertEquals(open, it.action) }
+    }
+
     private fun apps() = SavedApps.read(state.disk, image.sha256) { false }
 
     private val root = "mobile/Containers/Data/Application/BA524D84-3512-48FE-981B-D237EDB47ED3"

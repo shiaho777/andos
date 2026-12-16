@@ -11,6 +11,11 @@ import java.util.zip.CheckedInputStream
 
 internal sealed interface AppAction {
     val id: String
+    val requiresMetal: Boolean
+    val opensMetalApp get() = requiresMetal && when (this) {
+        is IpaSelection -> openAfterInstall
+        is SavedAppAction -> operation == AppOperation.OPEN
+    }
 }
 
 internal enum class AppOperation(val command: String, val label: String) {
@@ -18,10 +23,11 @@ internal enum class AppOperation(val command: String, val label: String) {
 }
 
 internal data class SavedAppAction(override val id: String, val image: String, val generation: Long,
-                                   val container: String, val operation: AppOperation) : AppAction
+                                   val container: String, val operation: AppOperation,
+                                   override val requiresMetal: Boolean = false) : AppAction
 
 internal data class SavedApp(val info: IpaInfo, val image: String, val generation: Long, val container: String) {
-    fun request(operation: AppOperation) = SavedAppAction(info.id, image, generation, container, operation)
+    fun request(operation: AppOperation) = SavedAppAction(info.id, image, generation, container, operation, info.requiresMetal)
 }
 
 internal object SavedApps {

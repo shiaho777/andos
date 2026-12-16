@@ -8,6 +8,8 @@ import java.nio.ByteBuffer
 import javax.xml.parsers.SAXParserFactory
 
 internal object IpaPlist {
+    const val CAPABILITIES = "UIRequiredDeviceCapabilities"
+
     private val fields = setOf("CFBundleIdentifier", "CFBundleDisplayName", "CFBundleName",
         "CFBundleShortVersionString", "CFBundleVersion", "CFBundleExecutable", "CFBundlePackageType", "MinimumOSVersion",
         "MCMMetadataIdentifier")
@@ -28,6 +30,9 @@ internal object IpaPlist {
             var depth = 0
             var key: String? = null
             var root = false
+            var capabilities: String? = null
+            var capabilityKey: String? = null
+            val capabilityKeys = mutableSetOf<String>()
             val content = StringBuilder()
 
             override fun startElement(uri: String?, local: String?, name: String, attributes: Attributes) {
@@ -39,6 +44,11 @@ internal object IpaPlist {
                     }
                     3 -> {
                         require((name == "key") == (key == null))
+                        if (key == CAPABILITIES && (name == "array" || name == "dict")) capabilities = name
+                        content.clear()
+                    }
+                    4 -> if (capabilities != null) {
+                        if (capabilities == "dict") require((name == "key") == (capabilityKey == null))
                         content.clear()
                     }
                     else -> require(depth <= 64)
@@ -46,11 +56,25 @@ internal object IpaPlist {
             }
 
             override fun characters(chars: CharArray, start: Int, length: Int) {
-                if (depth == 3) content.append(chars, start, length)
+                if (depth == 3 || depth == 4 && capabilities != null) content.append(chars, start, length)
             }
 
             override fun endElement(uri: String?, local: String?, name: String) {
+                if (depth == 4 && capabilities != null) {
+                    when {
+                        capabilities == "array" -> {
+                            if (name == "string" && content.toString() == "metal") values[CAPABILITIES] = "metal"
+                        }
+                        name == "key" -> capabilityKey = content.toString().also { require(capabilityKeys.add(it)) }
+                        else -> {
+                            if (capabilityKey == "metal" && name == "true") values[CAPABILITIES] = "metal"
+                            capabilityKey = null
+                        }
+                    }
+                }
                 if (depth == 3) {
+                    require(capabilityKey == null)
+                    capabilities = null
                     if (name == "key") {
                         key = content.toString().also { require(keys.add(it)) }
                     } else {
@@ -107,6 +131,23 @@ internal object IpaPlist {
             return encoding.newDecoder().decode(ByteBuffer.wrap(bytes, start, length * width)).toString()
         }
 
+        private fun requiresMetal(pos: Int): Boolean {
+            val type = number(pos, 1) shr 4
+            if (type != 10 && type != 13) return false
+            val (start, size) = body(pos)
+            val slots = if (type == 13) 2 else 1
+            require(size <= 4096 && start + slots * size * refSize <= table)
+            fun entry(i: Int) = offset(number(start + i * refSize, refSize))
+            val keys = mutableSetOf<String>()
+            var required = false
+            repeat(size) { i ->
+                val key = string(entry(i))
+                if (type == 13) require(keys.add(requireNotNull(key)))
+                if (key == "metal") required = type == 10 || number(entry(size + i), 1) == 9
+            }
+            return required
+        }
+
         fun strings(): Map<String, String> {
             require(table in 8 until trailer && offsetSize in 1..8 && refSize in 1..8)
             require(count <= (trailer - table) / offsetSize)
@@ -114,13 +155,14 @@ internal object IpaPlist {
             require(number(dict, 1) shr 4 == 13)
             val (start, size) = body(dict)
             require(size <= 4096 && start + 2 * size * refSize <= table)
-            fun entry(i: Int) = string(offset(number(start + i * refSize, refSize)))
+            fun entry(i: Int) = offset(number(start + i * refSize, refSize))
             val keys = mutableSetOf<String>()
             return buildMap {
                 repeat(size) { i ->
-                    val field = requireNotNull(entry(i))
+                    val field = requireNotNull(string(entry(i)))
                     require(keys.add(field))
-                    if (field in fields) entry(size + i)?.let { put(field, it) }
+                    if (field in fields) string(entry(size + i))?.let { put(field, it) }
+                    if (field == CAPABILITIES && requiresMetal(entry(size + i))) put(field, "metal")
                 }
             }
         }

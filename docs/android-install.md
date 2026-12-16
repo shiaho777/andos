@@ -63,6 +63,16 @@ TCG 模拟 Cortex-A76，在虚拟机中运行 XNU 和 iOS 服务。软件启动�
 
 导入的 IPA 保存在 HakiOS 私有目录中，更换系统镜像后仍会保留。「删除」只移除该副本。清除 HakiOS 数据或卸载 HakiOS 也会移除这些副本。
 
+### 打开需要 Metal 的应用
+
+导入预览、本地应用包和已安装应用列表会标出「需要 Metal」。HakiOS 读取主应用 `Info.plist` 中的 [UIRequiredDeviceCapabilities](https://developer.apple.com/documentation/bundleresources/information-property-list/uirequireddevicecapabilities)。XML 和二进制 plist 均支持。数组中有 `metal` 或字典中 `metal` 为布尔真值时会显示提示。扩展的声明不会影响主应用。没有标记的应用也可能调用 Metal。
+
+1. 勾选「安装成功后自动打开」，或在已安装应用中点「下次启动时打开」。前者使用新包的声明，后者使用存档内的声明，删除本地 IPA 后仍可识别。
+2. 回主页点启动按钮。带 Metal 桌面镜像的构建会优先提供「Metal 启动」，由你确认。普通 GPU 和软件渲染无法为应用提供同样的 Metal 功能。标准版会提示缺少 Metal 启动镜像，仍可选择继续。取消启动选择会保留待办操作。
+3. 单独安装、传入临时目录或卸载应用不触发 Metal 推荐。若只想安装，取消原来的「待安装并打开」操作，再次安排安装时不要勾选自动打开。
+
+该标记只说明应用声明的要求，无法确认所需 GPU 特性是否全部可用。首次启动前可先运行[Metal 自检](android-metal.md#用-metal-启动-ios)。
+
 ### 安装到 iOS
 
 1. 在 HakiOS 主页安装系统镜像，打开「管理 IPA 应用包」。若刚从文件管理器分享了文件，请先回到主页。

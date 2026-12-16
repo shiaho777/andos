@@ -239,6 +239,26 @@ adb logcat -d -s HakiOS:I HakiOSMetal:I
 
 使用同一调试构建对照两份系统盘，旧盘中 SiriUICore 的六个管线描述符都缺少顶点和片段函数。加入 `System/Library/PrivateFrameworks/SiriUICore.framework/default.metallib` 后，宿主接受了这些请求。[宿主日志补丁](../tools/reims/pipeline-label.patch)会在没有片段函数名时依次尝试管线标签和顶点函数名，便于定位类似问题。
 
+### 从 IPA 列表启动独立 Metal 应用
+
+用 [Luma 源码](../tools/android/fixtures/Luma.m)构建带有 `default.metallib` 的独立 IPA。需要 Xcode Metal 工具链和 iOS 16.5 SDK。使用含 Metal 桌面镜像的 APK 即可，此流程不依赖测试 APK 的 Luma 渲染服务。
+
+```sh
+work=$(mktemp -d)
+python3 -B tools/android/fixtures/build_orbit.py --app Luma "$work/Luma.ipa"
+adb push "$work/Luma.ipa" /sdcard/Download/Luma.ipa
+```
+
+1. 在「管理 IPA 应用包」里选择下载目录中的 `Luma.ipa`。预览应标出「需要 Metal」。导入后点「下次启动时安装」，勾选「安装成功后自动打开」并安排安装。
+2. 回到主页启动 iOS，在「应用需要 Metal」对话框中点「Metal 启动」。Luma 打开时应显示日落。分别点 Dawn 和 Night，确认太阳位置、天空和山体颜色变化，状态行显示 `670 × 730 / BGRA8`。
+3. 按 Android 返回键，点「保存并退出」。在「管理 IPA 应用包」中打开「查看 iOS 已安装应用」，核对 Luma 仍有 Metal 标记。点「下次启动时打开」，再次选择「Metal 启动」，核对场景可切换。
+
+在 Android 15 ARM64 模拟器上使用四核常速 TCG 和 iOS 16.5，首次进入桌面耗时约 245 秒。iOS 收到 21,773 字节的 IPA，安装并请求打开 Luma 2.1。保存后删除 HakiOS 中的 IPA 副本，标准版仍能从存档识别 Metal 要求，并提示缺少 Metal 启动镜像。切回 Metal 版重启，约 85 秒进入桌面，收到 `apk-install: open-requested org.hakios.luma result=10`，未重新传入 IPA。
+
+两次启动都创建了 670 × 730 的 BGRA 表面。每次都在日落、黎明和夜景中分别检查边框、天空、太阳和山体的 12 处像素，每处采样 3 × 3，RGB 各通道误差不超过 3。两代存档的 CRC 校验均通过，Luma 的应用目录保持不变。常速启动期间仍有其他桌面扩展超时。这次只验证了 Luma 使用的绘制路径。
+
+详见[需要 Metal 的应用](android-install.md#打开需要-metal-的应用)。若要验证跨进程共享纹理和事件，使用下方单独的测试镜像。
+
 ### 在 Android 本机验证跨进程 Metal 显示
 
 按[客体自检](#构建-android-本机的客体自检)的步骤构建，在 `build_host.py` 的 `--guest-kernel` 和 `--guest-apk` 参数后加上 `--springboard-root "$PWD/userland/root" --luma-test`。使用当前 XNU 内核和 iOS 16.5 SDK。构建工具从同一份 SpringBoard 启动镜像生成带 Luma 和按需渲染服务的测试镜像，沿用内核和启动参数。只有 Android 测试 APK 包含 `luma.bin`。测试启动前会核对主 APK 中 SpringBoard 镜像的 SHA-256 记录，两个 APK 需配套安装。

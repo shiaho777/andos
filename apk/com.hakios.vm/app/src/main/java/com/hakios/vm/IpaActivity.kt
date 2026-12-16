@@ -208,6 +208,7 @@ class IpaActivity : Activity() {
         runJob("正在核对应用包…", true, { request -> store.select(file, plan != null) { request.cancelled } }) {
             val data = Intent().putExtra("ipaId", it.id).putExtra("ipaDigest", it.sha256)
             if (plan != null) data.putInstallPlan(plan)
+            data.putExtra("requiresMetal", it.requiresMetal)
             if (userspace) data.putExtra("userspace", true)
             if (openAfterInstall) data.putExtra("openAfterInstall", true)
             it.installBytes?.let { bytes -> data.putExtra("installBytes", bytes) }
@@ -229,6 +230,8 @@ class IpaActivity : Activity() {
             append("${local.name}\n${local.id}\n\n")
             inventory.find(local.id)?.let { append("已安装  ${it.info.versionText}\n") }
             append("本地包  ${local.versionText}\n\n")
+            if (local.requiresMetal) append(if (BuildConfig.METAL_BOARD) "此应用需要 Metal。打开时请选择「Metal 启动」。\n\n"
+                else "此应用需要 Metal。当前版本没有 Metal 启动镜像，安装后可能无法显示画面。\n\n")
             append(when (kind) {
                 InstallKind.INSTALL -> "请仅安装可信来源的应用包。"
                 InstallKind.UPDATE -> "将用本地 IPA 更新已安装应用，无需先卸载。"
@@ -343,7 +346,7 @@ class IpaActivity : Activity() {
                 fun selectApp(operation: AppOperation) {
                     setResult(RESULT_OK, Intent().putExtra("ipaId", info.id).putExtra("appOperation", operation.name)
                         .putExtra("appContainer", app.container).putExtra("appImage", app.image)
-                        .putExtra("appGeneration", app.generation))
+                        .putExtra("appGeneration", app.generation).putExtra("requiresMetal", info.requiresMetal))
                     finish()
                 }
                 line.addView(action("卸载") {
@@ -356,7 +359,7 @@ class IpaActivity : Activity() {
                 })
                 card.addView(line)
                 card.addView(label(info.id, 14f))
-                card.addView(label(info.versionText, 14f, primary), row(6))
+                card.addView(label(info.versionText + if (info.requiresMetal) " · 需要 Metal" else "", 14f, primary), row(6))
                 card.addView(action("下次启动时打开", true) { selectApp(AppOperation.OPEN) }, row(10))
                 card.addView(action("导出文档") { exportDocuments(app) }, row(6))
                 card.addView(action("导入文档") { chooseDocuments(app) }, row(6))
@@ -516,7 +519,8 @@ class IpaActivity : Activity() {
     }
 
     private fun description(info: IpaInfo?, bytes: Long) = listOfNotNull(
-        info?.versionText, info?.minimumOS?.let { "iOS $it+" }, size(bytes)).joinToString("  ·  ")
+        info?.versionText, info?.minimumOS?.let { "iOS $it+" }, size(bytes),
+        "需要 Metal".takeIf { info?.requiresMetal == true }).joinToString("  ·  ")
 
     private fun size(bytes: Long) = Formatter.formatFileSize(this, bytes)
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

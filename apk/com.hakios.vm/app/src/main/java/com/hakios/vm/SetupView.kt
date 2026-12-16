@@ -252,6 +252,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         userspace.isEnabled = idle && ready
         start.visibility = if (ready && (!BuildConfig.USERSPACE || state?.runtimeAvailable == true)) VISIBLE else GONE
         val tcg = state?.useTcg == true
+        val metalApp = ready && state?.iosIssue == null && ipa?.opensMetalApp == true
         start.text = if (tcg) "模拟启动 iOS · TCG" else context.getString(R.string.start_ios)
         start.isEnabled = ready && idle && state != null && state.iosIssue == null
         secondary.visibility = if (ready || reviewing) VISIBLE else GONE
@@ -274,6 +275,9 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         notice.text = when {
             !enough -> "存储空间不足，请释放空间后重试。"
             state == null && !checking -> "未能检查设备，请在高级选项中重新自检。"
+            metalApp -> if (BuildConfig.METAL_BOARD)
+                "待打开的应用需要 Metal。启动时请选择「Metal 启动」。"
+                else "待打开的应用需要 Metal。当前版本不含 Metal 启动镜像，可能无法正常显示。"
             tcg && ready -> "当前无法使用 KVM。TCG 通过软件模拟 CPU，启动可能需要数分钟，运行时耗电较高。"
             tcg -> "安装后可使用 TCG 模拟启动 iOS，速度较慢。"
             BuildConfig.USERSPACE && ready && (state?.runtimeAvailable != true || state.kvmIssue != null) ->
@@ -292,7 +296,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
             else -> "KVM 不可用"
         }
         virtualization.setTextColor(if (state == null) muted else if (state.kvmIssue == null) green else amber)
-        graphics.text = if (tcg && BuildConfig.METAL_BOARD) "启动时选择" else state?.renderMode(forceSoftware.isChecked)?.label ?: "—"
+        graphics.text = if ((tcg || metalApp) && BuildConfig.METAL_BOARD) "启动时选择" else state?.renderMode(forceSoftware.isChecked)?.label ?: "—"
         storage.text = state?.let { size(it.freeBytes) } ?: "—"
         forceSoftware.visibility = if (state?.renderMode(false) == RenderMode.GPU) VISIBLE else GONE
         forceSoftware.isEnabled = idle

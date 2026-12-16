@@ -65,6 +65,62 @@ class IpaLibraryTest {
         return store.select(store.items().single()) { false }
     }
 
+    @Test fun onlyExplicitTopLevelMetalRequirementsAffectOpening() {
+        val key = "<key>UIRequiredDeviceCapabilities</key>"
+        fun packageWith(value: String) = ipa(xml.replace("<key>Other</key>", "$key$value<key>Other</key>").toByteArray())
+        for (value in listOf("<array><string>arm64</string><string>metal</string></array>",
+                "<dict><key>arm64</key><false/><key>metal</key><true/></dict>")) {
+            stage(packageWith(value)).use {
+                assertTrue(it.info.requiresMetal)
+                it.save()
+            }
+            val file = store.items().single()
+            assertTrue(file.info!!.requiresMetal)
+            val install = store.select(file, true) { false }
+            assertFalse(install.opensMetalApp)
+            assertTrue(install.copy(openAfterInstall = true).opensMetalApp)
+            assertFalse(store.select(file) { false }.opensMetalApp)
+        }
+        for (value in listOf("<dict><key>metal</key><false/><key>arm64</key><true/></dict>",
+                "<dict><key>metal</key><string>true</string></dict>", "<string>metal</string>",
+                "<array><string>Metal</string><array><string>metal</string></array></array>",
+                "<dict><key>other</key><array><string>metal</string></array></dict>")) {
+            stage(packageWith(value)).use { assertFalse(it.info.requiresMetal) }
+        }
+        val nested = xml.replace("<key>Other</key><dict>", "<key>Other</key><dict>$key<array><string>metal</string></array>")
+        stage(ipa(nested.toByteArray())).use { assertFalse(it.info.requiresMetal) }
+        val saved = store.items().single()
+        val original = saved.file.readBytes()
+        for (invalid in listOf("<dict><key>metal</key><false/><key>metal</key><true/></dict>",
+                "<dict><key>metal</key></dict>")) {
+            assertThrows(IllegalArgumentException::class.java) { stage(packageWith(invalid)).close() }
+            assertEquals(saved.file, folder.root.listFiles()!!.single())
+            assertArrayEquals(original, saved.file.readBytes())
+        }
+    }
+
+    @Test fun binaryCapabilitiesDistinguishArrayItemsAndBooleanValues() {
+        val cases = listOf(
+            "YnBsaXN0MDDRAQJfEBxVSVJlcXVpcmVkRGV2aWNlQ2FwYWJpbGl0aWVzogMEVWFybTY0VW1ldGFsCAsqLTMAAAAAAAABAQAAAAAAAAAFAAAAAAAAAAAAAAAAAAAAOQ==" to true,
+            "YnBsaXN0MDDRAQJfEBxVSVJlcXVpcmVkRGV2aWNlQ2FwYWJpbGl0aWVz0gMEBQZVbWV0YWxVYXJtNjQJCAgLKi81OzwAAAAAAAABAQAAAAAAAAAHAAAAAAAAAAAAAAAAAAAAPQ==" to true,
+            "YnBsaXN0MDDRAQJfEBxVSVJlcXVpcmVkRGV2aWNlQ2FwYWJpbGl0aWVz0gMEBQZVbWV0YWxVYXJtNjQICQgLKi81OzwAAAAAAAABAQAAAAAAAAAHAAAAAAAAAAAAAAAAAAAAPQ==" to false,
+            "YnBsaXN0MDDRAQJfEBxVSVJlcXVpcmVkRGV2aWNlQ2FwYWJpbGl0aWVz0QMEVW1ldGFsVHRydWUICyotMwAAAAAAAAEBAAAAAAAAAAUAAAAAAAAAAAAAAAAAAAA4" to false,
+            "YnBsaXN0MDDRAQJfEBxVSVJlcXVpcmVkRGV2aWNlQ2FwYWJpbGl0aWVzogMEVU1ldGFsoQVVbWV0YWwICyotMzUAAAAAAAABAQAAAAAAAAAGAAAAAAAAAAAAAAAAAAAAOw==" to false
+        )
+        for ((encoded, required) in cases) {
+            val fields = IpaPlist.read(Base64.getDecoder().decode(encoded))
+            assertEquals(required, fields[IpaPlist.CAPABILITIES] == "metal")
+        }
+        val data = Base64.getDecoder().decode(cases.first().first)
+        val array = data.indexOf(0xa2.toByte())
+        assertTrue(array >= 8)
+        for (index in listOf(array, array + 1)) {
+            val invalid = data.copyOf()
+            invalid[index] = if (index == array) 0xae.toByte() else 0xff.toByte()
+            assertThrows(IllegalArgumentException::class.java) { IpaPlist.read(invalid) }
+        }
+    }
+
     @Test fun userspaceAcceptsMatchingContentsWithDifferentZipMetadata() {
         val saved = ipa(comment = "VM build")
         val selected = savedCopy(saved)

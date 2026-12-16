@@ -15,7 +15,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 internal data class IpaInfo(val id: String, val name: String, val release: String?, val minimumOS: String?,
-                           val build: String? = null) {
+                           val build: String? = null, val requiresMetal: Boolean = false) {
     val version get() = release ?: build
     val versionText get() = listOfNotNull(release?.let { "版本 $it" }, build?.let { "构建 $it" })
         .joinToString(" · ").ifEmpty { "版本未知" }
@@ -31,7 +31,8 @@ internal data class IpaInfo(val id: String, val name: String, val release: Strin
                 text.length in 1..128 && text.none { it.isISOControl() || it.category == CharCategory.FORMAT }
             }
             return IpaInfo(id, label("CFBundleDisplayName") ?: label("CFBundleName") ?: id,
-                label("CFBundleShortVersionString"), label("MinimumOSVersion"), label("CFBundleVersion"))
+                label("CFBundleShortVersionString"), label("MinimumOSVersion"), label("CFBundleVersion"),
+                fields[IpaPlist.CAPABILITIES] == "metal")
         }
     }
 }
@@ -151,7 +152,7 @@ internal class IpaLibrary(private val folder: File) {
         }
         return source.use {
             val bytes = if (install) ZipFile(item.file).use { zip -> zip.entries().asSequence().sumOf { e -> e.size } } else null
-            IpaSelection(info.id, IpaTransfer.hash(it, cancelled).hex(), bytes)
+            IpaSelection(info.id, IpaTransfer.hash(it, cancelled).hex(), bytes, requiresMetal = info.requiresMetal)
         }
     }
 

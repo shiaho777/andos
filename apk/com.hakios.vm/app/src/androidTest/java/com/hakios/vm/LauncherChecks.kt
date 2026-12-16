@@ -117,11 +117,21 @@ internal fun Instrumentation.verifyLauncherChecks() {
                 show(ready)
                 check(setup.start.isEnabled && "TCG" !in setup.start.text && setup.test.isEnabled)
                 check(setup.metalBoard.isEnabled == BuildConfig.METAL_BOARD)
+                val install = IpaSelection("org.hakios.luma", "a".repeat(64), 100L, true, requiresMetal = true)
+                for (state in listOf(ready, tcg)) {
+                    for (action in listOf(install, install.copy(openAfterInstall = false), install.copy(requiresMetal = false))) {
+                        setup.update(state, true, false, null, null, false, false, action)
+                        val messages = ArrayList<android.view.View>()
+                        setup.findViewsWithText(messages, "待打开的应用需要 Metal", android.view.View.FIND_VIEWS_WITH_TEXT)
+                        check(messages.isNotEmpty() == action.opensMetalApp)
+                        check(setup.start.isEnabled)
+                    }
+                }
             }
             fun simulate(button: Int, expected: RenderMode?, checked: Boolean = false, cpu: GuestCpu = GuestCpu.TCG) {
                 val choices = mutableListOf<Pair<RenderMode, GuestCpu>>()
                 runOnMainSync {
-                    val dialog = activity.showTcgBoot { mode, selected -> choices.add(mode to selected) }
+                    val dialog = activity.showBootChoice(true, RenderMode.SOFTWARE, null) { mode, selected -> choices.add(mode to selected) }
                     val clock = dialog.findViewById<android.widget.CheckBox>(android.R.id.checkbox)
                     check((clock != null) == BuildConfig.METAL_BOARD)
                     check(clock?.isChecked != true)
@@ -141,6 +151,37 @@ internal fun Instrumentation.verifyLauncherChecks() {
                 simulate(AlertDialog.BUTTON_NEUTRAL, RenderMode.METAL, true, GuestCpu.TCG_WIDGETS)
                 simulate(AlertDialog.BUTTON_NEUTRAL, RenderMode.METAL)
             }
+            fun metalApp(tcgBoot: Boolean, normal: RenderMode, button: Int, expected: RenderMode?, slow: Boolean = false) {
+                val choices = mutableListOf<Pair<RenderMode, GuestCpu>>()
+                runOnMainSync {
+                    val dialog = activity.showBootChoice(tcgBoot, normal, "org.hakios.luma") { mode, cpu ->
+                        choices.add(mode to cpu)
+                    }
+                    val text = dialog.findViewById<android.widget.TextView>(android.R.id.message).text.toString()
+                    check("org.hakios.luma 需要 Metal" in text)
+                    check(("当前版本不含" in text) != BuildConfig.METAL_BOARD)
+                    val clock = dialog.findViewById<android.widget.CheckBox>(android.R.id.checkbox)
+                    check((clock != null) == (tcgBoot && BuildConfig.METAL_BOARD))
+                    if (slow) checkNotNull(clock).performClick()
+                    val preferred = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                    check(preferred.text == if (BuildConfig.METAL_BOARD) "Metal 启动" else "仍然启动")
+                    dialog.getButton(button).performClick()
+                }
+                waitForIdleSync()
+                val cpu = when {
+                    !tcgBoot -> GuestCpu.KVM
+                    slow && expected == RenderMode.METAL -> GuestCpu.TCG_WIDGETS
+                    else -> GuestCpu.TCG
+                }
+                check(choices == listOfNotNull(expected?.let { it to cpu }))
+            }
+            for ((tcgBoot, normal) in listOf(true to RenderMode.SOFTWARE, false to RenderMode.GPU, false to RenderMode.SOFTWARE)) {
+                metalApp(tcgBoot, normal, AlertDialog.BUTTON_NEGATIVE, null)
+                metalApp(tcgBoot, normal, AlertDialog.BUTTON_POSITIVE, if (BuildConfig.METAL_BOARD) RenderMode.METAL else normal)
+                if (BuildConfig.METAL_BOARD) metalApp(tcgBoot, normal, AlertDialog.BUTTON_NEUTRAL, normal, tcgBoot)
+            }
+            if (BuildConfig.METAL_BOARD) metalApp(true, RenderMode.SOFTWARE, AlertDialog.BUTTON_POSITIVE, RenderMode.METAL, true)
+            android.util.Log.i("HakiOSReplay", "Metal app launch choices verified; board=${BuildConfig.METAL_BOARD}")
             android.util.Log.i("HakiOSReplay", "TCG desktop choices verified; runtime=${actual.runtimeAvailable} tcg=${actual.useTcg}")
             fun choose(normal: RenderMode, button: Int, force: Boolean, expected: RenderMode?) {
                 val choices = mutableListOf<RenderMode>()

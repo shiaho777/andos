@@ -65,6 +65,7 @@ def build_fixture(output, sdk, name, *, renderer_library=None, step_luma=False, 
                             "-framework", "CoreVideo", *frameworks, source, "-o", Path(work) / "movie"], check=True)
             subprocess.run([Path(work) / "movie", bundle / "clip.mp4", "--prism"], check=True)
         elif name == "Luma":
+            info["UIRequiredDeviceCapabilities"] = ["metal"]
             frameworks = ["-framework", "Metal", "-framework", "QuartzCore"]
             if renderer_library:
                 frameworks.extend(["-DHK_LUMA_XPC", here.parents[1] / "reims/luma_client.m"])
