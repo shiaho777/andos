@@ -1,11 +1,6 @@
 #include "avc_clip.h"
 #import "avc_guest.h"
 
-static int avcPixel(unsigned frame, int x, int y, int plane)
-{
-    return avcValue(frame, (y / 16) * (AvcWidth / 16) + x / 16, plane);
-}
-
 static int avcChroma(unsigned frame, int x, int y, int plane)
 {
     int u = colorNeighbor(x, 2, AvcWidth) * 2, v = colorNeighbor(y, 2, AvcHeight) * 2;

@@ -352,7 +352,7 @@ xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Me
 
 #### 进程内 VideoToolbox 会话
 
-[客体驱动](../tools/reims/avc_vt.mm)在首次请求时向 VideoToolbox 注册 `org.hakios.mediacodec.avc1`。注册项指定了解码器 ID，应用通过 [HKAVCVideoToolbox](../tools/reims/avc_vt.h) 显式选择。最小客体中直接调用 `VTDecompressionSessionCreate` 返回 `-12911`，因此创建接口使用 iOS 16.5 的私有进程内选项。未修改系统框架或 mediaserverd。尚未验证其他系统版本和现有第三方播放器的自动选用。
+[客体驱动](../tools/reims/avc_vt.mm)在首次请求时向 VideoToolbox 注册 `org.hakios.mediacodec.avc1`。注册项指定了解码器 ID，应用通过 [HKAVCVideoToolbox](../tools/reims/avc_vt.h) 显式选择。最小客体中直接调用 `VTDecompressionSessionCreate` 返回 `-12911`，因此创建接口使用 iOS 16.5 的私有进程内选项。这条路径供不启动 `mediaserverd` 的最小客体自检使用。完整 Metal 桌面支持下文的标准创建接口。
 
 加载 Metal 设备后，应用可用下面的代码创建系统会话。`format` 是上文的 H.264 格式描述，`callback` 指向 `VTDecompressionOutputCallbackRecord`。使用逐帧 block 时传 `NULL`。
 
@@ -369,6 +369,25 @@ OSStatus result = decoder ? [decoder createSessionWithFormatDescription:format
 流结束时调用 `VTDecompressionSessionFinishDelayedFrames` 和 `VTDecompressionSessionWaitForAsynchronousFrames`，最后调用 `VTDecompressionSessionInvalidate` 并 `CFRelease(session)`。允许延迟输出的码流应设置 `kVTDecodeFrame_EnableTemporalProcessing`，同步模式下长时间等不到当前帧会返回解码错误。如果排空时 Android 必须收到流结束信号才返回剩余帧，下次提交需要从 IDR 开始。像素缓冲池和输入格式限制与 Core Media 接口相同。
 
 [会话自检](../tools/reims/avc_vt_test.h)检查六次回调的帧引用、原始显示时间和时长，再重新创建会话，检查两次同步 block 回调和禁止输出标志。两个会话都已销毁后，Metal 才读取第一组保留的六帧，并逐像素核对 BT.709 结果。
+
+#### 通过系统媒体服务解码
+
+使用新版 Metal 桌面启动镜像和 iOS 16.5 20F66 系统盘时，应用可直接创建 H.264 会话。无需加载 Metal 设备或指定 HakiOS 解码器 ID。
+
+```objc
+VTDecompressionSessionRef session = NULL;
+OSStatus result = VTDecompressionSessionCreate(NULL, format, NULL, NULL, callback, &session);
+```
+
+[启动镜像构建脚本](../userland/build-disk-boot.sh)为系统盘上的 `/usr/sbin/mediaserverd` 配置按需启动的解码、Core Media 管理和系统声音服务端口。[媒体注入库](../userland/src/inject_media.c)在服务进程加载图形驱动，为 H.264 注册优先级为 100 的 MediaCodec 解码器。它不声明硬件加速，实际实现由 Android 选择。在没有相机设备且方法地址与 20F66 匹配时，跳过会因缺少相机着色器而中止服务的 `CVAVideoPipelineLibrary` 预热。
+
+Android 通道目前只允许一个活动解码器。占用期间新建会话时，系统可尝试其他解码器。已验证在首个会话保持打开时，第二个会话请求带 IOSurface 的 `420v` 输出仍能解码，首个会话继续工作，关闭后新会话可再次使用 MediaCodec。尚未验证其他 iOS 版本、第三方播放器、音视频同步或设备端硬件加速。
+
+将[桌面测试](#用-android-vulkan-绘制-springboard)命令里的 `--springboard` 换为 `--media`，也可以同时传入 `--widgets`。需要 iOS 16.5 SDK。探针只在临时启动镜像中加入[独立客户端](../tools/reims/media_test.m)和启动任务，保留 APK 里的驱动及服务配置。客户端只链接系统框架。检查包括不同的客户端和服务 PID、同一服务内的两次 Android 解码及一次并发回退、18 帧的回调引用、时间戳、时长与会话销毁后的 NV12 像素。两个 Android 会话还检查 BT.709 附件和逐帧编号。成功时输出以下结果。
+
+```text
+Verified two default VideoToolbox sessions and a concurrent fallback across 18 frames
+```
 
 #### Android 通道测试
 

@@ -1,6 +1,7 @@
 #import "avc_samples.h"
 #import "avc_vt.h"
 #include <map>
+#include <unistd.h>
 
 struct BaseClass {
     uint64_t version, size;
@@ -42,6 +43,7 @@ extern const CFStringRef kVTVideoDecoder_IsHardwareAccelerated;
 extern const CFStringRef kVTVideoDecoderSpecification_DecoderID;
 extern const CFStringRef kVTDecompressionSessionOption_AllowClientProcessDecode;
 extern const CFStringRef kVTVideoDecoderInfo_RequiredSpecificationEntries;
+extern const CFStringRef kVTVideoDecoderInfo_Rating;
 OSStatus VTDecompressionSessionCreateWithOptions(CFAllocatorRef, CMVideoFormatDescriptionRef,
     CFDictionaryRef, CFDictionaryRef, const VTDecompressionOutputCallbackRecord *, CFDictionaryRef,
     VTDecompressionSessionRef *);
@@ -98,6 +100,8 @@ static OSStatus startDecoder(void *object, void *session, CMVideoFormatDescripti
 {
     HKAVCVideoDecoder *decoder = [HKAVCVideoDecoder new];
     decoder->_codec = openCodec(format);
+    if (strcmp(getprogname(), "mediaserverd") == 0)
+        fprintf(stderr, "hakios: mediaserverd: AVC pid=%d MediaCodec=%d\n", getpid(), !!decoder->_codec);
     if (!decoder->_codec) return kVTVideoDecoderNotAvailableNowErr;
     auto size = CMVideoFormatDescriptionGetDimensions(format);
     NSDictionary *attrs = @{
@@ -227,11 +231,36 @@ static OSStatus createDecoder(CMVideoCodecType codec, CFAllocatorRef allocator, 
     return CMDerivedObjectCreate(allocator, &table, VTVideoDecoderGetClassID(), out);
 }
 
+static NSString *const decoderID = @"org.hakios.mediacodec.avc1";
+
+static NSDictionary *decoderSpec()
+{
+    return @{(__bridge NSString *)kVTVideoDecoderSpecification_DecoderID: decoderID};
+}
+
+static OSStatus registerDecoder(bool service)
+{
+    NSMutableDictionary *info = [@{
+        @"CMClassImplementationID": @"org.hakios.mediacodec",
+        (__bridge NSString *)kVTVideoDecoderList_DecoderID: decoderID,
+        (__bridge NSString *)kVTVideoDecoderList_CodecName: @"HakiOS H.264 MediaCodec",
+        (__bridge NSString *)kVTVideoDecoder_IsHardwareAccelerated: @NO
+    } mutableCopy];
+    if (service) info[(__bridge NSString *)kVTVideoDecoderInfo_Rating] = @100;
+    else info[(__bridge NSString *)kVTVideoDecoderInfo_RequiredSpecificationEntries] = decoderSpec();
+    return VTRegisterVideoDecoderWithInfo(kCMVideoCodecType_H264, (__bridge CFDictionaryRef)info, createDecoder);
+}
+
 @implementation HKAVCVideoDecoder
 - (void)dealloc
 {
     [_codec close];
     if (_format) CFRelease(_format);
+}
+
++ (OSStatus)registerServiceDecoder
+{
+    return registerDecoder(true);
 }
 
 + (OSStatus)createSessionWithFormatDescription:(CMVideoFormatDescriptionRef)format
@@ -246,23 +275,12 @@ static OSStatus createDecoder(CMVideoCodecType codec, CFAllocatorRef allocator, 
         return kVTVideoDecoderUnsupportedDataFormatErr;
     static dispatch_once_t once;
     static OSStatus status;
-    static NSDictionary *spec;
     dispatch_once(&once, ^{
-        NSString *name = @"org.hakios.mediacodec";
-        NSString *identifier = [name stringByAppendingString:@".avc1"];
-        spec = @{(__bridge NSString *)kVTVideoDecoderSpecification_DecoderID: identifier};
-        NSDictionary *info = @{
-            @"CMClassImplementationID": name,
-            (__bridge NSString *)kVTVideoDecoderList_DecoderID: identifier,
-            (__bridge NSString *)kVTVideoDecoderList_CodecName: @"HakiOS H.264 MediaCodec",
-            (__bridge NSString *)kVTVideoDecoder_IsHardwareAccelerated: @NO,
-            (__bridge NSString *)kVTVideoDecoderInfo_RequiredSpecificationEntries: spec
-        };
-        status = VTRegisterVideoDecoderWithInfo(kCMVideoCodecType_H264, (__bridge CFDictionaryRef)info, createDecoder);
+        status = registerDecoder(false);
     });
     if (status) return status;
     NSDictionary *options = @{(__bridge NSString *)kVTDecompressionSessionOption_AllowClientProcessDecode: @YES};
-    return VTDecompressionSessionCreateWithOptions(nullptr, format, (__bridge CFDictionaryRef)spec, nullptr, callback,
+    return VTDecompressionSessionCreateWithOptions(nullptr, format, (__bridge CFDictionaryRef)decoderSpec(), nullptr, callback,
                                                    (__bridge CFDictionaryRef)options, session);
 }
 @end

@@ -1,6 +1,6 @@
 import unittest
 
-from probe import verify_avc
+from probe import verify_avc, verify_media
 
 
 class AVCSessionTest(unittest.TestCase):
@@ -42,3 +42,63 @@ class AVCSessionTest(unittest.TestCase):
         for replacement in ["", self.handlers[1], self.handlers[2].replace("25344", "25343")]:
             with self.subTest(frame=replacement), self.assertRaises(RuntimeError):
                 self.verify(*self.callback, *self.handlers[:2], replacement, self.handlers[-1], *self.retained)
+
+
+class MediaServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.guest = [
+            "reims: media client pid=8",
+            "hakios: mediaserverd: MediaCodec AVC registration status=0",
+            "hakios: mediaserverd: AVC pid=30 MediaCodec=1",
+            "hakios: mediaserverd: AVC pid=30 MediaCodec=0",
+            "reims: media fallback verified 6 frames with first session open",
+            "reims: media session 1 verified 6 frames, 152064 NV12 bytes, timing and BT.709",
+            "hakios: mediaserverd: AVC pid=30 MediaCodec=1",
+            "reims: media session 2 verified 6 frames, 152064 NV12 bytes, timing and BT.709",
+            "reims: media default VideoToolbox sessions verified",
+        ]
+        self.host = ["reims AVC decoder=c2.test.decoder size=176x96"]
+        self.host.extend(f"reims AVC frame pts={i} bytes=25344" for i in range(1, 7))
+        self.host.append("reims AVC closed")
+        self.host *= 2
+
+    def verify(self):
+        verify_media("\n".join(self.guest), "\n".join(self.host))
+
+    def test_default_sessions(self):
+        self.verify()
+        for lines in (self.guest, self.host):
+            for index in range(len(lines)):
+                line = lines.pop(index)
+                with self.subTest(missing=line, index=index), self.assertRaises(RuntimeError):
+                    self.verify()
+                lines.insert(index, line)
+
+    def test_separate_stable_service(self):
+        for index, old, new in [(0, "pid=8", "pid=30"), (1, "status=0", "status=1"),
+                                (6, "pid=30", "pid=31"), (3, "MediaCodec=0", "MediaCodec=1")]:
+            original = self.guest[index]
+            self.guest[index] = original.replace(old, new)
+            with self.subTest(index=index), self.assertRaises(RuntimeError):
+                self.verify()
+            self.guest[index] = original
+        for failure in [self.guest[1], "userabort: mediaserverd[30]", "userabort: media-test[8]",
+                        "com.apple.mediaserverd [30] exited due to signal 5"]:
+            self.guest.append(failure)
+            with self.subTest(failure=failure), self.assertRaises(RuntimeError):
+                self.verify()
+            self.guest.pop()
+
+    def test_fallback_before_first_session_close(self):
+        self.guest[4], self.guest[5] = self.guest[5], self.guest[4]
+        with self.assertRaises(RuntimeError):
+            self.verify()
+
+    def test_each_session_has_six_distinct_complete_frames(self):
+        for index in (2, 10):
+            original = self.host[index]
+            for line in [self.host[index - 1], original.replace("25344", "25343"), self.host[-1]]:
+                self.host[index] = line
+                with self.subTest(index=index, line=line), self.assertRaises(RuntimeError):
+                    self.verify()
+            self.host[index] = original

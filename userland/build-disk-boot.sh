@@ -33,6 +33,9 @@ if [ -n "${7:-}" ]; then
     test -z "${4:-}"
     test -f "$7/reims-graphics"
     test -f "$7/Info.plist"
+    if ! grep -q '^/redwood/lib/libhakios\.media\.dylib .*mediaserverd' "$work/root/redwood/etc/inject.conf"; then
+        printf '%s\n' '/redwood/lib/libhakios.media.dylib mediaserverd' >> "$work/root/redwood/etc/inject.conf"
+    fi
     rm -f "$work/root/redwood/lib/libhakios.gl.dylib"
     mkdir -p "$work/root/redwood/lib/Extensions"
     cp -R "$7" "$work/root/redwood/lib/Extensions/reims-graphics.bundle"
@@ -57,8 +60,8 @@ fi
 if [ -f "$work/root/redwood/bin/hello_dyn" ]; then
     xnu-clang "${dynamic_flags[@]}" -O1 -o "$work/root/redwood/bin/hello_dyn" "$repo/userland/src/hello_dyn.c"
 fi
-if [ -f "$work/root/redwood/lib/libhakios.media.dylib" ]; then
-    xnu-clang "${dynamic_flags[@]}" -O2 -dynamiclib -install_name /redwood/lib/libhakios.media.dylib \
+if [ -n "${7:-}" ] || [ -f "$work/root/redwood/lib/libhakios.media.dylib" ]; then
+    xnu-clang "${dynamic_flags[@]}" ${metal_args[@]+"${metal_args[@]}"} -O2 -dynamiclib -install_name /redwood/lib/libhakios.media.dylib \
         -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework IOSurface -lobjc \
         -o "$work/root/redwood/lib/libhakios.media.dylib" "$repo/userland/src/inject_media.c" \
         "$repo/userland/src/camera_device.c" "$repo/userland/src/camera_isp.c"
@@ -122,6 +125,23 @@ if sys.argv[2]:
     path = jobs / "com.apple.backboardd.plist"
     job = plistlib.loads(path.read_bytes())
     job.setdefault("EnvironmentVariables", {}).setdefault("CA_DISABLE_DIRTY_REGIONS", "1")
+    path.write_bytes(plistlib.dumps(job))
+
+    path = jobs / "com.apple.mediaserverd.plist"
+    if path.is_file():
+        job = plistlib.loads(path.read_bytes())
+    else:
+        job = {
+            "Label": "com.apple.mediaserverd",
+            "ProgramArguments": ["/usr/sbin/mediaserverd"],
+            "StandardErrorPath": "/dev/console",
+            "UserName": "mobile",
+            "POSIXSpawnType": "Interactive",
+        }
+    services = job.setdefault("MachServices", {})
+    for name in ("com.apple.coremedia.admin", "com.apple.audio.SystemSoundServer-iOS",
+                 "com.apple.coremedia.decompressionsession", "com.apple.coremedia.decompressionsession.xpc"):
+        services.setdefault(name, True)
     path.write_bytes(plistlib.dumps(job))
 
     def widget_job(label, executable, services, **options):

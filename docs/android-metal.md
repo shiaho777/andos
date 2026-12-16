@@ -142,6 +142,10 @@ API 35 ARM64 模拟器启用硬件 Vulkan、TCG 执行客体时，已验证连�
 
 QEMU 与 Android Vulkan 宿主在同一台设备上运行。加载器从 `opt/hakios/reims` 获取启动开关。Metal 控制区和数据区与只读系统盘映射可同时使用，系统盘映射失败时重试 VirtIO 块设备。Android 从共享帧缓冲读取 iOS 合成的结果，沿用现有的输入、网络、暂停和保存流程。启动器只有在确认原生 Metal 启动参数、加速渲染器、GPU 完成通知、SpringBoard 启动和首帧输出后才报告就绪。
 
+### 通过 VideoToolbox 解码 H.264
+
+使用上述 Metal 桌面镜像时，应用可直接用 `VTDecompressionSessionCreate` 创建 H.264 会话。系统的 `mediaserverd` 会尝试使用 Android MediaCodec。当前只有一个 Android 解码名额，并发会话可由 iOS 回退处理。完整桌面的[跨进程测试](reims-vgpu.md#通过系统媒体服务解码)使用 Apple Silicon 上的 HVF 和 Android Vulkan 宿主。APK 本机的最小客体自检单独验证进程内解码。
+
 ### 在调试构建中验证桌面
 
 安装下节的两个调试 APK，导入新版系统盘后执行。测试启动完整的 iOS 服务，连接临时数据盘，结束时删除该盘。设备不提供 KVM 时，只有测试入口可使用 TCG，首次启动可能需要数分钟。`springboard` 检查桌面显示和保存，最多等待 15 分钟。两种桌面测试都会检查 iOS 的保存应答和完整宿主日志。缺少启动记录或出现 `pipeline refused:` 都会使测试失败。

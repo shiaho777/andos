@@ -477,6 +477,28 @@ flashlight_classes(void)
 	stream_class = make_class("HakiosFlashlightStream", stream, sizeof(stream) / sizeof(stream[0]));
 }
 
+#ifdef HAKIOS_METAL_BOARD
+static int
+skip_camera_prewarm(__unused id self, __unused SEL selector)
+{
+	return 0;
+}
+
+static void
+register_avc_decoder(void)
+{
+	void *driver = dlopen("/System/Library/Extensions/reims-graphics.bundle/reims-graphics", RTLD_NOW | RTLD_LOCAL);
+	Class decoder = driver ? objc_getClass("HKAVCVideoDecoder") : NULL;
+	SEL install = sel_registerName("registerServiceDecoder");
+	if (decoder && class_getClassMethod(decoder, install)) {
+		int status = ((int (*)(Class, SEL))objc_msgSend)(decoder, install);
+		say("hakios: mediaserverd: MediaCodec AVC registration status=%d\n", status);
+	} else {
+		say("hakios: mediaserverd: MediaCodec AVC decoder unavailable\n");
+	}
+}
+#endif
+
 /*
  * The class methods replaced, each as soon as its class exists. `expected` is the unslid address
  * of the code in iOS 16.5 (20F66): a method that is not what it was is left alone. `original`, where
@@ -490,6 +512,9 @@ static struct replacement {
 	bool instance;                  /* an instance method, not a class method */
 	bool done;
 } replacements[] = {
+#ifdef HAKIOS_METAL_BOARD
+	{ "CVAVideoPipelineLibrary", "prewarm", 0x1af40f178UL, (IMP)skip_camera_prewarm, NULL, false, false },
+#endif
 	{ "BWCoreImageFilterRenderer", "prewarmPortraitFilterVersion:semanticStyleFilters:", 0x1a2115c0cUL,
 	  (IMP)prewarm_portrait_filter, NULL, false, false },
 	{ "BWFigCaptureDeviceVendor", "sharedCaptureDeviceVendor", 0x1a1ef0d04UL,
@@ -514,6 +539,11 @@ image_added(__unused const struct mach_header *header, __unused intptr_t image_s
 		Method method;
 		IMP original;
 
+#ifdef HAKIOS_METAL_BOARD
+		if (camera && r->replacement == (IMP)skip_camera_prewarm) {
+			continue;
+		}
+#endif
 		if (r->done || (cls = objc_getClass(r->class_name)) == NULL) {
 			continue;
 		}
@@ -546,6 +576,9 @@ hakios_media_init(void)
 		return;
 	}
 	slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
+#ifdef HAKIOS_METAL_BOARD
+	register_avc_decoder();
+#endif
 	torch = open("/dev/hakios-torch", O_WRONLY);
 	camera = access("/dev/hakios-camera", F_OK) == 0;
 	if (torch >= 0) {

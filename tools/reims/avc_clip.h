@@ -87,3 +87,8 @@ static unsigned avcMakeUnit(AvcUnit *unit, unsigned frame)
     avcAlign(unit, 1);
     return unit->bits / 8;
 }
+
+static inline int avcPixel(unsigned frame, int x, int y, int plane)
+{
+    return avcValue(frame, (y / 16) * (AvcWidth / 16) + x / 16, plane);
+}

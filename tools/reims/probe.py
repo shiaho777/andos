@@ -171,6 +171,48 @@ def unpack_bootstrap(apk, bootstrap, work):
     (bootstrap / "redwood/etc/rc").write_text("/redwood/bin/reims-probe\n")
 
 
+def add_media_client(work, sdk):
+    image = work / "test.apfs"
+    root = work / "media"
+    root.mkdir()
+    links = []
+    disk = apfs.Container(image)
+    try:
+        volume = disk.volumes()[0]
+        for path, name, oid, kind in apfs.walk(volume, apfs.ROOT_DIR_INO_NUM):
+            if not name or name in (".", "..") or "/" in name:
+                raise ValueError(f"Invalid bootstrap entry {path}")
+            item = root / path[1:]
+            node = volume.inode(oid)
+            if kind == 4:
+                item.mkdir()
+            elif kind == 8:
+                with item.open("xb") as target:
+                    target.write(node.contents())
+            elif kind == 10:
+                links.append((item, node.symlink_target_bytes()))
+                continue
+            else:
+                raise ValueError(f"Unsupported bootstrap entry {path}")
+            item.chmod(node.mode & 0o777)
+    finally:
+        disk.close()
+    client = root / "redwood/bin/media-test"
+    job = root / "redwood/LaunchDaemons/com.hakios.media-test.plist"
+    if client.exists() or job.exists() or not (job.parent / "com.apple.mediaserverd.plist").is_file():
+        raise ValueError("Expected a Metal image with mediaserverd and no preinstalled media test")
+    run("xcrun", "clang", *TARGET, "-isysroot", sdk, "-fobjc-arc", "-Os", "-Wall", "-Werror",
+        "-framework", "Foundation", "-framework", "CoreMedia", "-framework", "CoreVideo",
+        "-framework", "VideoToolbox", HERE / "media_test.m", "-o", client)
+    run("codesign", "--force", "--sign", "-", client)
+    job.write_bytes(plistlib.dumps(dict(Label="com.hakios.media-test", ProgramArguments=["/redwood/bin/media-test"],
+                                        StandardErrorPath="/dev/console", StandardOutPath="/dev/console",
+                                        RunAtLoad=True, UserName="mobile", POSIXSpawnType="Interactive")))
+    for path, target in links:
+        path.symlink_to(os.fsdecode(target))
+    run(sys.executable, "-B", APFS / "mkapfs.py", "-z", "-o", image, f"Bootstrap={root}")
+
+
 @contextmanager
 def android_link(args, work, idroid, reims):
     if not args.android:
@@ -202,6 +244,8 @@ def android_link(args, work, idroid, reims):
             kernel, ramdisk = read_payload(package, image, b"kernel", b"ramdisk")
             (work / "kernel").write_bytes(kernel)
             (work / "test.apfs").write_bytes(ramdisk)
+            if args.media:
+                add_media_client(work, args.sdk16)
             print("SpringBoard XNU SHA-256", hashlib.sha256(kernel).hexdigest())
         else:
             shaders = ["check.metallib", "video.metallib"]
@@ -272,6 +316,9 @@ done
         run(*adb, "shell", "rm", "-rf", remote)
     if args.springboard:
         verify_springboard(args.out, args.widgets)
+        if args.media:
+            verify_media((args.out / "guest.log").read_text(errors="replace"), log.read_text(errors="replace"))
+            print("Verified two default VideoToolbox sessions and a concurrent fallback across 18 frames")
     else:
         verify_android(args.out, args.pipelines)
 
@@ -368,6 +415,37 @@ def verify_bgra(guest, host, pipelines):
     if (pipelines and sorted(created + failed) != sorted(names.values())) or names["2"] not in created + failed:
         raise RuntimeError("Missing QuartzCore BGRA pipeline request")
     return len(failed)
+
+
+def verify_media(guest, host):
+    clients = re.findall(r"^reims: media client pid=([1-9]\d*)$", guest, re.M)
+    starts = re.findall(r"^hakios: mediaserverd: AVC pid=([1-9]\d*) MediaCodec=(\d+)$", guest, re.M)
+    if len(clients) != 1 or len(starts) != 3 or starts[0][0] == clients[0]:
+        raise RuntimeError("Missing separate VideoToolbox client or server")
+    pid = starts[0][0]
+    if starts != [(pid, "1"), (pid, "0"), (pid, "1")]:
+        raise RuntimeError("Unexpected decoder selection or media service restart")
+    markers = [line for line in guest.splitlines() if line.startswith(("reims: media ", "hakios: mediaserverd: AVC pid="))]
+    selected = f"hakios: mediaserverd: AVC pid={pid} MediaCodec="
+    if markers != [f"reims: media client pid={clients[0]}", selected + "1", selected + "0",
+                   "reims: media fallback verified 6 frames with first session open",
+                   "reims: media session 1 verified 6 frames, 152064 NV12 bytes, timing and BT.709", selected + "1",
+                   "reims: media session 2 verified 6 frames, 152064 NV12 bytes, timing and BT.709",
+                   "reims: media default VideoToolbox sessions verified"]:
+        raise RuntimeError(f"Unexpected default VideoToolbox results {markers}")
+    if (guest.count("hakios: mediaserverd: MediaCodec AVC registration status=0") != 1 or
+            "userabort: mediaserverd[" in guest or "userabort: media-test[" in guest or
+            re.search(r"com\.apple\.mediaserverd \[\d+\].*exited due to", guest)):
+        raise RuntimeError("Media service failed or restarted")
+    records = [line for line in host.splitlines() if line.startswith("reims AVC ")]
+    if len(records) != 16:
+        raise RuntimeError(f"Expected two complete MediaCodec sessions, got {len(records)} records")
+    for offset in (0, 8):
+        run = records[offset:offset + 8]
+        if (not re.fullmatch(r"reims AVC decoder=\S+ size=176x96", run[0]) or
+                run[1:-1] != [f"reims AVC frame pts={i} bytes=25344" for i in range(1, 7)] or
+                run[-1] != "reims AVC closed"):
+            raise RuntimeError(f"Unexpected MediaCodec records {records}")
 
 
 def verify_springboard(out, widgets=False):
@@ -690,6 +768,7 @@ def main():
     parser = argparse.ArgumentParser(description="Test loading the reims Metal bundle in HakiOS on Apple Silicon")
     parser.add_argument("--android", metavar="SERIAL", help="Run Metal commands and verify Vulkan readback via adb")
     parser.add_argument("--springboard", action="store_true", help="Boot the packaged Metal SpringBoard image via HVF")
+    parser.add_argument("--media", action="store_true", help="Test default VideoToolbox sessions through mediaserverd")
     parser.add_argument("--widgets", action="store_true", help="Check Weather, Calendar and FitnessWidget ring pixels")
     parser.add_argument("--pipelines", action="store_true", help="Exercise the iOS 16.5 Metal pipeline libraries")
     parser.add_argument("--kernel", type=Path, help="Boot a local XNU kernel in place of the APK kernel")
@@ -700,11 +779,11 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--archives", type=Path, help="Directory of pinned iDroid.tar.gz and reims-vgpu.tar.gz")
     args = parser.parse_args()
-    if args.widgets:
+    if args.widgets or args.media:
         args.springboard = True
     if args.pipelines and (not args.android or args.springboard):
-        parser.error("--pipelines requires --android and runs separately from --springboard and --widgets")
-    for path in (args.apk, args.system_disk, None if args.springboard else args.sdk16, args.ndk, args.kernel):
+        parser.error("--pipelines requires --android and runs separately from --springboard, --widgets and --media")
+    for path in (args.apk, args.system_disk, args.sdk16 if args.media or not args.springboard else None, args.ndk, args.kernel):
         if path is not None and not path.exists():
             parser.error(f"Missing input: {path}")
     if args.springboard and not args.android:
