@@ -42,7 +42,7 @@ static uint8_t avcValue(unsigned frame, unsigned block, unsigned plane)
     return 24 + (block * (17 + plane * 6) + plane * 63 + frame * 47) % 195;
 }
 
-static unsigned avcMakeUnit(AvcUnit *unit, unsigned frame)
+static inline unsigned avcMakeUnit(AvcUnit *unit, unsigned frame)
 {
     memset(unit, 0, sizeof(*unit));
     if (!frame) {

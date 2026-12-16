@@ -7,7 +7,7 @@
 在 Apple Silicon 上运行 XNU 和 iOS 的 launchd、backboardd、SpringBoard，Android 端运行 Vulkan 宿主。HVF 通过 ADB 转发 Metal 命令，XNU 将渲染结果送到显示缓冲，测试工具从中保存主屏幕截图。Android 应用的普通启动仍用原来的渲染选项。也可以使用[本机 Metal 启动入口](android-metal.md#用-metal-启动-ios)。
 
 1. 在独立的构建目录按项目说明准备 iOS 16.5 20F66 系统文件。运行 `make fetch` 和 `SHARE=1 make images`。已有镜像请先保留原件。新版文件清单保留 QuartzCore、MetalPerformanceShaders 内的 MPSImage 和私有框架 SiriUICore、RenderBox、ActivityRingsUI 的 `default.metallib`。测试会在启动前检查所需的库。`--widgets` 和 `--pipelines` 需要 ActivityRingsUI，普通 `--springboard` 可继续使用已有的四库系统盘。
-2. 按 [Android 客体镜像构建说明](android-metal.md)构建，在 `build_host.py` 的两个 `--guest-*` 参数后加上 `--springboard-root "$PWD/userland/root"`。生成的 `assets/reims/springboard.bin` 包含独立的系统启动环境和签名驱动，保留原有的 launchd 服务清单。使用生成的运行时构建调试 APK。
+2. 按 [Android 客体镜像构建说明](android-metal.md)构建，在 `build_host.py` 的两个 `--guest-*` 参数后加上 `--springboard-root "$PWD/userland/root"`。生成的 `assets/reims/springboard.bin` 包含独立的系统启动环境和签名驱动，沿用原有的 launchd 配置并补齐桌面所需的按需服务。使用生成的运行时构建调试 APK。
 3. 在仓库根目录运行以下命令，替换设备序列号和实际 APK 路径。
 
 ```sh
@@ -387,6 +387,24 @@ Android 通道目前只允许一个活动解码器。占用期间新建会话时
 
 ```text
 Verified two default VideoToolbox sessions and a concurrent fallback across 18 frames
+```
+
+#### 从 MP4 读取 Metal 纹理
+
+在 iOS 16.5 的 Metal 桌面中，应用可以通过 `AVURLAsset` 和 `AVAssetReader` 读取本地 H.264 MP4。启动镜像在 `mediaserverd` 中增加 `com.apple.coremedia.asset.xpc`、`com.apple.coremedia.formatreader.xpc`、`com.apple.coremedia.remaker` 和 `com.apple.coremedia.sandboxserver.xpc` 四个端口。旧版镜像即使能创建 VideoToolbox 会话，也可能在加载视频轨道时返回 `-11838`。这种情况下要重新构建带 `--springboard-root` 的运行时并打包 APK。
+
+[读取示例](../tools/reims/asset_test.m)在 `AVAssetReaderTrackOutput` 中请求兼容 Metal 的 `420v` 像素缓冲。每次取得图像后，使用 `CVMetalTextureCacheCreateTextureFromImage` 分别获取全尺寸的 `R8Unorm` 亮度纹理和宽高各减半的 `RG8Unorm` 色度纹理。保留两张 `CVMetalTexture` 及其样本，直到提交的命令完成。解码图像可能没有独立的时长字段，应用可以从压缩样本取得时长，并用显示时间定位图像。
+
+将[桌面测试](#用-android-vulkan-绘制-springboard)中的 `--springboard` 换为 `--asset`，可以同时加 `--widgets`。与 `--media` 分开执行，每次使用新的输出目录。探针在 macOS 上使用 [AVAssetWriter](../tools/reims/avc_mp4.m) 将六帧测试码流封装为 MP4，并将文件和测试客户端加入临时启动镜像。无需下载视频或安装 FFmpeg。
+
+1. 客体先读取压缩轨道，逐帧验证 H.264 格式、显示时间和 1001/30000 秒的时长，跳过不携带样本数据的边界标记。
+2. 完整解码六帧并通过 Metal 回读。刷新纹理缓存，再将新读取器的 `timeRange` 设为从 2002/30000 秒开始、持续 3003/30000 秒。
+3. 第二次读取时，Android 从首个关键帧开始解出五帧。应用只收到索引 2、3、4 的图像。两次读取共检查 18 个纹理平面和行尾填充。宿主日志还需确认两次 MediaCodec 会话和同一队列上的九次有序回读。
+
+成功时输出以下结果。范围仅覆盖本地单视频轨道的读取和 GPU 回读，未验证 `AVPlayer` 播放、网络流、音频同步或真机解码性能。
+
+```text
+Verified MP4, full and ranged AVAssetReader output and 18 Metal plane readbacks
 ```
 
 #### Android 通道测试

@@ -1,6 +1,6 @@
 import unittest
 
-from probe import verify_avc, verify_media
+from probe import verify_asset, verify_avc, verify_media
 
 
 class AVCSessionTest(unittest.TestCase):
@@ -102,3 +102,58 @@ class MediaServiceTest(unittest.TestCase):
                 with self.subTest(index=index, line=line), self.assertRaises(RuntimeError):
                     self.verify()
             self.host[index] = original
+
+
+class AssetReaderTest(unittest.TestCase):
+    def setUp(self):
+        self.guest = [
+            "reims: asset client pid=8",
+            "hakios: mediaserverd: MediaCodec AVC registration status=0",
+            "reims: asset verified 6 compressed H.264 samples at 1001/30000",
+            "hakios: mediaserverd: AVC pid=29 MediaCodec=1",
+            "reims: asset start=0 count=6 verified MP4 timing and 12 Metal planes",
+            "hakios: mediaserverd: AVC pid=29 MediaCodec=1",
+            "reims: asset start=2 count=3 verified MP4 timing and 6 Metal planes",
+            "reims: asset AVAssetReader and CVMetalTextureCache verified",
+        ]
+        self.host = []
+        seq = 0
+        for skip, count in ((0, 6), (2, 5)):
+            self.host.append("reims AVC decoder=c2.test.decoder size=176x96")
+            for tag in range(1, count + 1):
+                self.host.append(f"reims AVC frame pts={tag} bytes=25344")
+                if tag > skip:
+                    seq += 1
+                    self.host.append(f"reims host completed id={seq + 10} seq={seq} status=0 error=0 queue=3")
+            self.host.append("reims AVC closed")
+
+    def verify(self):
+        verify_asset("\n".join(self.guest), "\n".join(self.host))
+
+    def test_full_then_range(self):
+        self.verify()
+        for lines in (self.guest, self.host):
+            for index in range(len(lines)):
+                line = lines.pop(index)
+                with self.subTest(index=index, line=line), self.assertRaises(RuntimeError):
+                    self.verify()
+                lines.insert(index, line)
+
+    def test_second_reader_must_reopen_android_decoder(self):
+        self.guest[5] = self.guest[5].replace("MediaCodec=1", "MediaCodec=0")
+        with self.assertRaises(RuntimeError):
+            self.verify()
+
+    def test_only_present_requested_frames(self):
+        index = next(i for i, line in enumerate(self.host) if " seq=7 " in line)
+        self.host[index], self.host[index - 1] = self.host[index - 1], self.host[index]
+        with self.assertRaises(RuntimeError):
+            self.verify()
+
+    def test_sequential_readbacks_share_one_queue(self):
+        original = self.host[-2]
+        for old, new in [("queue=3", "queue=4"), ("id=19", "id=11"), ("seq=9", "seq=8"),
+                         ("error=0", "error=1"), ("status=0", "status=1")]:
+            self.host[-2] = original.replace(old, new)
+            with self.subTest(field=old), self.assertRaises(RuntimeError):
+                self.verify()

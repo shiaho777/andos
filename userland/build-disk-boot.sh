@@ -140,6 +140,8 @@ if sys.argv[2]:
         }
     services = job.setdefault("MachServices", {})
     for name in ("com.apple.coremedia.admin", "com.apple.audio.SystemSoundServer-iOS",
+                 "com.apple.coremedia.asset.xpc", "com.apple.coremedia.formatreader.xpc",
+                 "com.apple.coremedia.remaker", "com.apple.coremedia.sandboxserver.xpc",
                  "com.apple.coremedia.decompressionsession", "com.apple.coremedia.decompressionsession.xpc"):
         services.setdefault(name, True)
     path.write_bytes(plistlib.dumps(job))

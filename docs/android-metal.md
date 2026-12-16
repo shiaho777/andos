@@ -146,6 +146,8 @@ QEMU 与 Android Vulkan 宿主在同一台设备上运行。加载器从 `opt/ha
 
 使用上述 Metal 桌面镜像时，应用可直接用 `VTDecompressionSessionCreate` 创建 H.264 会话。系统的 `mediaserverd` 会尝试使用 Android MediaCodec。当前只有一个 Android 解码名额，并发会话可由 iOS 回退处理。完整桌面的[跨进程测试](reims-vgpu.md#通过系统媒体服务解码)使用 Apple Silicon 上的 HVF 和 Android Vulkan 宿主。APK 本机的最小客体自检单独验证进程内解码。
 
+本地 H.264 MP4 可以通过 `AVAssetReader` 读取，再通过 `CVMetalTextureCache` 将 NV12 图像交给 Metal。重建带 `--springboard-root` 的运行时并打包后，使用[MP4 轨道和区间读取测试](reims-vgpu.md#从-mp4-读取-metal-纹理)核对媒体服务和纹理回读。这项检查只覆盖本地文件的解码与读取。
+
 ### 在调试构建中验证桌面
 
 安装下节的两个调试 APK，导入新版系统盘后执行。测试启动完整的 iOS 服务，连接临时数据盘，结束时删除该盘。设备不提供 KVM 时，只有测试入口可使用 TCG，首次启动可能需要数分钟。`springboard` 检查桌面显示和保存，最多等待 15 分钟。两种桌面测试都会检查 iOS 的保存应答和完整宿主日志。缺少启动记录或出现 `pipeline refused:` 都会使测试失败。
