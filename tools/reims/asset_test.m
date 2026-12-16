@@ -3,6 +3,12 @@
 #include <unistd.h>
 #include "avc_clip.h"
 
+#ifdef HK_TEST_HEVC
+static const CMVideoCodecType codec = kCMVideoCodecType_HEVC;
+#else
+static const CMVideoCodecType codec = kCMVideoCodecType_H264;
+#endif
+
 enum { Pitch = 256, Chroma = Pitch * AvcHeight, BufferSize = Chroma + Chroma / 2 };
 
 static BOOL checkTrack(AVAsset *asset, AVAssetTrack *track)
@@ -16,6 +22,11 @@ static BOOL checkTrack(AVAsset *asset, AVAssetTrack *track)
     [reader addOutput:output];
     if (![reader startReading]) return NO;
     CMSampleBufferRef sample;
+#ifdef HK_TEST_REORDER
+    const unsigned presentation[] = {0, 3, 1, 2, 5, 4};
+#else
+    const unsigned presentation[] = {0, 1, 2, 3, 4, 5};
+#endif
     unsigned i = 0;
     while ((sample = [output copyNextSampleBuffer])) {
         if (!CMSampleBufferGetNumSamples(sample) && !CMSampleBufferGetDataBuffer(sample)) {
@@ -23,9 +34,9 @@ static BOOL checkTrack(AVAsset *asset, AVAssetTrack *track)
             continue;
         }
         CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample);
-        BOOL ok = i < AvcFrames && format && CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_H264 &&
+        BOOL ok = i < AvcFrames && format && CMFormatDescriptionGetMediaSubType(format) == codec &&
                   CMSampleBufferGetNumSamples(sample) == 1 && CMSampleBufferGetTotalSampleSize(sample) > 0 &&
-                  !CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample), CMTimeMake(i * 1001, 30000)) &&
+                  !CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample), CMTimeMake(presentation[i] * 1001, 30000)) &&
                   !CMTimeCompare(CMSampleBufferGetDuration(sample), CMTimeMake(1001, 30000));
         CFRelease(sample);
         if (!ok) {
@@ -143,7 +154,8 @@ int main(void)
         AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
         AVAssetTrack *track = [asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
         if (!checkTrack(asset, track)) return 1;
-        fprintf(stderr, "reims: asset verified 6 compressed H.264 samples at 1001/30000\n");
+        fprintf(stderr, "reims: asset verified 6 compressed %s samples at 1001/30000\n",
+                codec == kCMVideoCodecType_HEVC ? "H.265" : "H.264");
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         id<MTLCommandQueue> queue = [device newCommandQueue];
         id<MTLBuffer> buffer = [device newBufferWithLength:BufferSize options:MTLResourceStorageModeShared];

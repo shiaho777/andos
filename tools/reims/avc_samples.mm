@@ -1,5 +1,6 @@
 #import "avc_samples.h"
 #include <map>
+#include "hevc.hpp"
 
 static const uint8_t startCode[] = {0, 0, 0, 1};
 
@@ -12,28 +13,47 @@ static bool appendNAL(NSMutableData *unit, const uint8_t *bytes, size_t size)
     return true;
 }
 
-static NSData *parameterSets(CMVideoFormatDescriptionRef format, int *prefix)
+static NSData *parameterSets(CMVideoFormatDescriptionRef format, int *prefix, bool hevc)
 {
+    if (hevc) {
+        auto atoms = CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms);
+        if (!atoms || CFGetTypeID(atoms) != CFDictionaryGetTypeID()) return nil;
+        auto data = (CFDataRef)CFDictionaryGetValue((CFDictionaryRef)atoms, CFSTR("hvcC"));
+        if (!data || CFGetTypeID(data) != CFDataGetTypeID() ||
+            !hevcMain420(CFDataGetBytePtr(data), CFDataGetLength(data))) return nil;
+    }
+    auto getSet = hevc ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex :
+                         CMVideoFormatDescriptionGetH264ParameterSetAtIndex;
     size_t count = 0;
-    if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, 0, nullptr, nullptr, &count, prefix) ||
+    if (getSet(format, 0, nullptr, nullptr, &count, prefix) ||
         (*prefix != 1 && *prefix != 2 && *prefix != 4) || count < 2 || count > 32 + 256) return nil;
     NSMutableData *sets = [NSMutableData data];
-    bool sps = false, pps = false;
+    bool vps = !hevc, sps = false, pps = false;
     for (size_t index = 0; index < count; ++index) {
         const uint8_t *bytes;
         size_t size;
-        if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, index, &bytes, &size, nullptr, nullptr) ||
+        if (getSet(format, index, &bytes, &size, nullptr, nullptr) ||
             !appendNAL(sets, bytes, size)) return nil;
+        if (hevc) {
+            switch (hevcType(bytes, size)) {
+                case 32: vps = true; break;
+                case 33: sps = true; break;
+                case 34: pps = true; break;
+                case 39: case 40: break;
+                default: return nil;
+            }
+            continue;
+        }
         switch (bytes[0] & 31) {
             case 7: sps = true; break;
             case 8: pps = true; break;
             default: return nil;
         }
     }
-    return sps && pps ? sets : nil;
+    return vps && sps && pps ? sets : nil;
 }
 
-static NSData *accessUnit(CMSampleBufferRef sample, size_t prefix, NSData *sets, bool first)
+static NSData *accessUnit(CMSampleBufferRef sample, size_t prefix, NSData *sets, bool first, bool hevc)
 {
     CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample);
     size_t length = CMSampleBufferGetSampleSize(sample, 0);
@@ -44,13 +64,18 @@ static NSData *accessUnit(CMSampleBufferRef sample, size_t prefix, NSData *sets,
     NSMutableData *unit = [NSMutableData data];
     size_t insert = 0;
     unsigned slice = 0;
+    HevcPicture picture;
     for (size_t pos = 0; pos < length;) {
         if (length - pos < prefix) return nil;
         uint32_t size = 0;
         for (size_t i = 0; i < prefix; ++i) size = (size << 8) | bytes[pos++];
         if (!size || size > length - pos || !appendNAL(unit, bytes + pos, size)) return nil;
         unsigned type = bytes[pos] & 31;
-        if (type == 1 || type == 5) {
+        if (hevc) {
+            int nal = hevcType(bytes + pos, size);
+            if (!picture.accept(nal, pos == prefix)) return nil;
+            if (nal == 35) insert = unit.length;
+        } else if (type == 1 || type == 5) {
             if (slice && type != slice) return nil;
             slice = type;
         } else if (type == 9 && pos == prefix) {
@@ -58,8 +83,10 @@ static NSData *accessUnit(CMSampleBufferRef sample, size_t prefix, NSData *sets,
         } else if (type != 6 && type != 12) return nil;
         pos += size;
     }
-    if (!slice || (first && slice != 5)) return nil;
-    if (slice == 5) {
+    if (hevc ? picture.slice < 0 : !slice) return nil;
+    bool key = hevc ? picture.randomAccess() : slice == 5;
+    if (first && !key) return nil;
+    if (key) {
         if (sets.length > HK_AVC_MAX_UNIT - unit.length) return nil;
         [unit replaceBytesInRange:NSMakeRange(insert, 0) withBytes:sets.bytes length:sets.length];
     }
@@ -77,7 +104,7 @@ static NSData *accessUnit(CMSampleBufferRef sample, size_t prefix, NSData *sets,
     CMSampleBufferRef _pending;
     NSData *_unit;
     CMSampleTimingInfo _timing;
-    bool _draining;
+    bool _draining, _hevc;
 }
 @end
 
@@ -85,12 +112,14 @@ static NSData *accessUnit(CMSampleBufferRef sample, size_t prefix, NSData *sets,
 + (instancetype)decoderWithFormatDescription:(CMVideoFormatDescriptionRef)format
 {
     if (!format || CMFormatDescriptionGetMediaType(format) != kCMMediaType_Video ||
-        CMFormatDescriptionGetMediaSubType(format) != kCMVideoCodecType_H264 ||
         CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_FullRangeVideo) == kCFBooleanTrue) return nil;
+    bool hevc = CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC;
+    if (!hevc && CMFormatDescriptionGetMediaSubType(format) != kCMVideoCodecType_H264) return nil;
     auto size = CMVideoFormatDescriptionGetDimensions(format);
     if (!hkAvcDimensions(size.width, size.height)) return nil;
     HKAVCSampleDecoder *decoder = [self new];
-    decoder->_sets = parameterSets(format, &decoder->_prefix);
+    decoder->_hevc = hevc;
+    decoder->_sets = parameterSets(format, &decoder->_prefix, hevc);
     if (!decoder->_sets) return nil;
     NSDictionary *attrs = @{
         (__bridge NSString *)kCVPixelBufferWidthKey: @(size.width),
@@ -101,7 +130,7 @@ static NSData *accessUnit(CMSampleBufferRef sample, size_t prefix, NSData *sets,
     };
     if (CVPixelBufferPoolCreate(nullptr, nullptr, (__bridge CFDictionaryRef)attrs, &decoder->_pool)) return nil;
     Class<HKAVCDecoding> type = NSClassFromString(@"HKAVCDecoder");
-    decoder->_codec = [type decoderWithWidth:size.width height:size.height];
+    decoder->_codec = [type decoderWithWidth:size.width height:size.height hevc:hevc];
     if (!decoder->_codec) return nil;
     decoder->_format = (CMVideoFormatDescriptionRef)CFRetain(format);
     decoder->_next = 1;
@@ -145,7 +174,7 @@ static NSData *accessUnit(CMSampleBufferRef sample, size_t prefix, NSData *sets,
             CMSampleBufferGetSampleTimingInfo(sample, 0, &_timing) ||
             !CMTIME_IS_NUMERIC(_timing.presentationTimeStamp)) return HkAvcInvalid;
         _timing.decodeTimeStamp = kCMTimeInvalid;
-        _unit = accessUnit(sample, _prefix, _sets, _next == 1);
+        _unit = accessUnit(sample, _prefix, _sets, _next == 1, _hevc);
         if (!_unit) return HkAvcInvalid;
         _pending = (CMSampleBufferRef)CFRetain(sample);
     }

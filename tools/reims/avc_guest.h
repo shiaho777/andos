@@ -5,6 +5,7 @@
 
 @protocol HKAVCDecoding <NSObject>
 + (instancetype)decoderWithWidth:(unsigned)width height:(unsigned)height;
++ (instancetype)decoderWithWidth:(unsigned)width height:(unsigned)height hevc:(BOOL)hevc;
 - (enum HkAvcStatus)enqueueAnnexB:(NSData *)unit presentationTimeUs:(int64_t)time;
 - (enum HkAvcStatus)receiveInto:(IOSurfaceRef)surface presentationTimeUs:(int64_t *)time;
 - (enum HkAvcStatus)drain;

@@ -40,7 +40,8 @@
           capacity:(size_t)capacity time:(int64_t *)time
 {
     if (!_device) return HkAvcFailed;
-    uint64_t args[] = {HK_AVC_MAGIC, op, a, op == HkAvcOpenSession ? b : (uint64_t)_session}, reply[2] = {};
+    bool opening = op == HkAvcOpenSession || op == HkHevcOpenSession;
+    uint64_t args[] = {HK_AVC_MAGIC, op, a, opening ? b : (uint64_t)_session}, reply[2] = {};
     size_t size = capacity;
     kern_return_t kr = [_device hkAvcCall:args input:input length:length reply:reply output:output size:&size];
     if (kr || reply[0] >= HkAvcFailed || size != (reply[0] == HkAvcOK ? capacity : 0)) {
@@ -53,12 +54,17 @@
 
 + (instancetype)decoderWithWidth:(unsigned)width height:(unsigned)height
 {
+    return [self decoderWithWidth:width height:height hevc:NO];
+}
+
++ (instancetype)decoderWithWidth:(unsigned)width height:(unsigned)height hevc:(BOOL)hevc
+{
     if (!hkAvcDimensions(width, height)) return nil;
     id<HKAVCDevice> device = (id<HKAVCDevice>)MTLCreateSystemDefaultDevice();
     if (![device respondsToSelector:@selector(hkAvcCall:input:length:reply:output:size:)]) return nil;
     HKAVCDecoder *decoder = [self new];
     decoder->_device = device;
-    if ([decoder call:HkAvcOpenSession first:width second:height input:nullptr length:0 output:nullptr
+    if ([decoder call:(hevc ? HkHevcOpenSession : HkAvcOpenSession) first:width second:height input:nullptr length:0 output:nullptr
                capacity:0 time:&decoder->_session] != HkAvcOK || decoder->_session <= 0) {
         decoder->_device = nil;
         return nil;

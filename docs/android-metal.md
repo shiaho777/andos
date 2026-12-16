@@ -179,6 +179,8 @@ adb exec-out run-as com.hakios.vm cat cache/video-play.png > video-play.png
 
 [Android 验证程序](../apk/com.hakios.vm/app/src/androidTest/java/com/hakios/vm/MetalPlayback.kt)按显示序号抓取八次画面，复制前后序号必须一致。程序根据编码前的色块、色度插值和预乘透明度独立计算期望值。API 35 ARM64 模拟器使用 TCG 时，八次合计 5,485,872 个像素均不透明，RGB 各通道最大误差为 1。每次提交后客体留出 500 毫秒供测试读取画面，结果仅验证合成正确性，未测量实时播放帧率。
 
+Metal 桌面还支持[通过系统媒体服务读取 HEVC Main 视频](reims-vgpu.md#用-metal-读取-hevc-视频)。HEVC 和 H.264 共用两路解码名额。以下画中画测试使用两路 H.264，不要求设备支持 HEVC。
+
 ### 验证双视频画中画
 
 使用同一组 `--video-panel-test` 构建产物。设备要能同时打开两个支持可读 YUV 输出的 AVC 解码器。测试 APK 中的 `video-dual-0.bin` 和 `video-dual-1.bin` 使用 `hk_video_dual=1`，分别选择最近邻和双线性缩放。以下命令会依次运行两种模式，并导出显示序号 8 的画面。

@@ -101,7 +101,9 @@ static OSStatus startDecoder(void *object, void *session, CMVideoFormatDescripti
     HKAVCVideoDecoder *decoder = [HKAVCVideoDecoder new];
     decoder->_codec = openCodec(format);
     if (strcmp(getprogname(), "mediaserverd") == 0)
-        fprintf(stderr, "hakios: mediaserverd: AVC pid=%d MediaCodec=%d\n", getpid(), !!decoder->_codec);
+        fprintf(stderr, "hakios: mediaserverd: %s pid=%d MediaCodec=%d\n",
+                CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC ? "HEVC" : "AVC",
+                getpid(), !!decoder->_codec);
     if (!decoder->_codec) return kVTVideoDecoderNotAvailableNowErr;
     auto size = CMVideoFormatDescriptionGetDimensions(format);
     NSDictionary *attrs = @{
@@ -224,31 +226,35 @@ static OSStatus finishDecoder(void *object)
 
 static OSStatus createDecoder(CMVideoCodecType codec, CFAllocatorRef allocator, void **out)
 {
-    if (!out || codec != kCMVideoCodecType_H264) return kVTParameterErr;
+    if (!out || (codec != kCMVideoCodecType_H264 && codec != kCMVideoCodecType_HEVC)) return kVTParameterErr;
     static const BaseClass base = {1, sizeof(CFTypeRef), nullptr, invalidateDecoder, finalizeDecoder};
     static const DecoderClass decoder = {2, startDecoder, decodeFrame, {}, acceptFormat, finishDecoder};
     static const DecoderTable table = {nullptr, &base, &decoder};
     return CMDerivedObjectCreate(allocator, &table, VTVideoDecoderGetClassID(), out);
 }
 
-static NSString *const decoderID = @"org.hakios.mediacodec.avc1";
-
-static NSDictionary *decoderSpec()
+static NSString *decoderID(bool hevc)
 {
-    return @{(__bridge NSString *)kVTVideoDecoderSpecification_DecoderID: decoderID};
+    return hevc ? @"org.hakios.mediacodec.hvc1" : @"org.hakios.mediacodec.avc1";
 }
 
-static OSStatus registerDecoder(bool service)
+static NSDictionary *decoderSpec(bool hevc)
+{
+    return @{(__bridge NSString *)kVTVideoDecoderSpecification_DecoderID: decoderID(hevc)};
+}
+
+static OSStatus registerDecoder(bool service, bool hevc)
 {
     NSMutableDictionary *info = [@{
-        @"CMClassImplementationID": @"org.hakios.mediacodec",
-        (__bridge NSString *)kVTVideoDecoderList_DecoderID: decoderID,
-        (__bridge NSString *)kVTVideoDecoderList_CodecName: @"HakiOS H.264 MediaCodec",
+        @"CMClassImplementationID": hevc ? @"org.hakios.mediacodec.hevc" : @"org.hakios.mediacodec",
+        (__bridge NSString *)kVTVideoDecoderList_DecoderID: decoderID(hevc),
+        (__bridge NSString *)kVTVideoDecoderList_CodecName: hevc ? @"HakiOS HEVC MediaCodec" : @"HakiOS H.264 MediaCodec",
         (__bridge NSString *)kVTVideoDecoder_IsHardwareAccelerated: @NO
     } mutableCopy];
     if (service) info[(__bridge NSString *)kVTVideoDecoderInfo_Rating] = @100;
-    else info[(__bridge NSString *)kVTVideoDecoderInfo_RequiredSpecificationEntries] = decoderSpec();
-    return VTRegisterVideoDecoderWithInfo(kCMVideoCodecType_H264, (__bridge CFDictionaryRef)info, createDecoder);
+    else info[(__bridge NSString *)kVTVideoDecoderInfo_RequiredSpecificationEntries] = decoderSpec(hevc);
+    return VTRegisterVideoDecoderWithInfo(hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
+                                          (__bridge CFDictionaryRef)info, createDecoder);
 }
 
 @implementation HKAVCVideoDecoder
@@ -260,7 +266,10 @@ static OSStatus registerDecoder(bool service)
 
 + (OSStatus)registerServiceDecoder
 {
-    return registerDecoder(true);
+    OSStatus avc = registerDecoder(true, false);
+    OSStatus hevc = registerDecoder(true, true);
+    fprintf(stderr, "hakios: mediaserverd: MediaCodec HEVC registration status=%d\n", (int)hevc);
+    return avc;
 }
 
 + (OSStatus)createSessionWithFormatDescription:(CMVideoFormatDescriptionRef)format
@@ -270,17 +279,19 @@ static OSStatus registerDecoder(bool service)
     if (!session) return kVTParameterErr;
     *session = nullptr;
     if (!format || (callback && !callback->decompressionOutputCallback)) return kVTParameterErr;
+    bool hevc = CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC;
     if (CMFormatDescriptionGetMediaType(format) != kCMMediaType_Video ||
-        CMFormatDescriptionGetMediaSubType(format) != kCMVideoCodecType_H264)
+        (!hevc && CMFormatDescriptionGetMediaSubType(format) != kCMVideoCodecType_H264))
         return kVTVideoDecoderUnsupportedDataFormatErr;
-    static dispatch_once_t once;
-    static OSStatus status;
-    dispatch_once(&once, ^{
-        status = registerDecoder(false);
+    static dispatch_once_t once[2];
+    static OSStatus status[2];
+    unsigned index = hevc ? 1 : 0;
+    dispatch_once(&once[index], ^{
+        status[index] = registerDecoder(false, hevc);
     });
-    if (status) return status;
+    if (status[index]) return status[index];
     NSDictionary *options = @{(__bridge NSString *)kVTDecompressionSessionOption_AllowClientProcessDecode: @YES};
-    return VTDecompressionSessionCreateWithOptions(nullptr, format, (__bridge CFDictionaryRef)decoderSpec(), nullptr, callback,
+    return VTDecompressionSessionCreateWithOptions(nullptr, format, (__bridge CFDictionaryRef)decoderSpec(hevc), nullptr, callback,
                                                    (__bridge CFDictionaryRef)options, session);
 }
 @end

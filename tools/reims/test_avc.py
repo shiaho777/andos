@@ -157,6 +157,43 @@ class AssetReaderTest(unittest.TestCase):
                     self.verify()
                 lines.insert(index, line)
 
+    def test_hevc_service_and_frames_must_match_the_track(self):
+        guest = "\n".join(self.guest).replace("H.264", "H.265").replace("AVC", "HEVC")
+        host = "\n".join(self.host).replace("AVC", "HEVC")
+        verify_asset(guest, host, "HEVC")
+        for bad in ("H.265", "HEVC registration", "HEVC pid", "12 Metal planes"):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                verify_asset(guest.replace(bad, "AVC"), host, "HEVC")
+        for bad in ("HEVC decoder", "HEVC frame pts=3", "HEVC closed"):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                verify_asset(guest, host.replace(bad, "AVC", 1), "HEVC")
+
+    def test_hevc_reordered_samples(self):
+        guest = "\n".join(self.guest).replace("H.264", "H.265").replace("AVC", "HEVC")
+        host = []
+        seq = 0
+        for start, tags in ((0, [1, 3, 4, 2, 6, 5]), (1, [1, 3, 2, 5, 4])):
+            host.append("reims HEVC decoder=c2.test.decoder size=176x96")
+            for i, tag in enumerate(tags):
+                host.append(f"reims HEVC frame pts={tag} bytes=25344")
+                if i >= start and seq < 9:
+                    seq += 1
+                    host.append(f"reims host completed id={seq + 10} seq={seq} status=0 error=0 queue=3")
+            host.append("reims HEVC closed")
+        def verify():
+            verify_asset(guest, "\n".join(host), "HEVC", reordered=True)
+        verify()
+        with self.assertRaises(RuntimeError):
+            verify_asset(guest, "\n".join(host), "HEVC")
+        for i in range(len(host)):
+            line = host.pop(i)
+            with self.subTest(missing=line), self.assertRaises(RuntimeError):
+                verify()
+            host.insert(i, line)
+        host[1], host[3] = host[3], host[1]
+        with self.assertRaises(RuntimeError):
+            verify()
+
     def test_second_reader_must_reopen_android_decoder(self):
         self.guest[5] = self.guest[5].replace("MediaCodec=1", "MediaCodec=0")
         with self.assertRaises(RuntimeError):

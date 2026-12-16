@@ -375,7 +375,7 @@ xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Me
 
 ### AVC 解码与 Metal 回读
 
-参考 [iDroid 的 AVC 实验](https://github.com/tiann/iDroid/tree/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/spikes/avc)，HakiOS 在 Android 本机和 HVF 转发两条路径上通过 MediaCodec 解码 H.264。iOS 进程先创建设备以加载图形驱动，再用 `NSClassFromString(@"HKAVCDecoder")` 取得实现 [HKAVCDecoding](../tools/reims/avc_guest.h) 的类。XNU 每个进程只允许一个图形连接，[客体驱动](../tools/reims/avc_guest.mm)复用 Metal 设备的连接。每条连接最多同时打开两个 Android AVC 解码器。实际数量还取决于设备可提供的 MediaCodec 实例和资源。
+参考 [iDroid 的 AVC 实验](https://github.com/tiann/iDroid/tree/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/spikes/avc)，HakiOS 在 Android 本机和 HVF 转发两条路径上通过 MediaCodec 解码 H.264。iOS 进程先创建设备以加载图形驱动，再用 `NSClassFromString(@"HKAVCDecoder")` 取得实现 [HKAVCDecoding](../tools/reims/avc_guest.h) 的类。XNU 每个进程只允许一个图形连接，[客体驱动](../tools/reims/avc_guest.mm)复用 Metal 设备的连接。每条连接最多同时打开两个 Android 解码器，H.264 和 [HEVC](#用-metal-读取-hevc-视频) 共用名额。实际数量还取决于设备可提供的 MediaCodec 实例和资源。
 
 1. 用 `decoderWithWidth:height:` 指定实际画面尺寸。两边须为偶数，介于 16 和 1,920 之间，总像素数不超过 1,920 × 1,080。具体支持的分辨率取决于设备解码器。
 2. 在同一串行队列上按解码顺序调用 `enqueueAnnexB:presentationTimeUs:`，每次提交一个完整的 Annex B 访问单元，首个关键帧包含 SPS 和 PPS。时间戳为非负微秒数。单个访问单元上限为 4 MiB，仍须能放入 MediaCodec 提供的输入缓冲区。
@@ -390,8 +390,8 @@ xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Me
 
 加载 Metal 设备后，可通过 `NSClassFromString(@"HKAVCSampleDecoder")` 取得实现 [HKAVCSampleDecoding](../tools/reims/avc_samples.h) 的类。它和上面的 Annex B 接口共用每条连接的两个解码器名额。应用可以直接使用此接口，也可以通过下文的 VideoToolbox 会话提交样本。
 
-1. 调用 `decoderWithFormatDescription:`，传入含 SPS 和 PPS 的 H.264 视频格式描述。当前支持固定尺寸、视频范围的 8 位 4:2:0 输入。格式变更时关闭并重建会话。
-2. 按解码顺序调用 `enqueueSampleBuffer:`。每个就绪的 `CMSampleBuffer` 只含一个压缩样本，须带有效的显示时间戳。首帧须为 IDR。[适配器](../tools/reims/avc_samples.mm)按格式描述读取 1、2 或 4 字节的大端 NAL 长度，在 IDR 前插入参数集。支持多个内存块组成的 `CMBlockBuffer`，不接受样本内更新参数集。转换前后均受 4 MiB 限制。
+1. 调用 `decoderWithFormatDescription:`，传入含 SPS 和 PPS 的 H.264 格式描述，或含 VPS、SPS 和 PPS 的 HEVC 格式描述。当前支持固定尺寸、视频范围的 8 位 4:2:0 输入。格式变更时关闭并重建会话。
+2. 按解码顺序调用 `enqueueSampleBuffer:`。每个就绪的 `CMSampleBuffer` 只含一个压缩样本，须带有效的显示时间戳。H.264 首帧须为 IDR，HEVC 首帧须为随机访问帧。[适配器](../tools/reims/avc_samples.mm)按格式描述读取 1、2 或 4 字节的大端 NAL 长度，在 H.264 IDR 或 HEVC 随机访问帧的切片前插入参数集。支持多个内存块组成的 `CMBlockBuffer`，不接受样本内更新参数集。转换前后均受 4 MiB 限制。
 3. 用 `receiveSampleBuffer:` 取出解压的样本。成功时调用方持有一个引用，用完须 `CFRelease`。从 `CMSampleBufferGetImageBuffer` 获取 `420v` 像素缓冲区，再用 `CVPixelBufferGetIOSurface` 获取共享表面。GPU 使用期间保留样本，命令完成后再释放。持有的帧在解码器关闭后仍有效。
 4. 会话最多跟踪 64 个尚未返回的时间戳，像素缓冲池最多分配 8 帧。输入返回 `HkAvcAgain` 时先接收输出，再用同一输入对象重试。输出遇到该状态时检查旧帧是否可以释放。结束时按上文顺序排空并关闭。
 
@@ -401,9 +401,9 @@ xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Me
 
 #### 进程内 VideoToolbox 会话
 
-[客体驱动](../tools/reims/avc_vt.mm)在首次请求时向 VideoToolbox 注册 `org.hakios.mediacodec.avc1`。注册项指定了解码器 ID，应用通过 [HKAVCVideoToolbox](../tools/reims/avc_vt.h) 显式选择。最小客体中直接调用 `VTDecompressionSessionCreate` 返回 `-12911`，因此创建接口使用 iOS 16.5 的私有进程内选项。这条路径供不启动 `mediaserverd` 的最小客体自检使用。完整 Metal 桌面支持下文的标准创建接口。
+[客体驱动](../tools/reims/avc_vt.mm)在首次请求对应格式时向 VideoToolbox 注册 `org.hakios.mediacodec.avc1` 或 `org.hakios.mediacodec.hvc1`。注册项指定了解码器 ID，应用通过 [HKAVCVideoToolbox](../tools/reims/avc_vt.h) 显式选择。最小客体中直接调用 `VTDecompressionSessionCreate` 返回 `-12911`，因此创建接口使用 iOS 16.5 的私有进程内选项。这条路径供不启动 `mediaserverd` 的最小客体自检使用。完整 Metal 桌面支持下文的标准创建接口。
 
-加载 Metal 设备后，应用可用下面的代码创建系统会话。`format` 是上文的 H.264 格式描述，`callback` 指向 `VTDecompressionOutputCallbackRecord`。使用逐帧 block 时传 `NULL`。
+加载 Metal 设备后，应用可用下面的代码创建系统会话。`format` 是上文的 H.264 或 HEVC 格式描述，`callback` 指向 `VTDecompressionOutputCallbackRecord`。使用逐帧 block 时传 `NULL`。
 
 ```objc
 Class<HKAVCVideoToolbox> decoder = NSClassFromString(@"HKAVCVideoDecoder");
@@ -421,18 +421,18 @@ OSStatus result = decoder ? [decoder createSessionWithFormatDescription:format
 
 #### 通过系统媒体服务解码
 
-使用新版 Metal 桌面启动镜像和 iOS 16.5 20F66 系统盘时，应用可直接创建 H.264 会话。无需加载 Metal 设备或指定 HakiOS 解码器 ID。
+使用新版 Metal 桌面启动镜像和 iOS 16.5 20F66 系统盘时，应用可直接创建 H.264 或 HEVC 会话。无需加载 Metal 设备或指定 HakiOS 解码器 ID。
 
 ```objc
 VTDecompressionSessionRef session = NULL;
 OSStatus result = VTDecompressionSessionCreate(NULL, format, NULL, NULL, callback, &session);
 ```
 
-[启动镜像构建脚本](../userland/build-disk-boot.sh)为系统盘上的 `/usr/sbin/mediaserverd` 配置按需启动的解码、Core Media 管理和系统声音服务端口。[媒体注入库](../userland/src/inject_media.c)在服务进程加载图形驱动，为 H.264 注册优先级为 100 的 MediaCodec 解码器。它不声明硬件加速，实际实现由 Android 选择。在没有相机设备且方法地址与 20F66 匹配时，跳过会因缺少相机着色器而中止服务的 `CVAVideoPipelineLibrary` 预热。
+[启动镜像构建脚本](../userland/build-disk-boot.sh)为系统盘上的 `/usr/sbin/mediaserverd` 配置按需启动的解码、Core Media 管理和系统声音服务端口。[媒体注入库](../userland/src/inject_media.c)在服务进程加载图形驱动，分别为 H.264 和 HEVC 注册优先级为 100 的 MediaCodec 解码器。它不声明硬件加速，实际实现由 Android 选择。在没有相机设备且方法地址与 20F66 匹配时，跳过会因缺少相机着色器而中止服务的 `CVAVideoPipelineLibrary` 预热。
 
-Android 端为同一连接上的两路 H.264 分别创建 MediaCodec 和 AImageReader。每路单独保存输入分块、排空状态、输出像素、读出位置和时间戳。控制消息仍经过同一条连接，两个解码器可以交错收发。第三个请求或设备无法提供的实例会被拒绝，VideoToolbox 可以尝试其他解码器。此时已打开的会话仍可继续工作。
+Android 端为同一连接上的两路视频分别创建 MediaCodec 和 AImageReader。每路单独保存输入分块、排空状态、输出像素、读出位置和时间戳。控制消息仍经过同一条连接，两个解码器可以交错收发。第三个请求或设备无法提供的实例会被拒绝，VideoToolbox 可以尝试其他解码器。此时已打开的会话仍可继续工作。
 
-[客体](../tools/reims/avc_guest.mm)用 `HkAvcOpenSession` 请求解码器，成功时从第二个返回值取得非零会话编号。后续请求的第四个输入值携带该编号。编号只在当前图形连接内有效，关闭后重新打开会分配新编号。解码失败只释放发生错误的实例。旧版客体使用 `HkAvcOpen` 时仍独占连接的解码通道，编号为零。请同时更新宿主控制程序和客体驱动。
+[客体](../tools/reims/avc_guest.mm)用 `HkAvcOpenSession` 或 `HkHevcOpenSession` 请求解码器，成功时从第二个返回值取得非零会话编号。后续请求的第四个输入值携带该编号。编号只在当前图形连接内有效，关闭后重新打开会分配新编号。解码失败只释放发生错误的实例。旧版客体使用 `HkAvcOpen` 时仍独占连接的解码通道，编号为零。请同时更新宿主控制程序和客体驱动。
 
 将[桌面测试](#用-android-vulkan-绘制-springboard)命令里的 `--springboard` 换为 `--media`，也可以同时传入 `--widgets`。需要 iOS 16.5 SDK。探针只在临时启动镜像中加入[独立客户端](../tools/reims/media_test.m)和启动任务，保留 APK 里的驱动及服务配置。客户端只链接系统框架。测试要求客户端和媒体服务使用不同的 PID，在同一媒体服务内完成下列检查。
 
@@ -465,6 +465,23 @@ Verified two concurrent MediaCodec sessions, fallback and reopen across 24 Video
 ```text
 Verified MP4, full and ranged AVAssetReader output and 18 Metal plane readbacks
 ```
+
+#### 用 Metal 读取 HEVC 视频
+
+重新构建包含 Metal 桌面的 APK 后，iOS 16.5 的 `AVAssetReader` 可通过系统媒体服务读取本地 `hvc1` MP4。[适配器](../tools/reims/avc_samples.mm)检查 `hvcC` 配置，接受单层 HEVC Main、8 位、视频范围、4:2:0。分辨率和分块上限与 AVC 相同。需要 Android 提供能向 AImageReader 输出可读 YUV 的 `video/hevc` 解码器。Main 10、HDR、全范围、样本内更新参数集及多层视频不在本次支持范围内。
+
+传入样本时按解码顺序分配编号。Android 可能按另一顺序返回编号，客体按编号取回对应的时间戳、时长和回调引用。若直接调用底层 `HKAVCDecoder`，调用 `decoderWithWidth:height:hevc:` 并将最后一个参数设为 `YES`，首个 Annex B 访问单元须带 VPS、SPS 和 PPS。底层接口接收已封装的码流，格式描述检查在 Core Media 层执行。
+
+按[桌面测试](#用-android-vulkan-绘制-springboard)准备环境，分别将 `--springboard` 换为 `--hevc` 和 `--hevc-b`，两次使用不同的输出目录。这两个测试额外需要带 libx265 的 FFmpeg，可用环境变量 `FFMPEG` 指定可执行文件路径。[测试片生成程序](../tools/reims/hevc_mp4.py)在 Mac 上无损编码六帧自制色块，并解码比对全部 152,064 个字节。FFmpeg 和影片均不随 APK 分发。
+
+| 测试 | 全片返回的样本编号 | 指定区间返回的样本编号 |
+| --- | --- | --- |
+| `--hevc` | 1、2、3、4、5、6 | 1、2、3、4、5 |
+| `--hevc-b` | 1、3、4、2、6、5 | 1、3、2、5、4 |
+
+表中编号从每个解码会话收到的第一个样本开始计数。带 B 帧时，区间读取跳过了显示索引 1 的非参考帧，仍需解码区间后的参考帧。两种影片的应用端都只能在指定区间收到显示索引 2、3、4。[验证程序](../tools/reims/asset_test.m)核对压缩轨道的时间戳、解码后每一帧的显示时间和 Metal 回读的两个纹理平面。
+
+在 Apple Silicon HVF 连接 API 35 ARM64 模拟器时，`c2.android.hevc.decoder` 通过上述两组检查，共回读 36 个纹理平面。结果不代表真机硬件解码能力、长片吞吐量或音视频同步。
 
 #### 用 AVPlayer 播放本地 MP4
 
@@ -531,6 +548,19 @@ adb shell "$remote/channel-test"
 adb shell rm "$remote/channel-test"
 adb shell rmdir "$remote"
 ```
+
+如果设备也有 HEVC 解码器，可在上述 `adb shell rm` 前执行以下命令，将第一路改为 HEVC，第二路保留 H.264。关闭 HEVC 后在原槽位重开 H.264，另一条会话仍须读完余下像素。
+
+```sh
+export FFMPEG="${FFMPEG:-ffmpeg}"
+PYTHONPATH=tools/reims python3 -B -c 'from hevc_mp4 import make_hevc; import os, sys; make_hevc(sys.argv[1], os.environ["FFMPEG"])' "$work/channel.mp4"
+"$FFMPEG" -i "$work/channel.mp4" -frames:v 1 -c:v copy -bsf:v hevc_mp4toannexb -f hevc -n "$work/key.hevc"
+adb push "$work/key.hevc" "$remote/key.hevc"
+adb shell "$remote/channel-test $remote/key.hevc"
+adb shell rm "$remote/key.hevc"
+```
+
+API 35 ARM64 模拟器上的混合通道测试在普通构建和 UBSan 下均通过。HEVC 头部检查单独通过 ASan 和 UBSan。完整通道的 ASan 构建在创建第一个解码器时收到 SIGILL。只创建 AImageReader 和调用 `AMediaCodec_createDecoderByType("video/avc")` 的独立程序也可复现，尚未完成完整通道的 ASan 检查。
 
 ## 双图层显示
 

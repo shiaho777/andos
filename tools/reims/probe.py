@@ -232,13 +232,21 @@ def add_media_client(work, sdk, mode, out, *, step_luma=False):
                 if any(name.endswith((".metallib", ".air")) for name in package.namelist()):
                     raise ValueError("Unexpected local shaders in XPC client")
         (out / archive.name).write_bytes(archive.read_bytes())
-    elif mode in ("asset", "player"):
+    elif mode in ("asset", "player", "hevc", "hevc-b"):
         clip = client.with_name("clip.mp4")
         if clip.exists():
             raise ValueError("Unexpected preinstalled test movie")
         frameworks.extend(["-framework", "AVFoundation"])
-        run("xcrun", "clang", *flags, *frameworks, HERE / "avc_mp4.m", "-o", work / "movie")
-        run(work / "movie", clip, *(["--player"] if mode == "player" else []))
+        if mode in ("hevc", "hevc-b"):
+            from hevc_mp4 import make_hevc
+            make_hevc(clip, os.environ.get("FFMPEG", "ffmpeg"), mode == "hevc-b")
+            if mode == "hevc-b":
+                flags.append("-DHK_TEST_REORDER")
+            flags.append("-DHK_TEST_HEVC")
+            mode = "asset"
+        else:
+            run("xcrun", "clang", *flags, *frameworks, HERE / "avc_mp4.m", "-o", work / "movie")
+            run(work / "movie", clip, *(["--player"] if mode == "player" else []))
         frameworks.extend(["-framework", "QuartzCore" if mode == "player" else "Metal"])
     else:
         frameworks.extend(["-framework", "VideoToolbox"])
@@ -377,9 +385,11 @@ done
             elif args.media == "player":
                 verify_player(guest, host)
                 print("Verified AVPlayer pause, exact seek, two end notifications and 10 NV12 frames")
-            elif args.media == "asset":
-                verify_asset(guest, host)
-                print("Verified MP4, full and ranged AVAssetReader output and 18 Metal plane readbacks")
+            elif args.media in ("asset", "hevc", "hevc-b"):
+                codec = "AVC" if args.media == "asset" else "HEVC"
+                verify_asset(guest, host, codec, reordered=args.media == "hevc-b")
+                label = "HEVC MP4" if codec == "HEVC" else "MP4"
+                print(f"Verified {label}, full and ranged AVAssetReader output and 18 Metal plane readbacks")
             else:
                 verify_media(guest, host)
                 print("Verified two concurrent MediaCodec sessions, fallback and reopen across 24 VideoToolbox frames")
@@ -490,28 +500,29 @@ def verify_bgra(guest, host, pipelines):
     return len(failed)
 
 
-def media_service(guest, kind):
+def media_service(guest, kind, codec="AVC"):
     clients = re.findall(rf"^reims: {kind} client pid=([1-9]\d*)$", guest, re.M)
-    servers = set(re.findall(r"^hakios: mediaserverd: AVC pid=([1-9]\d*) MediaCodec=", guest, re.M))
+    servers = set(re.findall(rf"^hakios: mediaserverd: {codec} pid=([1-9]\d*) MediaCodec=", guest, re.M))
     if len(clients) != 1 or len(servers) != 1 or clients[0] in servers:
         raise RuntimeError("Expected separate, stable VideoToolbox client and server")
-    if (guest.count("hakios: mediaserverd: MediaCodec AVC registration status=0") != 1 or
+    if (guest.count(f"hakios: mediaserverd: MediaCodec {codec} registration status=0") != 1 or
             "userabort: mediaserverd[" in guest or "userabort: media-test[" in guest or
             re.search(r"com\.apple\.mediaserverd \[\d+\].*exited due to", guest)):
         raise RuntimeError("Media service failed or restarted")
-    markers = [line for line in guest.splitlines() if line.startswith((f"reims: {kind} ", "hakios: mediaserverd: AVC pid="))]
-    return clients[0], f"hakios: mediaserverd: AVC pid={servers.pop()} MediaCodec=", markers
+    markers = [line for line in guest.splitlines() if line.startswith((f"reims: {kind} ", f"hakios: mediaserverd: {codec} pid="))]
+    return clients[0], f"hakios: mediaserverd: {codec} pid={servers.pop()} MediaCodec=", markers
 
 
-def verify_decodes(host, counts, allow_open=False):
-    records = [line for line in host.splitlines() if line.startswith("reims AVC ")]
+def verify_decodes(host, sessions, allow_open=False, codec="AVC"):
+    records = [line for line in host.splitlines() if line.startswith(f"reims {codec} ")]
     offset = 0
-    for count in counts:
-        end = offset + count + 1
-        if (end > len(records) or not re.fullmatch(r"reims AVC decoder=\S+ size=176x96", records[offset]) or
-                records[offset + 1:end] != [f"reims AVC frame pts={i} bytes=25344" for i in range(1, count + 1)]):
+    for session in sessions:
+        tags = range(1, session + 1) if isinstance(session, int) else session
+        end = offset + len(tags) + 1
+        if (end > len(records) or not re.fullmatch(rf"reims {codec} decoder=\S+ size=176x96", records[offset]) or
+                records[offset + 1:end] != [f"reims {codec} frame pts={i} bytes=25344" for i in tags]):
             raise RuntimeError(f"Unexpected MediaCodec records {records}")
-        if end < len(records) and records[end] == "reims AVC closed":
+        if end < len(records) and records[end] == f"reims {codec} closed":
             offset = end + 1
         elif allow_open and end == len(records):
             offset = end
@@ -765,25 +776,27 @@ def verify_player(guest, host):
     verify_decodes(host, counts)
 
 
-def verify_asset(guest, host):
-    client, selected, markers = media_service(guest, "asset")
+def verify_asset(guest, host, codec="AVC", *, reordered=False):
+    client, selected, markers = media_service(guest, "asset", codec)
+    label = "H.265" if codec == "HEVC" else "H.264"
     if markers != [f"reims: asset client pid={client}",
-                   "reims: asset verified 6 compressed H.264 samples at 1001/30000", selected + "1",
+                   f"reims: asset verified 6 compressed {label} samples at 1001/30000", selected + "1",
                    "reims: asset start=0 count=6 verified MP4 timing and 12 Metal planes", selected + "1",
                    "reims: asset start=2 count=3 verified MP4 timing and 6 Metal planes",
                    "reims: asset AVAssetReader and CVMetalTextureCache verified"]:
         raise RuntimeError(f"Unexpected asset reader results {markers}")
-    verify_decodes(host, (6, 5))
+    sessions = ((1, 3, 4, 2, 6, 5), (1, 3, 2, 5, 4)) if reordered else (6, 5)
+    verify_decodes(host, sessions, codec=codec)
     queues = {}
     decoded = 0
     for line in host.splitlines():
-        if line.startswith("reims AVC frame "):
+        if line.startswith(f"reims {codec} frame "):
             decoded += 1
         match = re.fullmatch(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+) queue=(\d+)", line)
         if match:
             identifier, seq, status, error, queue = map(int, match.groups())
             queues.setdefault(queue, []).append((identifier, seq, status, error, decoded))
-    required = [1, 2, 3, 4, 5, 6, 9, 10, 11]
+    required = [1, 2, 3, 4, 5, 6] + ([8, 9, 10] if reordered else [9, 10, 11])
     for records in queues.values():
         if len(records) != len(required) or len({entry[0] for entry in records}) != len(required):
             continue
@@ -1215,6 +1228,10 @@ def main():
                        help="Install a UIKit IPA and verify AVPlayerLayer in the iOS framebuffer")
     media.add_argument("--player", action="store_const", dest="media", const="player",
                        help="Play, pause and seek a local H.264 MP4 with AVPlayer")
+    media.add_argument("--hevc-b", action="store_const", dest="media", const="hevc-b",
+                       help="Verify HEVC decode and display order with B frames (needs FFmpeg with libx265)")
+    media.add_argument("--hevc", action="store_const", dest="media", const="hevc",
+                       help="Verify HEVC MP4 decoding and Metal readback via AVAssetReader (needs FFmpeg with libx265)")
     media.add_argument("--asset", action="store_const", dest="media", const="asset",
                        help="Read H.264 MP4 through AVAssetReader and Metal")
     media.add_argument("--media", action="store_const", dest="media", const="media",

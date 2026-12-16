@@ -53,8 +53,11 @@ class AvcDecoder {
 public:
     const uint64_t session;
     const char *const prefix;
+    const char *const mime;
 
-    AvcDecoder(uint64_t id, bool peer) : session(id), prefix(peer ? "reims AVC peer" : "reims AVC") {}
+    AvcDecoder(uint64_t id, bool peer, bool hevc) : session(id),
+        prefix(hevc ? (peer ? "reims HEVC peer" : "reims HEVC") : (peer ? "reims AVC peer" : "reims AVC")),
+        mime(hevc ? "video/hevc" : "video/avc") {}
     AvcDecoder(const AvcDecoder &) = delete;
     AvcDecoder &operator=(const AvcDecoder &) = delete;
 
@@ -72,11 +75,11 @@ public:
         ANativeWindow *window = nullptr;
         if (AImageReader_new(w, h, AIMAGE_FORMAT_YUV_420_888, 3, &reader) ||
             AImageReader_getWindow(reader, &window)) return false;
-        codec = AMediaCodec_createDecoderByType("video/avc");
+        codec = AMediaCodec_createDecoderByType(mime);
         if (!codec) return false;
         AMediaFormat *format = AMediaFormat_new();
         if (!format) return false;
-        AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, "video/avc");
+        AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, mime);
         AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_WIDTH, w);
         AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_HEIGHT, h);
         AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, HK_AVC_MAX_UNIT);
@@ -172,13 +175,14 @@ class AvcChannel {
     std::unique_ptr<AvcDecoder> slots[2];
     uint64_t next = 1;
 
-    HkAvcStatus open(uint64_t width, uint64_t height, bool legacy, uint64_t &session)
+    HkAvcStatus open(uint64_t width, uint64_t height, uint64_t op, uint64_t &session)
     {
+        bool legacy = op == HkAvcOpen;
         if (!hkAvcDimensions(width, height) || next > INT64_MAX) return HkAvcInvalid;
         if ((legacy && (slots[0] || slots[1])) || (slots[0] && !slots[0]->session)) return HkAvcInvalid;
         unsigned index = slots[0] ? 1 : 0;
         if (slots[index]) return HkAvcInvalid;
-        auto decoder = std::make_unique<AvcDecoder>(legacy ? 0 : next++, index != 0);
+        auto decoder = std::make_unique<AvcDecoder>(legacy ? 0 : next++, index != 0, op == HkHevcOpenSession);
         if (!decoder->open(int(width), int(height))) return HkAvcFailed;
         session = decoder->session;
         slots[index] = std::move(decoder);
@@ -206,7 +210,8 @@ class AvcChannel {
         uint64_t op = m.words[1], a = m.words[2], b = m.words[3];
         if (m.inputs != 4 || m.outputs != 2 || length > sizeof(m.data) || m.capacity > sizeof(m.data) ||
             (length && op != HkAvcAppend) || (m.capacity && op != HkAvcRead)) return HkAvcInvalid;
-        if (op == HkAvcOpen || op == HkAvcOpenSession) return open(a, b, op == HkAvcOpen, pts);
+        if (op == HkAvcOpen || op == HkAvcOpenSession || op == HkHevcOpenSession)
+            return open(a, b, op, pts);
         for (auto &decoder : slots) {
             if (!decoder || decoder->session != b) continue;
             auto result = dispatch(*decoder, m, length, pts);

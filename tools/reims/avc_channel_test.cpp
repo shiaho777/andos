@@ -1,9 +1,39 @@
 #include "avc_host.hpp"
 #include "avc_clip.h"
+#include "hevc.hpp"
 #include <cassert>
 
-int main()
+static void checkHevcHeaders()
 {
+    uint8_t config[23] = {1, 1};
+    config[16] = 1;
+    assert(hevcMain420(config, sizeof(config)));
+    assert(!hevcMain420(config, sizeof(config) - 1));
+    for (unsigned field : {0, 1, 16, 17, 18}) {
+        config[field] ^= 2;
+        assert(!hevcMain420(config, sizeof(config)));
+        config[field] ^= 2;
+    }
+    uint8_t header[] = {38, 1, 128};
+    assert(hevcType(header, 2) < 0 && hevcType(header, 3) == 19);
+    header[1] = 0;
+    assert(hevcType(header, 3) < 0);
+    header[1] = 9;
+    assert(hevcType(header, 3) < 0);
+    HevcPicture picture;
+    assert(!picture.randomAccess() && !picture.accept(-1, true));
+    assert(picture.accept(35, true) && !picture.accept(35, false));
+    assert(!picture.accept(32, false) && !picture.accept(22, false));
+    assert(picture.accept(39, false) && picture.accept(19, false) && picture.randomAccess());
+    assert(picture.accept(19, false) && !picture.accept(1, false));
+    HevcPicture predicted;
+    assert(predicted.accept(0, true) && !predicted.randomAccess());
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 1 || argc == 2);
+    checkHevcHeaders();
     AvcChannel channel;
     HkReimsMessage m{};
     assert(!channel.handle(m));
@@ -22,6 +52,7 @@ int main()
         return m.words[0];
     };
     assert(send(HkAvcReceive) == HkAvcInvalid);
+    assert(send(HkHevcOpenSession, 175, AvcHeight) == HkAvcInvalid);
     assert(send(HkAvcOpen, 0, AvcHeight) == HkAvcInvalid);
     assert(send(HkAvcOpen, 1920, 1920) == HkAvcInvalid);
     assert(send(HkAvcOpen, AvcWidth, AvcHeight) == HkAvcOK);
@@ -69,13 +100,15 @@ int main()
     assert(send(HkAvcClose) == HkAvcOK);
     puts("AVC bounds, split access unit, backpressure, end of stream and reopen verified");
 
-    auto open = [&]() {
-        assert(send(HkAvcOpenSession, AvcWidth, AvcHeight) == HkAvcOK);
+    bool mixed = argc == 2;
+    auto open = [&](HkAvcOperation operation = HkAvcOpenSession) {
+        assert(send(operation, AvcWidth, AvcHeight) == HkAvcOK);
         assert(m.words[1] != 0);
         return m.words[1];
     };
-    uint64_t first = open(), peer = open();
+    uint64_t first = open(mixed ? HkHevcOpenSession : HkAvcOpenSession), peer = open();
     assert(first != peer);
+    assert(send(HkHevcOpenSession, AvcWidth, AvcHeight) == HkAvcInvalid);
     assert(send(HkAvcOpenSession, AvcWidth, AvcHeight) == HkAvcInvalid);
     assert(send(HkAvcOpen, AvcWidth, AvcHeight) == HkAvcInvalid);
     assert(send(HkAvcClose) == HkAvcInvalid);
@@ -84,13 +117,22 @@ int main()
     auto *block = std::search_n(alternate.data, alternate.data + length, 256, avcValue(0, 0, 0));
     assert(block != alternate.data + length);
     memset(block, 219, 256);
-    for (unsigned pos = 0; pos < length;) {
-        unsigned bytes = std::min(1003u, length - pos);
+    unsigned firstLength = length;
+    if (mixed) {
+        FILE *input = fopen(argv[1], "rb");
+        assert(input);
+        firstLength = fread(clip.data, 1, sizeof(clip.data), input);
+        assert(firstLength && !ferror(input) && feof(input));
+        fclose(input);
+    }
+    for (unsigned pos = 0; pos < std::max(length, firstLength); pos += 1003) {
         for (auto token : {first, peer}) {
+            unsigned size = token == peer ? length : firstLength;
+            if (pos >= size) continue;
+            unsigned bytes = std::min(1003u, size - pos);
             memcpy(m.data, (token == peer ? alternate : clip).data + pos, bytes);
             assert(send(HkAvcAppend, pos, token, bytes) == HkAvcOK);
         }
-        pos += bytes;
     }
     auto complete = [&](HkAvcOperation op, uint64_t token, uint64_t value, HkAvcStatus expected) {
         for (int attempt = 0; attempt < 400; ++attempt) {
@@ -136,5 +178,6 @@ int main()
     complete(HkAvcReceive, peer, 0, HkAvcEnd);
     assert(send(HkAvcClose, 0, peer) == HkAvcOK);
     assert(send(HkAvcClose, 0, replacement) == HkAvcOK);
-    puts("AVC interleaved sessions, 50688 NV12 bytes, timestamps, stale IDs and independent close verified");
+    printf("%s interleaved sessions, 50688 NV12 bytes, timestamps, stale IDs and independent close verified\n",
+           mixed ? "HEVC and AVC" : "AVC");
 }

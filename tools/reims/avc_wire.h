@@ -13,7 +13,8 @@ enum HkAvcOperation {
     HkAvcReceive,
     HkAvcRead,
     HkAvcClose,
-    HkAvcOpenSession
+    HkAvcOpenSession,
+    HkHevcOpenSession
 };
 
 enum HkAvcStatus {
