@@ -232,7 +232,7 @@ internal class MetalHost private constructor(
         if (abandoned.isNotEmpty()) checkAbandonedEvents(log.readLines(), abandoned)
     }
 
-    private fun <T> runBridge(verifySessions: Boolean, action: (MetalVm) -> T): T {
+    private fun <T> runBridge(verifySessions: Boolean, dualPlayback: Boolean, action: (MetalVm) -> T): T {
         val trace = directory.resolve("bridge.log")
         val bridge = start("libhakios_metal_check.so", trace, socket.absolutePath, "--vm")
         fun failure(): String? = when {
@@ -248,7 +248,7 @@ internal class MetalHost private constructor(
             val result = action(MetalVm(directory, memory, ::failure, control, host, bridge))
             failure()?.let { throw MetalDisconnected(it) }
             if (verifySessions) {
-                check(MetalMemory.verifiedSessions(trace.readLines(), log.readLines())) {
+                check(MetalMemory.verifiedSessions(trace.readLines(), log.readLines(), dualPlayback)) {
                     "Metal 多进程队列、共享事件或资源回收验证失败。"
                 }
             }
@@ -274,8 +274,8 @@ internal class MetalHost private constructor(
             it.cacheStats
         }
 
-        fun <T> withVm(context: Context, verifySessions: Boolean, action: (MetalVm) -> T): T =
-            withHost(context, true) { it.runBridge(verifySessions, action) }
+        fun <T> withVm(context: Context, verifySessions: Boolean, dualPlayback: Boolean = false, action: (MetalVm) -> T): T =
+            withHost(context, true) { it.runBridge(verifySessions, dualPlayback, action) }
 
         private fun <T> withHost(context: Context, nativeVm: Boolean, action: (MetalHost) -> T): T {
             check(BuildConfig.METAL_HOST) { "此构建未包含 Metal 宿主。" }

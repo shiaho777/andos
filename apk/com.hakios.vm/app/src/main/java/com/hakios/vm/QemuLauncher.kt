@@ -570,13 +570,14 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     internal class MetalGuestTest(val image: java.io.InputStream,
                                   val capture: ((SharedScanout) -> Bitmap)? = null,
                                   val sample: ((SharedScanout) -> Unit)? = null,
+                                  val dualPlayback: Boolean = false,
                                   val observe: ((String) -> Unit)? = null)
 
     internal fun verifyMetalGuest(test: MetalGuestTest? = null, onPanel: (Bitmap) -> Unit = {}): String = synchronized(runtimeLock) {
         check(BuildConfig.METAL_GUEST && available()) { "此构建未包含 Metal 客体自检。" }
         val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
         val kvm = kvmStatus() == null
-        MetalHost.withVm(context, verifySessions = true) { metal ->
+        MetalHost.withVm(context, verifySessions = true, dualPlayback = test?.dualPlayback == true) { metal ->
             val directory = metal.directory
             val assets = prepareAssets(directory, "guest.bin")
             if (test != null) assets.resolve("guest.bin").outputStream().use { test.image.copyTo(it) }

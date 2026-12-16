@@ -179,7 +179,27 @@ adb exec-out run-as com.hakios.vm cat cache/video-play.png > video-play.png
 
 [Android 验证程序](../apk/com.hakios.vm/app/src/androidTest/java/com/hakios/vm/MetalPlayback.kt)按显示序号抓取八次画面，复制前后序号必须一致。程序根据编码前的色块、色度插值和预乘透明度独立计算期望值。API 35 ARM64 模拟器使用 TCG 时，八次合计 5,485,872 个像素均不透明，RGB 各通道最大误差为 1。每次提交后客体留出 500 毫秒供测试读取画面，结果仅验证合成正确性，未测量实时播放帧率。
 
-双路 AVC 变更后在同一 API 35 模拟器上复测。Android 本机用 TCG 连续两次通过单路自检，合计解码 40 帧。另跑两次单路播放测试，每次 8 次画面更新的最大通道误差均为 1。双路交错解码另由 Apple Silicon HVF 中的 iOS 16.5 媒体服务连接 Android MediaCodec 验证，未测双视频同时上屏。
+### 验证双视频画中画
+
+使用同一组 `--video-panel-test` 构建产物。设备要能同时打开两个支持可读 YUV 输出的 AVC 解码器。测试 APK 中的 `video-dual-0.bin` 和 `video-dual-1.bin` 使用 `hk_video_dual=1`，分别选择最近邻和双线性缩放。以下命令会依次运行两种模式，并导出显示序号 8 的画面。
+
+```sh
+adb shell am instrument -w -r -e metal dual-playback com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb exec-out run-as com.hakios.vm cat cache/video-dual-0.png > video-dual-0.png
+adb exec-out run-as com.hakios.vm cat cache/video-dual-1.png > video-dual-1.png
+```
+
+[客体测试](../tools/reims/dual_playback.h)通过同一条 Metal 连接同时打开两个 Android MediaCodec 解码器，分别向两张 NV12 IOSurface 输出 176 × 96 视频。底层使用 BT.601，首帧时间戳为 10 毫秒，间隔 40 毫秒。小窗使用 BT.709，首帧时间戳为 20 毫秒，间隔 50 毫秒。每帧都检查时间戳、两平面数据、行尾填充和 Metal 读取的全部像素，再把同一张表面交给显示驱动。
+
+| 显示序号 | 底层帧 | 小窗帧 | 操作 |
+| --- | --- | --- | --- |
+| 6、8、10 | 0、0、1 | 0、1、1 | 居中显示，依次单独更新小窗、底层 |
+| 12、14 | 1、2 | 1、1 | 将小窗移出左下边界一部分，再更新底层 |
+| 16、18 | 2、3 | 2、2 | 小窗改为全屏，底层在完全遮挡时更新 |
+| 20、22 | 3、3 | 2、无 | 将小窗移到右上角，再关闭第二路并清除小窗 |
+| 24、26 | 4、5 | 无 | 第一路继续解码并显示 |
+
+在 API 35 ARM64 模拟器的 TCG 和 Vulkan 环境中，两次运行共检查 22 次显示提交、15,086,148 个像素，RGB 各通道最大误差为 1。宿主检查两个实例交错输出及关闭的顺序。每次提交后保留 500 毫秒用于读取画面。该测试使用固定样本，未测量真机实时帧率、功耗或音视频同步。经 iOS 媒体服务的双路解码由[另一项测试](reims-vgpu.md#通过系统媒体服务解码)单独覆盖。
 
 ## 用 Metal 启动 iOS
 

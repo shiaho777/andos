@@ -71,6 +71,68 @@ static BOOL avcGpu(id<MTLCommandQueue> queue, id<MTLComputePipelineState> pipeli
     return YES;
 }
 
+typedef struct {
+    id<HKAVCDecoding> decoder;
+    id<MTLTexture> texture;
+    NSData *unit;
+    unsigned sent, count, origin, interval, matrix;
+} AvcStream;
+
+static IOSurfaceRef newAvcSurface(void) CF_RETURNS_RETAINED
+{
+    return IOSurfaceCreate((__bridge CFDictionaryRef)@{
+        (__bridge NSString *)kIOSurfaceWidth: @(AvcWidth), (__bridge NSString *)kIOSurfaceHeight: @(AvcHeight),
+        (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v')
+    });
+}
+
+static id<MTLTexture> avcTexture(id<MTLCommandQueue> queue, IOSurfaceRef surface)
+{
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:500
+                                       width:AvcWidth height:AvcHeight mipmapped:NO];
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = MTLTextureUsageShaderRead;
+    return [queue.device newTextureWithDescriptor:desc iosurface:surface plane:0];
+}
+
+static BOOL nextAvcFrame(AvcStream *stream, unsigned received, id<MTLCommandQueue> queue,
+                         id<MTLComputePipelineState> pipeline, id<MTLBuffer> output)
+{
+    IOSurfaceRef surface = stream->texture.iosurface;
+    id<HKAVCDecoding> decoder = stream->decoder;
+    for (int attempt = 0; attempt < 400; ++attempt) {
+        if (stream->sent <= stream->count) {
+            if (!stream->unit && stream->sent < stream->count) {
+                AvcUnit clip;
+                unsigned bytes = avcMakeUnit(&clip, stream->sent);
+                stream->unit = [NSData dataWithBytes:clip.data length:bytes];
+            }
+            enum HkAvcStatus status = stream->sent == stream->count ? [decoder drain] :
+                [decoder enqueueAnnexB:stream->unit presentationTimeUs:stream->origin + stream->sent * stream->interval];
+            if (status == HkAvcOK) {
+                ++stream->sent;
+                stream->unit = nil;
+            } else if (status != HkAvcAgain) {
+                printf("reims: AVC send %u failed %u\n", stream->sent, status);
+                return NO;
+            }
+        }
+        int64_t pts = -1;
+        enum HkAvcStatus status = [decoder receiveInto:surface presentationTimeUs:&pts];
+        if (status == HkAvcAgain) continue;
+        if (status == HkAvcEnd) {
+            return stream->sent == stream->count + 1 && received == stream->count;
+        }
+        if (status != HkAvcOK || received >= stream->sent || received >= stream->count || pts != stream->origin + received * stream->interval) {
+            printf("reims: AVC receive %u failed %u pts=%lld\n", received, status, pts);
+            return NO;
+        }
+        return avcPlanes(surface, received, NO) && avcGpu(queue, pipeline, stream->texture, output, received, stream->matrix);
+    }
+    printf("reims: AVC timeout sent=%u received=%u\n", stream->sent, received);
+    return NO;
+}
+
 static BOOL avcRoundTrip(id<MTLCommandQueue> queue, id<MTLLibrary> library, IOSurfaceRef surface)
 {
     Class<HKAVCDecoding> type = NSClassFromString(@"HKAVCDecoder");
@@ -85,56 +147,18 @@ static BOOL avcRoundTrip(id<MTLCommandQueue> queue, id<MTLLibrary> library, IOSu
     id<MTLComputePipelineState> pipeline = [queue.device newComputePipelineStateWithFunction:function error:NULL];
     id<MTLBuffer> output = [queue.device newBufferWithLength:AvcWidth * AvcHeight * 4 * sizeof(float)
                                                     options:MTLResourceStorageModeShared];
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:500
-                                       width:AvcWidth height:AvcHeight mipmapped:NO];
-    desc.storageMode = MTLStorageModeShared;
-    desc.usage = MTLTextureUsageShaderRead;
-    id<MTLTexture> texture = [queue.device newTextureWithDescriptor:desc iosurface:surface plane:0];
-    if (!pipeline || !output.contents || !texture) return NO;
-    unsigned sent = 0, received = 0;
-    NSData *unit = nil;
-    for (int attempt = 0; attempt < 400; ++attempt) {
-        if (sent <= AvcFrames) {
-            if (!unit && sent < AvcFrames) {
-                AvcUnit clip;
-                unsigned bytes = avcMakeUnit(&clip, sent);
-                unit = [NSData dataWithBytes:clip.data length:bytes];
-            }
-            enum HkAvcStatus status = sent == AvcFrames ? [decoder drain] :
-                [decoder enqueueAnnexB:unit presentationTimeUs:1234 + sent * 40000];
-            if (status == HkAvcOK) {
-                ++sent;
-                unit = nil;
-            } else if (status != HkAvcAgain) {
-                printf("reims: AVC send %u failed %u\n", sent, status);
-                return NO;
-            }
-        }
-        int64_t pts = -1;
-        enum HkAvcStatus status = [decoder receiveInto:surface presentationTimeUs:&pts];
-        if (status == HkAvcAgain) continue;
-        if (status == HkAvcEnd) {
-            BOOL ok = sent == AvcFrames + 1 && received == AvcFrames && [decoder drain] == HkAvcInvalid;
-            [decoder close];
-            return ok && [decoder drain] == HkAvcFailed;
-        }
-        if (status != HkAvcOK || received >= sent || received >= AvcFrames || pts != 1234 + received * 40000) {
-            printf("reims: AVC receive %u failed %u pts=%lld\n", received, status, pts);
-            return NO;
-        }
-        if (!avcPlanes(surface, received, NO) || !avcGpu(queue, pipeline, texture, output, received, 0)) return NO;
-        ++received;
-    }
-    printf("reims: AVC timeout sent=%u received=%u\n", sent, received);
-    return NO;
+    AvcStream stream = {decoder, avcTexture(queue, surface), nil, 0, AvcFrames, 1234, 40000, 0};
+    if (!pipeline || !output.contents || !stream.texture) return NO;
+    for (unsigned i = 0; i <= AvcFrames; ++i)
+        if (!nextAvcFrame(&stream, i, queue, pipeline, output)) return NO;
+    BOOL ok = [decoder drain] == HkAvcInvalid;
+    [decoder close];
+    return ok && [decoder drain] == HkAvcFailed;
 }
 
 static BOOL checkAvc(id<MTLCommandQueue> queue, id<MTLLibrary> library)
 {
-    IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)@{
-        (__bridge NSString *)kIOSurfaceWidth: @(AvcWidth), (__bridge NSString *)kIOSurfaceHeight: @(AvcHeight),
-        (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v')
-    });
+    IOSurfaceRef surface = newAvcSurface();
     if (!surface) return NO;
     BOOL ok = avcRoundTrip(queue, library, surface);
     CFRelease(surface);

@@ -320,6 +320,18 @@ class MetalMemoryTest {
         assertFalse(MetalMemory.verifiedSessions(records, host.map { it.replace("status=0", "status=1") }))
         fun verified(trace: List<String>) = MetalMemory.verifiedSessions(trace, host)
         assertTrue(verified(records))
+        val base = decoder(List(6) { 10000 + it * 40000 })
+        val peer = decoder(listOf(20000, 70000, 120000)).map { it.replace("AVC ", "AVC peer ") }
+        val dual = records.dropLast(1) + listOf(base[0], peer[0], base[1], peer[1], peer[2], base[2],
+            base[3], peer[3], base[4], peer[4]) + base.drop(5) + records.last()
+        fun dualVerified(trace: List<String>) = MetalMemory.verifiedSessions(trace, host, dualPlayback = true)
+        assertTrue(dualVerified(dual))
+        assertFalse(verified(dual))
+        assertFalse(dualVerified(records))
+        for (entry in peer) assertFalse(dualVerified(dual - entry))
+        assertFalse(dualVerified(dual.map { it.replace("peer frame", "frame") }))
+        assertFalse(dualVerified(dual.map { it.replace("170000", "130000") }))
+        assertFalse(dualVerified(dual - peer.last() + peer.last()))
         for (record in records) assertFalse(verified(records - record))
         assertFalse(verified(records - close + close))
         assertFalse(verified(records + release))

@@ -133,6 +133,8 @@ def build(work, args):
                     options = command.replace("fb_filter=0", f"fb_filter={filtering}") + " hk_video_panel=1"
                     run("python3", ROOT / "xnuloader/mkpayload.py", "-o", tests / f"video-panel-{filtering}.bin",
                         f"kernel={args.guest_kernel}", f"ramdisk={disk}", "--cmdline", options)
+                    run("python3", ROOT / "xnuloader/mkpayload.py", "-o", tests / f"video-dual-{filtering}.bin",
+                        f"kernel={args.guest_kernel}", f"ramdisk={disk}", "--cmdline", options.replace("hk_video_panel", "hk_video_dual"))
                 run("python3", ROOT / "xnuloader/mkpayload.py", "-o", tests / "video-play.bin",
                     f"kernel={args.guest_kernel}", f"ramdisk={disk}", "--cmdline", command + " hk_video_play=1")
                 (tests / "video-panel-source.sha256").write_text(digest)

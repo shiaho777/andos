@@ -38,6 +38,31 @@ struct MiniVideoFrame {
 		return ((((value + 2048) >> 12) * 255) + 1024) >> 11;
 	}
 
+	template <class Region, class Draw>
+	static void visibleRows(const Region &region, const int32_t *cover, int32_t first, int32_t end, Draw draw)
+	{
+		if (first >= end) return;
+		if (!cover || cover[0] >= region.cx1 || cover[1] >= end ||
+		    cover[0] + cover[2] <= region.cx0 || cover[1] + cover[3] <= first) {
+			draw(region, first, end);
+			return;
+		}
+		int32_t top = cover[1] > first ? cover[1] : first;
+		int32_t bottom = cover[1] + cover[3] < end ? cover[1] + cover[3] : end;
+		if (first < top) draw(region, first, top);
+		if (region.cx0 < cover[0]) {
+			auto left = region;
+			left.cx1 = cover[0];
+			draw(left, top, bottom);
+		}
+		if (region.cx1 > cover[0] + cover[2]) {
+			auto right = region;
+			right.cx0 = cover[0] + cover[2];
+			draw(right, top, bottom);
+		}
+		if (bottom < end) draw(region, bottom, end);
+	}
+
 	template <class Region>
 	void nearestRows(const Region &region, const uint32_t *columns, uint8_t *base, size_t stride,
 	    int32_t first, int32_t end) const

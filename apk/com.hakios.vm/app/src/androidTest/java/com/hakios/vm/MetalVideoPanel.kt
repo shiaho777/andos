@@ -41,6 +41,14 @@ private class VideoQuadrant(val index: Int, val linear: Boolean) {
         return videoRgb(luma, cb, cr, kr, kb)
     }
 
+    val image = VideoImage(pixels, if (wide) 282 else 281, 609, linear)
+}
+
+internal class VideoImage(private val pixels: Array<IntArray>, private val w: Int, private val h: Int,
+                          private val linear: Boolean) {
+    private val width = pixels.first().size
+    private val height = pixels.size
+
     private fun mix(a: Int, b: Int, weight: Int): Int {
         fun channel(shift: Int) = (((a shr shift and 255) * (256 - weight) +
             (b shr shift and 255) * weight) shr 8) shl shift
@@ -48,12 +56,11 @@ private class VideoQuadrant(val index: Int, val linear: Boolean) {
     }
 
     fun expected(x: Int, y: Int): Int {
-        val w = if (wide) 282 else 281
-        if (!linear) return pixels[y * height / 609][x * width / w]
+        if (!linear) return pixels[y * height / h][x * width / w]
         fun position(i: Int, input: Int, output: Int) =
             (((2 * i + 1) * input - output) * 128 / output).coerceIn(0, (input - 1) * 256)
         val px = position(x, width, w)
-        val py = position(y, height, 609)
+        val py = position(y, height, h)
         val u = px / 256
         val v = py / 256
         fun vertical(i: Int) = mix(pixels[v][i], pixels[minOf(v + 1, height - 1)][i], py % 256)
@@ -65,7 +72,7 @@ private fun captureVideo(frame: SharedScanout, linear: Boolean): Bitmap {
     check(frame.width == 563 && frame.height == 1218)
     val bitmap = Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888)
     check(frame.copyPanel(bitmap, 6)) { "视频图层提交序号异常，实际为 ${frame.sequence()}。" }
-    val images = Array(4) { VideoQuadrant(it, linear) }
+    val images = Array(4) { VideoQuadrant(it, linear).image }
     val row = IntArray(frame.width)
     var peak = 0
     for (y in 0 until frame.height) {

@@ -431,6 +431,8 @@ static BOOL playSample(IOSurfaceRef image, IOSurfaceRef overlay, unsigned frame)
     return ok;
 }
 
+#include "dual_playback.h"
+
 static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay, VideoFrames *video)
 {
     int32_t w, h;
@@ -713,6 +715,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         IOSurfaceRef layer = strstr(arguments, "hk_video_play=1") ? overlay.iosurface : NULL;
         if (!checkVideoColor(queue, video) || !checkAvc(queue, video) ||
             !checkAvcSamples(queue, video, layer) || !checkAvcVT(queue, video)) return NO;
+        if (strstr(arguments, "hk_video_dual=1") && !checkDualPlayback(queue, video)) return NO;
     }
     if (exporting) {
         id<MTLCommandBuffer> blocked = [queue commandBuffer];

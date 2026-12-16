@@ -101,7 +101,7 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
             return host.count { it == completed } == 1 && host.indexOf(completed) > host.indexOfFirst(deferred::matches)
         }
 
-        fun verifiedSessions(lines: List<String>, host: List<String>): Boolean {
+        fun verifiedSessions(lines: List<String>, host: List<String>, dualPlayback: Boolean = false): Boolean {
             val event = Regex("""reims vm (opened|closed) slot=(\d+) client=(\d+)""")
             val sessions = lines.mapNotNull { event.matchEntire(it)?.groupValues }
             val clients = sessions.filter { it[1] == "opened" }.map { it[3] }
@@ -132,6 +132,16 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                     if (!records.hasNext() || records.next() != "reims AVC frame pts=$tag bytes=25344") return false
                 }
                 if (!records.hasNext() || records.next() != "reims AVC closed") return false
+            }
+            if (dualPlayback) {
+                val peer = Regex("""reims AVC peer decoder=\S+ size=176x96""")
+                if (!records.hasNext() || !decoder.matches(records.next()) ||
+                    !records.hasNext() || !peer.matches(records.next())) return false
+                fun frame(pts: Int, lane: String = "") = "reims AVC ${lane}frame pts=$pts bytes=25344"
+                val interleaved = listOf(frame(10000), frame(20000, "peer "), frame(70000, "peer "),
+                    frame(50000), frame(90000), frame(120000, "peer "), frame(130000),
+                    "reims AVC peer closed", frame(170000), frame(210000), "reims AVC closed")
+                for (entry in interleaved) if (!records.hasNext() || records.next() != entry) return false
             }
             if (records.hasNext()) return false
             val expected = listOf("reims vm opened slot=0 client=$parent", "reims vm opened slot=1 client=$abrupt",

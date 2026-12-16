@@ -368,7 +368,8 @@ public:
 	void presenter(void);
 	static void presenterMain(void * self, wait_result_t result);
 	void reportFrameTimes(void);
-	void drawLayer(MiniIOSurface * s, const int32_t * src, const int32_t * dst, bool trackBands = false, bool over = false);
+	void drawLayer(MiniIOSurface * s, const int32_t * src, const int32_t * dst, bool trackBands = false, bool over = false,
+	    const int32_t *cover = nullptr);
 	void drawRow(const struct RowJob *job, int32_t y, uint32_t *to, uint32_t *blendRow);
 	void drawRows(const struct RowJob * job, int32_t y0, int32_t y1, uint32_t * blendRow, unsigned worker);
 	static void helperMain(void * self, wait_result_t result);
@@ -703,6 +704,7 @@ sample_at(int64_t i, int64_t in, int64_t out)
  */
 struct RowJob {
 	MiniVideoFrame  video;
+	const int32_t * cover;
 	const uint8_t * pixels;
 	uint32_t        stride;
 	int32_t         sx, sy, sw, sh, px0, py0, px1, py1, cx0, cx1;
@@ -841,8 +843,15 @@ IOMobileFramebuffer::drawRows(const RowJob *job, int32_t y0, int32_t y1, uint32_
 {
 	if (y0 < 0) y0 = 0;
 	if (y1 > (int32_t)fPanelHeight) y1 = (int32_t)fPanelHeight;
-	if (job->video.luma && !job->filter && (job->sw < job->px1 - job->px0 || job->sh < job->py1 - job->py0)) {
-		job->video.nearestRows(*job, fColumn, fBase, fRowBytes, y0, y1);
+	if (job->video.luma) {
+		MiniVideoFrame::visibleRows(*job, job->cover, y0, y1, [&](const RowJob &part, int32_t first, int32_t end) {
+			if (!part.filter && (part.sw < part.px1 - part.px0 || part.sh < part.py1 - part.py0)) {
+				part.video.nearestRows(part, fColumn, fBase, fRowBytes, first, end);
+			} else {
+				for (int32_t y = first; y < end; y++)
+					drawRow(&part, y, (uint32_t *)(fBase + (size_t)y * fRowBytes), blendRow);
+			}
+		});
 		return;
 	}
 	if (!job->trackBands) {
@@ -913,7 +922,8 @@ IOMobileFramebuffer::helperMain(void * self, wait_result_t result __unused)
  * step, bilinear (or nearest neighbour: fb_filter=0).
  */
 void
-IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int32_t * dst, bool trackBands, bool over)
+IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int32_t * dst, bool trackBands, bool over,
+    const int32_t *cover)
 {
 	int32_t sx = src[0], sy = src[1], sw = src[2], sh = src[3];
 	int32_t dx = dst[0], dy = dst[1], dw = dst[2], dh = dst[3];
@@ -996,6 +1006,7 @@ IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int
 	job.filter = filter;
 	job.trackBands = trackBands;
 	job.over = over;
+	job.cover = cover;
 	job.unscaled = px1 - px0 == sw && py1 - py0 == sh && px0 >= 0 && (uint32_t) px1 <= fPanelWidth;
 	job.half = !filter && !fDiff && px0 == cx0 && px1 == cx1 &&
 	    sw == 2 * (px1 - px0) - 1 && sh == 2 * (py1 - py0);
@@ -1654,7 +1665,17 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 		}
 		for (unsigned i = 0; i < SWAP_LAYERS; i++) {
 			const auto &l = scene.layers[i];
-			if (l.surface) drawLayer(fApkSurface[i], l.source, fApkDest[i], false, i != 0);
+			if (!l.surface) continue;
+			const int32_t *cover = nullptr;
+			if (fApkSurface[i]->info.planeCount) {
+				for (unsigned j = i + 1; j < SWAP_LAYERS; ++j) {
+					if (scene.layers[j].surface && fApkSurface[j]->info.planeCount) {
+						cover = scene.layers[j].destination;
+						break;
+					}
+				}
+			}
+			drawLayer(fApkSurface[i], l.source, fApkDest[i], false, i != 0, cover);
 		}
 	}
 	if (layered && !directScene) {

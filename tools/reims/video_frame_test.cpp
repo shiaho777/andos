@@ -67,19 +67,32 @@ static void verify(bool wide, bool full, bool subX, bool subY)
             } region = {1, 4, -1, height, 2, 13};
             const uint32_t columns[] = {99, 99, 1, 1, 2, 2, 2, 2, 4, 4, 5, 6, 6};
             const int stride = 17;
-            std::vector<uint32_t> panel(height * stride, 0x12345678);
-            auto draw = [&](int start, int end) {
-                frame.nearestRows(region, columns, (uint8_t *)panel.data(), stride * 4, start, end);
+            const int32_t covers[][4] = {
+                {4, 1, 6, 4}, {3, -1, 9, 3}, {-5, 1, 10, height}, {8, 0, 8, height},
+                {2, 0, 11, height}, {-1, -2, 17, height + 4}, {0, 0, 2, 3}, {3, height, 7, 2},
+                {4, 3, 1, 1}, {5, 1, 3, height - 1}
             };
-            draw(height / 2, height);
-            draw(0, height / 2);
-            for (int v = 0; v < height; v++) {
-                unsigned source = 1 + (v + 1) * 4 / (height + 1);
-                for (int u = 0; u < stride; u++) {
-                    auto expected = u >= 2 && u < 13 ? frame.pixel(columns[u], source) : 0x12345678;
-                    assert(panel[v * stride + u] == expected);
+            auto verifyPanel = [&](const int32_t *cover) {
+                std::vector<uint32_t> panel(height * stride, 0x12345678);
+                auto draw = [&](const auto &part, int start, int end) {
+                    assert(part.cx0 >= 2 && part.cx0 < part.cx1 && part.cx1 <= 13);
+                    assert(start >= 0 && start < end && end <= height);
+                    frame.nearestRows(part, columns, (uint8_t *)panel.data(), stride * 4, start, end);
+                };
+                MiniVideoFrame::visibleRows(region, cover, height / 2, height, draw);
+                MiniVideoFrame::visibleRows(region, cover, 0, height / 2, draw);
+                for (int v = 0; v < height; v++) {
+                    unsigned source = 1 + (v + 1) * 4 / (height + 1);
+                    for (int u = 0; u < stride; u++) {
+                        bool hidden = cover && u >= cover[0] && u < cover[0] + cover[2] &&
+                                      v >= cover[1] && v < cover[1] + cover[3];
+                        auto expected = !hidden && u >= 2 && u < 13 ? frame.pixel(columns[u], source) : 0x12345678;
+                        assert(panel[v * stride + u] == expected);
+                    }
                 }
-            }
+            };
+            verifyPanel(nullptr);
+            for (const auto &cover : covers) verifyPanel(cover);
         }
     }
 }
@@ -90,5 +103,5 @@ int main()
     for (bool wide : {true, false})
         for (bool full : {true, false})
             for (auto layout : {0, 1, 2}) verify(wide, full, layout != 0, layout == 2);
-    puts("Video plane bounds, odd edges, padded strides, split row scaling and 12 sample layouts passed");
+    puts("Video plane bounds, odd edges, padded strides, split row scaling, opaque occlusion and 12 sample layouts passed");
 }
