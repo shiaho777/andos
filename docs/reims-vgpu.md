@@ -230,7 +230,7 @@ reims: child video-full exited
 reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes
 reims: IOSurface partial blits, peer pixels and padding verified
 reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes
-reims: IOSurface 96 YCbCr and code textures verified across 24576 reads and samples
+reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples
 reims: probe finished
 reims: session limit 8 verified
 reims: session reopen and zero fill verified
@@ -304,9 +304,22 @@ GPU 等待共享事件期间，两个只使用 CPU 的子进程通过 Mach 端�
 | 4:4:4 | 8 | `444v` | `444f` | 503 | 542 |
 | 4:4:4 | 10 | `x444` | `xf44` | 507 | 545 |
 
-[颜色自检](../tools/reims/video_color_test.h)用 12 种 IOSurface 像素格式和 4 种矩阵设置生成 48 张 16 × 8 图像。每张图像依次绑定两种视图，对所有像素执行整数坐标读取和像素中心的归一化最近邻采样，共 24,576 个四通道结果。CPU 按每个降采样方向 3 比 1 的权重重建色度，边缘坐标取最近的有效值。RGB 转换结果按 1/2048 的量化步长精确比较，原始分量允许的绝对误差为 0.000002。
+[线性采样补丁](../tools/reims/video-plane-linear.patch)用于两个过滤器均为线性、未启用 mip 过滤且各向同性的采样器。位置按亮度平面大小换算到像素坐标，每轴的小数权重四舍五入到 1/256。转换器先重建四个相邻像素各自的色度并执行颜色转换，再混合四个结果。这能保留单个像素的颜色截断效果。如果两次取样落到同一边缘像素，该轴只保留一次取样的权重。
 
-10 位分量存放在 16 位字的高 10 位。测试只覆盖表内格式的读取，未验证打包的 10 位格式、sRGB 视图、线性采样或视频解码。
+每个像素的二维整数权重为两个方向的权重之积，四项合计 65,536。RGB 视图以 2,048 为满量程，每项乘积右移 7 位后求和，再四舍五入除以 512。8 位和 10 位原始分量视图分别以 4,080 和 4,092 为满量程，每项乘积右移 4 位后求和，再四舍五入除以 4,096。最后将结果归一化。未启用线性过滤的最近邻采样仍直接读取目标像素。混合过滤、各向异性和 mip 过滤仍沿用原路径。
+
+[颜色自检](../tools/reims/video_color_test.h)用 12 种 IOSurface 像素格式和 4 种矩阵设置生成 48 张 16 × 8 图像。每张图像依次绑定两种视图，对所有像素执行整数坐标读取、最近邻采样和两次线性采样，共 49,152 个四通道结果。[着色器](../tools/reims/video.metal)使用小数坐标覆盖半步舍入和图像边界。编译期采样器使用边缘钳位，运行时采样器使用零边界并加上 (1, −1) 像素偏移。原始分量视图在零边界模式仍钳位到边缘。RGB 结果精确比较，原始分量允许的绝对误差为 0.000002。
+
+在 Apple Silicon 上可以从仓库根目录运行[原生 Metal 对照](../tools/reims/video_native.m)。原生程序和 iOS 自检使用相同的着色器和 CPU 计算公式。macOS 显式提供两个平面的行跨度和偏移，iOS 由内核根据像素格式推导布局。
+
+```sh
+work=$(mktemp -d)
+xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Metal -framework IOSurface \
+  tools/reims/video_native.m -o "$work/video-native"
+"$work/video-native" tools/reims/video.metal
+```
+
+10 位分量存放在 16 位字的高 10 位。上述验证不覆盖打包的 10 位格式、sRGB 视图或视频解码。
 
 ## 双图层显示
 

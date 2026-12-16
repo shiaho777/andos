@@ -484,7 +484,15 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     if (!mode && (!checkRGB444(queue, library) || !checkXRFetch(queue, library))) return NO;
 #endif
     if (!mode && !checkQueueWait(queue, texture)) return NO;
-    if (!mode && !checkVideoColor(queue)) return NO;
+    if (!mode) {
+        NSURL *videoURL = [NSURL fileURLWithPath:@"/redwood/lib/video.metallib"];
+        id<MTLLibrary> video = [metal newLibraryWithURL:videoURL error:&error];
+        if (!video) {
+            printf("reims: video library failed %s\n", error.description.UTF8String ?: "unknown");
+            return NO;
+        }
+        if (!checkVideoColor(queue, video)) return NO;
+    }
     if (exporting) {
         id<MTLCommandBuffer> blocked = [queue commandBuffer];
         [blocked encodeWaitForEvent:event value:19];

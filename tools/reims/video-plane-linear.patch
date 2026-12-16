@@ -1,0 +1,207 @@
+diff --git a/crates/metal2vulkan/src/lower/sampler/bicubic.rs b/crates/metal2vulkan/src/lower/sampler/bicubic.rs
+--- a/crates/metal2vulkan/src/lower/sampler/bicubic.rs
++++ b/crates/metal2vulkan/src/lower/sampler/bicubic.rs
+@@ -529,2 +529,11 @@ pub(super) fn quantize(
+
++pub(crate) fn linear_position(
++    fb: &mut FunctionBuilder<'_>,
++    x: SValue,
++) -> BResult<(SValue, SValue)> {
++    let t = Tys::new(fb)?;
++    let (base, k) = quantize(fb, &t, x, None)?;
++    Ok((fb.convert(ConvOp::ConvertSToF, base, t.f32_)?, k))
++}
++
+ /// The index of tap `i + d` on `axis` under `address`, as `uint` within the level, and for a
+diff --git a/crates/metal2vulkan/src/lower/sampler/planes.rs b/crates/metal2vulkan/src/lower/sampler/planes.rs
+--- a/crates/metal2vulkan/src/lower/sampler/planes.rs
++++ b/crates/metal2vulkan/src/lower/sampler/planes.rs
+@@ -151,2 +151,3 @@ fn sampler_flags(
+                 nearest: Flag::Known(w & SamplerWord::LINEAR == 0),
++                bilinear: Flag::Known(w & SamplerWord::LINEAR_FILTER == SamplerWord::LINEAR),
+                 axes: [axis(fb, s_shift)?, axis(fb, t_shift)?],
+@@ -187,2 +188,5 @@ fn sampler_flags(
+             let nearest = among(fb, filter, &[0])?;
++            let mask = k(fb, SamplerWord::LINEAR_FILTER)?;
++            let state = fb.binary(BinOp::BitwiseAnd, w, mask)?;
++            let bilinear = among(fb, state, &[SamplerWord::LINEAR])?;
+             let axes = [axis(fb, s_shift)?, axis(fb, t_shift)?];
+@@ -191,2 +195,3 @@ fn sampler_flags(
+                 nearest,
++                bilinear,
+                 axes,
+diff --git a/crates/metal2vulkan/src/lower/sampler/select.rs b/crates/metal2vulkan/src/lower/sampler/select.rs
+--- a/crates/metal2vulkan/src/lower/sampler/select.rs
++++ b/crates/metal2vulkan/src/lower/sampler/select.rs
+@@ -1774,7 +1774,8 @@ fn select_one(
+             SampleOp::Sample { dref: None, .. } => {
+-                let nearest = match sampler {
++                let per_texel = match sampler {
+                     SamplerArg::Static(SamplerRef::Constexpr(words), _) => {
+-                        let state = super::state_of(words)?;
+-                        let linear = crate::air::abi::Filter::Linear;
+-                        state.min_filter != linear && state.mag_filter != linear
++                        use crate::metal::sampler::SamplerWord;
++                        let word = super::constexpr::word(words)?.0;
++                        word & SamplerWord::LINEAR == 0
++                            || word & SamplerWord::LINEAR_FILTER == SamplerWord::LINEAR
+                     }
+@@ -1782,3 +1783,3 @@ fn select_one(
+                 };
+-                if !nearest {
++                if !per_texel {
+                     cx.precision.insert(PrecisionNote::PlaneSampleConversion);
+diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulkan/src/lower/texture/planes.rs
+--- a/crates/metal2vulkan/src/lower/texture/planes.rs
++++ b/crates/metal2vulkan/src/lower/texture/planes.rs
+@@ -309,2 +309,3 @@ pub(crate) struct SamplerFlags {
+     pub(crate) nearest: Flag,
++    pub(crate) bilinear: Flag,
+     pub(crate) axes: [Axis; 2],
+@@ -1271,2 +1272,13 @@ pub(crate) fn gathered(
+     flags: SamplerFlags,
++) -> BResult<SValue> {
++    four_taps(fb, held, planes, (coord, ops), Some(component), flags)
++}
++
++fn four_taps(
++    fb: &mut FunctionBuilder<'_>,
++    held: &Held,
++    planes: Planes,
++    (coord, ops): (SValue, ImageOperands),
++    component: Option<u32>,
++    flags: SamplerFlags,
+ ) -> BResult<SValue> {
+@@ -1287,28 +1299,41 @@ pub(crate) fn gathered(
+     let [s_axis, t_axis] = flags.axes;
+-    let along =
+-        |fb: &mut FunctionBuilder<'_>, axis: Axis, lane: u32| -> BResult<[(SValue, Flag); 2]> {
+-            let c = fb.composite_extract(coord, &[lane])?;
+-            let n = fb.composite_extract(size, &[lane])?;
+-            let nf = fb.composite_extract(luma_size, &[lane])?;
+-            let class = class(fb, axis, (subsampled, codes_read))?;
+-            let t = fb.binary(BinOp::FMul, c, nf)?;
++    let along = |fb: &mut FunctionBuilder<'_>,
++                 axis: Axis,
++                 lane: u32|
++     -> BResult<([(SValue, Flag); 2], SValue)> {
++        let c = fb.composite_extract(coord, &[lane])?;
++        let n = fb.composite_extract(size, &[lane])?;
++        let nf = fb.composite_extract(luma_size, &[lane])?;
++        let class = class(fb, axis, (subsampled, codes_read))?;
++        let t = fb.binary_no_contraction(BinOp::FMul, c, nf)?;
++        let (i0, fraction) = if component.is_some() {
+             let t = fb.binary(BinOp::FSub, t, half)?;
+-            let i0 = fb.glsl(GlslOp::Floor, &[t])?;
+-            let i0 = match offset {
+-                None => i0,
+-                Some(offset) => {
+-                    let o = fb.composite_extract(offset, &[lane])?;
+-                    fb.binary(BinOp::FAdd, i0, o)?
+-                }
+-            };
+-            let i1 = fb.binary(BinOp::FAdd, i0, one)?;
+-            Ok([
+-                texel_index(fb, (axis, class), i0, (n, nf))?,
+-                texel_index(fb, (axis, class), i1, (n, nf))?,
+-            ])
++            (fb.glsl(GlslOp::Floor, &[t])?, zero)
++        } else {
++            crate::lower::sampler::bicubic::linear_position(fb, t)?
++        };
++        let i0 = match offset {
++            None => i0,
++            Some(offset) => {
++                let o = fb.composite_extract(offset, &[lane])?;
++                fb.binary(BinOp::FAdd, i0, o)?
++            }
+         };
+-    let [s0, s1] = along(fb, s_axis, 0)?;
+-    let [t0, t1] = along(fb, t_axis, 1)?;
++        let i1 = fb.binary(BinOp::FAdd, i0, one)?;
++        let a = texel_index(fb, (axis, class), i0, (n, nf))?;
++        let b = texel_index(fb, (axis, class), i1, (n, nf))?;
++        if component.is_some() {
++            return Ok(([a, b], zero));
++        }
++        let same = fb.binary(BinOp::IEqual, a.0, b.0)?;
++        let inside = a.1.or(fb, b.1)?.not(fb)?;
++        let outside = a.1.and(fb, b.1)?;
++        let merged = inside.and(fb, Flag::Read(same))?.or(fb, outside)?;
++        let fraction = either(fb, merged, 1, |_| Ok(zero), |_| Ok(fraction))?;
++        Ok(([a, b], fraction))
++    };
++    let ([s0, s1], x) = along(fb, s_axis, 0)?;
++    let ([t0, t1], y) = along(fb, t_axis, 1)?;
+     let k = pick_f(fb, flags.white, 1.0, 0.0)?;
+-    let mut lanes_out = Vec::with_capacity(4);
++    let mut taps = Vec::with_capacity(4);
+     for ((x, x_out), (y, y_out)) in [(s0, t1), (s1, t1), (s1, t0), (s0, t0)] {
+@@ -1317,5 +1342,45 @@ pub(crate) fn gathered(
+         let v = texel_or_border(fb, held, planes, (at, outside), k)?;
+-        lanes_out.push(fb.composite_extract(v, &[component])?);
++        taps.push(match component {
++            Some(lane) => fb.composite_extract(v, &[lane])?,
++            None => v,
++        });
++    }
++    if component.is_some() {
++        return fb.composite_construct(fv4, &taps);
+     }
+-    fb.composite_construct(fv4, &lanes_out)
++    let unit = ku(fb, 256)?;
++    let left = fb.binary(BinOp::ISub, unit, x)?;
++    let top = fb.binary(BinOp::ISub, unit, y)?;
++    let eight = held.eight(fb, reads_codes)?;
++    let grid = either(
++        fb,
++        codes_read,
++        1,
++        |fb| pick_f(fb, eight, 4080.0, 4092.0),
++        |fb| lanes(fb, f, &[u64::from(2048.0f32.to_bits())]),
++    )?;
++    let grid = splat(fb, grid, 4)?;
++    let shift = pick(fb, codes_read, 4, 7)?;
++    let shift = splat(fb, shift, 4)?;
++    let rounding = pick(fb, codes_read, 2048, 256)?;
++    let mut sum = splat(fb, rounding, 4)?;
++    let uv4 = fb.module().ty(SType::Vector { elem: u, len: 4 })?;
++    for (tap, (a, b)) in taps
++        .into_iter()
++        .zip([(left, y), (x, y), (x, top), (left, top)])
++    {
++        let scaled = fb.binary(BinOp::FMul, tap, grid)?;
++        let rounded = fb.glsl(GlslOp::RoundEven, &[scaled])?;
++        let code = fb.convert(ConvOp::ConvertFToU, rounded, uv4)?;
++        let weight = fb.binary(BinOp::IMul, a, b)?;
++        let weight = splat(fb, weight, 4)?;
++        let term = fb.binary(BinOp::IMul, code, weight)?;
++        let term = fb.binary(BinOp::ShiftRightLogical, term, shift)?;
++        sum = fb.binary(BinOp::IAdd, sum, term)?;
++    }
++    let bits = pick(fb, codes_read, 12, 9)?;
++    let bits = splat(fb, bits, 4)?;
++    let step = fb.binary(BinOp::ShiftRightLogical, sum, bits)?;
++    let step = fb.convert(ConvOp::ConvertUToF, step, fv4)?;
++    fb.binary(BinOp::FDiv, step, grid)
+ }
+@@ -1336,2 +1401,19 @@ pub(crate) fn sampled(
+     native: SValue,
++) -> BResult<SValue> {
++    either(
++        fb,
++        flags.bilinear,
++        4,
++        |fb| four_taps(fb, held, planes, (coord, ops), None, flags),
++        |fb| other_sample(fb, held, planes, (coord, ops), flags, native),
++    )
++}
++
++fn other_sample(
++    fb: &mut FunctionBuilder<'_>,
++    held: &Held,
++    planes: Planes,
++    (coord, ops): (SValue, ImageOperands),
++    flags: SamplerFlags,
++    native: SValue,
+ ) -> BResult<SValue> {

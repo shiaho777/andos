@@ -1,6 +1,6 @@
 #include <math.h>
 
-enum { ColorWidth = 16, ColorHeight = 8, ColorStride = ColorWidth * ColorHeight * 8 };
+enum { ColorWidth = 16, ColorHeight = 8, ColorStride = ColorWidth * ColorHeight * 16 };
 
 typedef struct {
     uint32_t surface[2];
@@ -66,7 +66,7 @@ static int colorChroma(ColorLayout layout, int x, int y, int channel)
             3 * colorCode(layout, a, d, channel) + colorCode(layout, c, d, channel) + 8) >> 4;
 }
 
-static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, unsigned matrix, unsigned raw)
+static void colorTexel(ColorLayout layout, unsigned full, unsigned matrix, unsigned raw, int x, int y, int *rgb)
 {
     static const int factors[2][3][3][2] = {
         {{{-9, 13123}, {-3218, -6686}, {16591, 9}},
@@ -78,23 +78,66 @@ static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, 
     };
     const int (*coeff)[2] = factors[full][matrix ? matrix - 1 : 0];
     int limit = layout.wide ? 1023 : 255, shift = layout.wide ? 0 : 2;
+    int luma = colorCode(layout, x, y, 0);
+    int cb = colorChroma(layout, x, y, 1), cr = colorChroma(layout, x, y, 2);
+    if (raw) {
+        rgb[0] = cr;
+        rgb[1] = luma;
+        rgb[2] = cb;
+        return;
+    }
+    int l = full ? 256 * ((32768 * luma + limit / 2) / limit) : 9576 * ((luma << shift) - 64);
+    int b = (cb << shift) - 512, r = (cr << shift) - 512;
+    for (int k = 0; k < 3; ++k) {
+        int v = (l + coeff[k][0] * b + coeff[k][1] * r + 2048) >> 12;
+        rgb[k] = MAX(0, MIN(2048, v));
+    }
+}
+
+static void colorLinear(ColorLayout layout, unsigned full, unsigned matrix, unsigned raw,
+                        int x, int y, BOOL border, float *expected)
+{
+    int s = x * 293 + y * 31 - 321 + (border ? 256 : 0);
+    int t = y * 307 + x * 13 - 241 - (border ? 256 : 0);
+    int left = s >> 8, top = t >> 8;
+    int fx = s & 255, fy = t & 255;
+    if (!border || raw) {
+        if (left < 0 || left >= ColorWidth - 1) fx = 0;
+        if (top < 0 || top >= ColorHeight - 1) fy = 0;
+    }
+    int sum[3] = {};
+    int shift = raw ? (layout.wide ? 2 : 0) : 7;
+    int scale = raw ? (layout.wide ? 1023 : 255) : 2048;
+    for (int i = 0; i < 4; ++i) {
+        int u = left + (i & 1), v = top + (i >> 1);
+        if (border && !raw && (u < 0 || u >= ColorWidth || v < 0 || v >= ColorHeight)) continue;
+        int weight = ((i & 1) ? fx : 256 - fx) * ((i & 2) ? fy : 256 - fy);
+        int rgb[3];
+        colorTexel(layout, full, matrix, raw, MAX(0, MIN(ColorWidth - 1, u)), MAX(0, MIN(ColorHeight - 1, v)), rgb);
+        for (int k = 0; k < 3; ++k) sum[k] += (rgb[k] * weight) >> shift;
+    }
+    int divisor = raw ? 4096 : 512;
+    int steps = raw ? (layout.wide ? 4 : 16) : 1;
+    for (int k = 0; k < 3; ++k)
+        expected[k] = (float)((sum[k] + divisor / 2) / divisor) / (scale * steps);
+    expected[3] = 1;
+}
+
+static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, unsigned matrix, unsigned raw)
+{
+    int scale = raw ? (layout.wide ? 1023 : 255) : 2048;
     for (int y = 0; y < ColorHeight; ++y) {
         for (int x = 0; x < ColorWidth; ++x) {
-            int luma = colorCode(layout, x, y, 0);
-            int cb = colorChroma(layout, x, y, 1), cr = colorChroma(layout, x, y, 2);
-            float expected[] = {(float)cr / limit, (float)luma / limit, (float)cb / limit, 1};
-            if (!raw) {
-                int l = full ? 256 * ((32768 * luma + limit / 2) / limit) : 9576 * ((luma << shift) - 64);
-                int b = (cb << shift) - 512, r = (cr << shift) - 512;
-                for (int k = 0; k < 3; ++k) {
-                    int v = (l + coeff[k][0] * b + coeff[k][1] * r + 2048) >> 12;
-                    expected[k] = MAX(0, MIN(2048, v)) / 2048.0f;
-                }
-            }
-            for (int i = 0; i < 8; ++i) {
-                if (!(fabsf(*pixels - expected[i % 4]) <= (raw ? 0.000002f : 0.0f))) {
+            int rgb[3];
+            colorTexel(layout, full, matrix, raw, x, y, rgb);
+            float expected[16];
+            for (int i = 0; i < 8; ++i) expected[i] = i % 4 == 3 ? 1 : (float)rgb[i % 4] / scale;
+            colorLinear(layout, full, matrix, raw, x, y, NO, expected + 8);
+            colorLinear(layout, full, matrix, raw, x, y, YES, expected + 12);
+            for (int i = 0; i < 16; ++i) {
+                if (!(fabsf(*pixels - expected[i]) <= (raw ? 0.000002f : 0.0f))) {
                     printf("reims: IOSurface %08x view %u matrix %u at %d,%d component %d expected %.8f got %.8f\n",
-                           layout.surface[full], layout.view[raw], matrix, x, y, i, expected[i % 4], *pixels);
+                           layout.surface[full], layout.view[raw], matrix, x, y, i, expected[i], *pixels);
                     return NO;
                 }
                 ++pixels;
@@ -104,22 +147,24 @@ static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, 
     return YES;
 }
 
-static BOOL checkVideoColor(id<MTLCommandQueue> queue)
+static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
 {
     CFStringRef matrices[] = {NULL, CFSTR("ITU_R_601_4"), CFSTR("ITU_R_709_2"), CFSTR("ITU_R_2020")};
     enum { Layouts = sizeof(colorLayouts) / sizeof(ColorLayout), Views = Layouts * 2 * 4 * 2 };
     NSError *error = nil;
-    NSURL *url = [NSURL fileURLWithPath:@"/redwood/lib/video.metallib"];
-    id<MTLLibrary> library = [queue.device newLibraryWithURL:url error:&error];
     id<MTLFunction> function = [library newFunctionWithName:@"hakios_video"];
     if (!function) {
-        printf("reims: video library failed %s\n", error.description.UTF8String ?: "missing hakios_video");
+        printf("reims: missing hakios_video\n");
         return NO;
     }
     id<MTLComputePipelineState> pipeline = [queue.device newComputePipelineStateWithFunction:function error:&error];
     id<MTLBuffer> output = [queue.device newBufferWithLength:Views * ColorStride * sizeof(float)
                                                     options:MTLResourceStorageModeShared];
-    if (!pipeline || !output.contents) {
+    MTLSamplerDescriptor *sampler = [MTLSamplerDescriptor new];
+    sampler.minFilter = sampler.magFilter = MTLSamplerMinMagFilterLinear;
+    sampler.sAddressMode = sampler.tAddressMode = MTLSamplerAddressModeClampToZero;
+    id<MTLSamplerState> border = [queue.device newSamplerStateWithDescriptor:sampler];
+    if (!pipeline || !output.contents || !border) {
         printf("reims: video pipeline failed %s\n", error.description.UTF8String ?: "unknown");
         return NO;
     }
@@ -127,15 +172,29 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue)
     id<MTLCommandBuffer> command = [queue commandBuffer];
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
     [encoder setComputePipelineState:pipeline];
+    [encoder setSamplerState:border atIndex:0];
     for (unsigned slot = 0; slot < Views; slot += 2) {
         ColorLayout layout = colorLayouts[slot / 16];
         unsigned full = (slot / 8) % 2, matrix = (slot / 2) % 4;
         IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+#if TARGET_OS_OSX
+            (__bridge NSString *)kIOSurfacePlaneInfo: @[
+                @{@"IOSurfacePlaneWidth": @(ColorWidth), @"IOSurfacePlaneHeight": @(ColorHeight),
+                  @"IOSurfacePlaneBytesPerElement": @(1u << layout.wide), @"IOSurfacePlaneBytesPerRow": @64,
+                  @"IOSurfacePlaneOffset": @0, @"IOSurfacePlaneSize": @(64 * ColorHeight)},
+                @{@"IOSurfacePlaneWidth": @(ColorWidth / layout.dx), @"IOSurfacePlaneHeight": @(ColorHeight / layout.dy),
+                  @"IOSurfacePlaneBytesPerElement": @(2u << layout.wide), @"IOSurfacePlaneBytesPerRow": @64,
+                  @"IOSurfacePlaneOffset": @(64 * ColorHeight), @"IOSurfacePlaneSize": @(64 * ColorHeight / layout.dy)}
+            ],
+#endif
             (__bridge NSString *)kIOSurfaceWidth: @(ColorWidth),
             (__bridge NSString *)kIOSurfaceHeight: @(ColorHeight),
             (__bridge NSString *)kIOSurfacePixelFormat: @(layout.surface[full])
         });
-        if (!surface) return NO;
+        if (!surface) {
+            [encoder endEncoding];
+            return NO;
+        }
         if (matrix) IOSurfaceSetValue(surface, CFSTR("IOSurfaceYCbCrMatrix"), matrices[matrix]);
         BOOL valid = fillColor(surface, layout);
         for (unsigned raw = 0; raw < 2 && valid; ++raw) {
@@ -153,6 +212,7 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue)
         }
         CFRelease(surface);
         if (!valid) {
+            [encoder endEncoding];
             printf("reims: IOSurface %08x video setup failed at slot %u\n", layout.surface[full], slot);
             return NO;
         }
@@ -163,7 +223,8 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue)
         if (!verifyColor((const float *)output.contents + slot * ColorStride, colorLayouts[slot / 16],
                          (slot / 8) % 2, (slot / 2) % 4, slot % 2)) return NO;
     }
-    printf("reims: IOSurface %u YCbCr and code textures verified across %u reads and samples\n",
-           Views, Views * ColorWidth * ColorHeight * 2);
+    unsigned count = Views * ColorWidth * ColorHeight;
+    printf("reims: IOSurface %u YCbCr and code textures verified across %u reads, %u nearest and %u linear samples\n",
+           Views, count, count, count * 2);
     return YES;
 }

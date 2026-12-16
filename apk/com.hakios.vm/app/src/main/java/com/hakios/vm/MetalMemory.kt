@@ -76,7 +76,7 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                 "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes",
                 "reims: IOSurface partial blits, peer pixels and padding verified",
                 "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes",
-                "reims: IOSurface 96 YCbCr and code textures verified across 24576 reads and samples")
+                "reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples")
 
         fun verifiedDeferredClose(host: List<String>, abrupt: String): Boolean {
             if (host.any { "its close was answered" in it || "close notification failed" in it }) return false

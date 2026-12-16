@@ -176,7 +176,7 @@ class MetalMemoryTest {
         val waiting = "reims: two commands waiting before cross-queue signal"
         val peer = "reims: child patch exited"
         val video = "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes"
-        val color = "reims: IOSurface 96 YCbCr and code textures verified across 24576 reads and samples"
+        val color = "reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples"
         val full = "reims: child video-full exited"
         val patched = "reims: IOSurface partial blits, peer pixels and padding verified"
         val resumed = "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes"
@@ -198,6 +198,7 @@ class MetalMemoryTest {
         assertFalse(MetalMemory.verified(records + video))
         assertFalse(MetalMemory.verified(records - color))
         assertFalse(MetalMemory.verified(records + color))
+        assertFalse(MetalMemory.verified(records.map { it.replace("24576 linear", "12288 linear") }))
         assertFalse(MetalMemory.verified(records.map { if (it == color) video else if (it == video) color else it }))
         assertFalse(MetalMemory.verified(records + patched))
         assertFalse(MetalMemory.verified(records - peer + peer))

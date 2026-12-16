@@ -560,7 +560,7 @@ def verify_android(out, pipelines=False):
             "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes",
             "reims: IOSurface partial blits, peer pixels and padding verified",
             "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes",
-            "reims: IOSurface 96 YCbCr and code textures verified across 24576 reads and samples"]:
+            "reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples"]:
         raise RuntimeError(f"Unexpected IOSurface readback {frames}, see {out}")
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+) queue=([1-9]\d*)", host)
     sequences = [(0, 1), (1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3), (0, 2), (0, 3)]
