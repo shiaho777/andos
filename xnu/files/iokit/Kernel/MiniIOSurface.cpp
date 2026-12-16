@@ -57,6 +57,8 @@ enum {
 	kSurfaceMethodSetIndexedTimestamp = 33,
 	kSurfaceMethodLookupFromPort    = 34,
 	kSurfaceMethodCreatePort        = 35,
+	kSurfaceMethodRegisterListener  = 40,
+	kSurfaceMethodRemoveListener    = 41,
 	kSurfaceMethodDetachModeCode    = 43,
 	kSurfaceMethodSetOwnershipIdentity = 44,
 };
@@ -915,6 +917,11 @@ struct minisurf_client_ref {
 	bool            detached;               /* the client let go of it and will release shortly */
 };
 
+struct minisurf_listener {
+	OSAsyncReference64 reference;
+	struct minisurf_listener * next;
+};
+
 class IOSurfaceRootUserClient : public IOUserClient
 {
 	OSDeclareDefaultStructors(IOSurfaceRootUserClient);
@@ -923,6 +930,8 @@ class IOSurfaceRootUserClient : public IOUserClient
 	struct minisurf_client_ref *    fRefs;
 	uint32_t                        fRefCount;
 	uint32_t                        fRefCapacity;
+	struct minisurf_listener *      fListeners;
+	bool                            fClosed;
 	IOExternalTrap                  fTraps[kSurfaceTrapCount];
 
 	struct minisurf_client_ref * findRef(uint32_t sid, bool detached);
@@ -931,6 +940,8 @@ class IOSurfaceRootUserClient : public IOUserClient
 	IOReturn returnSurface(struct minisurf_client_ref * ref, bool known, IOExternalMethodArguments * args);
 	IOReturn publishSurface(MiniIOSurface * surface, IOExternalMethodArguments * args);
 
+	IOReturn methodListener(IOExternalMethodArguments * args, bool add);
+	void closeListeners(void);
 	IOReturn methodInit(IOExternalMethodArguments * args);
 	IOReturn methodCreate(IOExternalMethodArguments * args);
 	IOReturn methodWrapClientImage(IOExternalMethodArguments * args);
@@ -993,8 +1004,85 @@ IOSurfaceRootUserClient::start(IOService * provider)
 }
 
 IOReturn
+IOSurfaceRootUserClient::methodListener(IOExternalMethodArguments * args, bool add)
+{
+	if (args->scalarInputCount != (add ? 0u : 1u) || args->scalarOutputCount ||
+	    args->structureInputSize || args->structureOutputSize ||
+	    args->structureInputDescriptor || args->structureOutputDescriptor) {
+		return kIOReturnBadArgument;
+	}
+	if (add) {
+		if (!IPC_PORT_VALID(args->asyncWakePort) || args->asyncReferenceCount != kIOAsyncCalloutCount ||
+		    !args->asyncReference || !args->asyncReference[kIOAsyncCalloutFuncIndex]) {
+			return kIOReturnBadArgument;
+		}
+	} else if (args->asyncWakePort || args->asyncReferenceCount) {
+		return kIOReturnBadArgument;
+	}
+	uint64_t key = add ? args->asyncReference[kIOAsyncCalloutRefconIndex] : args->scalarInput[0];
+	if (!key) {
+		return kIOReturnBadArgument;
+	}
+	struct minisurf_listener * entry = add ? IONewZero(struct minisurf_listener, 1) : NULL;
+	if (add && !entry) {
+		return kIOReturnNoMemory;
+	}
+	IOReturn result = kIOReturnSuccess;
+	IOLockLock(gSurfaceLock);
+	struct minisurf_listener ** link = &fListeners;
+	unsigned count = 0;
+	while (*link && (*link)->reference[kIOAsyncCalloutRefconIndex] != key) {
+		link = &(*link)->next;
+		count++;
+	}
+	if (fClosed) {
+		result = kIOReturnNotOpen;
+	} else if (add) {
+		if (*link) {
+			result = kIOReturnExclusiveAccess;
+		} else if (count >= 1024) {
+			result = kIOReturnNoResources;
+		} else {
+			memcpy(entry->reference, args->asyncReference, kIOAsyncCalloutCount * sizeof(uint64_t));
+			*link = entry;
+			entry = NULL;
+		}
+	} else if (*link) {
+		entry = *link;
+		*link = entry->next;
+	} else {
+		result = kIOReturnNotFound;
+	}
+	IOLockUnlock(gSurfaceLock);
+	if (entry) {
+		if (!add) {
+			releaseAsyncReference64(entry->reference);
+		}
+		IODelete(entry, struct minisurf_listener, 1);
+	}
+	return result;
+}
+
+void
+IOSurfaceRootUserClient::closeListeners(void)
+{
+	IOLockLock(gSurfaceLock);
+	fClosed = true;
+	struct minisurf_listener * entry = fListeners;
+	fListeners = NULL;
+	IOLockUnlock(gSurfaceLock);
+	while (entry) {
+		struct minisurf_listener * next = entry->next;
+		releaseAsyncReference64(entry->reference);
+		IODelete(entry, struct minisurf_listener, 1);
+		entry = next;
+	}
+}
+
+IOReturn
 IOSurfaceRootUserClient::clientClose(void)
 {
+	closeListeners();
 	IOLockLock(gSurfaceLock);
 	while (fRefCount != 0) {
 		dropRef(&fRefs[fRefCount - 1]);
@@ -1009,6 +1097,9 @@ IOSurfaceRootUserClient::clientClose(void)
 void
 IOSurfaceRootUserClient::free(void)
 {
+	if (gSurfaceLock) {
+		closeListeners();
+	}
 	if (fRefs != NULL) {
 		if (gSurfaceLock != NULL) {
 			IOLockLock(gSurfaceLock);
@@ -1717,6 +1808,9 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 	IOReturn ret;
 
 	switch (selector) {
+	case kSurfaceMethodRegisterListener:
+	case kSurfaceMethodRemoveListener:
+		return methodListener(args, selector == kSurfaceMethodRegisterListener);
 	case kSurfaceMethodInit:
 		return methodInit(args);
 	case kSurfaceMethodCreate:

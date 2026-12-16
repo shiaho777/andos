@@ -1,11 +1,12 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import "luma_frames.h"
 
 #define LUMA_SERVICE @"com.hakios.luma-renderer"
 
 @protocol LumaRenderer
 - (void)prepare:(void (^)(MTLSharedTextureHandle *, MTLSharedEventHandle *))reply;
-- (void)render:(uint32_t)scene;
+- (void)render:(uint32_t)scene frames:(uint32_t)frames;
 @end
 
 @protocol LumaMachService
@@ -13,4 +14,7 @@
 - (NSXPCConnection *)initWithMachServiceName:(NSString *)name options:(NSXPCConnectionOptions)options;
 @end
 
-BOOL copyLumaFrame(id<MTLDevice> device, uint32_t scene, id<MTLCommandBuffer> buffer, id<MTLTexture> target);
+@interface LumaStream : NSObject
+- (instancetype)initWithScene:(uint32_t)scene frames:(uint32_t)frames;
+- (BOOL)encodeFrame:(uint32_t)frame buffer:(id<MTLCommandBuffer>)buffer target:(id<MTLTexture>)target;
+@end

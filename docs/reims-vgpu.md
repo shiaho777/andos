@@ -246,6 +246,7 @@ reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal p
 reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709
 reims: IOSurface VideoToolbox verified 6 retained frames, 2 synchronous handlers and suppressed output
 reims: probe finished
+reims: listener registration, isolation and port release verified
 reims: session limit 8 verified
 reims: session reopen and zero fill verified
 Verified retained RGBA scanout and premultiplied BGRA overlay across both 1125x2436 frames
@@ -542,15 +543,20 @@ Metal 命令提交后，驱动按队列和序号登记待写入的 IOSurface，�
 
 在上面的命令中把 `--luma` 换成 `--luma-xpc`，另选一个空的输出目录。此模式只在临时启动镜像中加入 [渲染服务](../tools/reims/luma_service.m) 和着色器库。输出的 `Luma.ipa` 不含着色器，依赖该服务。单独安装时请使用普通版 `--luma`。
 
-1. Luma 通过 NSXPC 连接 `com.hakios.luma-renderer`。launchd 按需启动服务。服务把私有纹理的 `MTLSharedTextureHandle` 和初始值为 0 的 `MTLSharedEventHandle` 一起发给应用。
-2. [应用](../tools/reims/luma_client.m)检查纹理标签、设备、格式和尺寸，打开两个句柄并注册事件监听，再请求绘制日落。服务向共享纹理绘制，向 GPU 提交值为 1 的信号，等命令完成后退出。
-3. 连接中断和事件通知的先后顺序不固定。应用收到两者后，在自己的命令缓冲中等待事件值 1，向共享纹理左上角写入星形标记，再复制到 `CAMetalLayer` 的 drawable 并显示。
+1. Luma 通过 NSXPC 连接 `com.hakios.luma-renderer`。launchd 按需启动服务。服务只发送一次私有纹理的 `MTLSharedTextureHandle` 和初始值为 0 的 `MTLSharedEventHandle`。两端在六帧中复用同一张纹理和同一个事件。
+2. [应用](../tools/reims/luma_client.m)检查纹理标签、设备、格式和尺寸，打开句柄，创建使用指定串行队列的事件监听器。服务按黎明、夜晚、日落的顺序绘制两轮，每帧写完后由 GPU 依次发出 1、3、5、7、9、11。
+3. 应用检查通知值和回调队列，在自己的命令缓冲中等待该值，向共享纹理写入星形标记，复制到 `CAMetalLayer` 的 drawable，再由 GPU 发出下一偶数。星形每次向左移动 40 个纹理像素。最后一帧还要等到服务断开，验证应用仍能修改和显示纹理。
+4. 服务从第二帧起先等待上一帧的偶数值，再将上一帧标记所在的 24 × 24 区域复制到读回缓冲区，随后才覆盖纹理。每次提交前清空读回缓冲区，完成后检查星形的 320 个像素及周围 256 个像素。共检查五次反向传输。
 
-探针对照 launchd 的进程号和服务记录的调用者，验证同一对 GPU 客户端导出、导入两种资源，并检查名称释放和服务断开前后的命令完成顺序。Luma 只需要提交一帧。HVF 在收到完成通知、确认天空和太阳已显示后抓帧，核对原有 144 个像素以及星形中心和四端的 45 个像素。其他桌面测试仍要求连续三帧彩色画面。
+探针核对调用者和服务进程号、两个 GPU 客户端及其队列、两种句柄的导入和释放，并确认最后一次应用提交在服务断开后完成。HVF 按星形位置从六次不同的显示刷新中保存 `luma-0.ppm` 至 `luma-5.ppm`。每帧检查 144 个场景和界面采样点、缩放后的 720 个星形像素，并检查移动路径上有没有旧标记。两轮相同场景中，除去星形的旧位置和新位置，其余 1,099,035 个画布像素必须完全一致。收到最后一帧完成通知后再检查 `springboard.ppm`，确保最后的画布保持不变。
 
-此测试使用 HakiOS 客体中的命名 Mach 服务和 iOS 私有接口，只验证了 Apple Silicon HVF 客体连接 ARM64 Android 模拟器的 Vulkan 宿主。尚未验证持续多帧、多客户端并发或 Android 真机上的跨进程 NSXPC。
+此测试使用 HakiOS 客体中的命名 Mach 服务和 iOS 私有接口。六帧显示验证使用 Apple Silicon HVF 客体和 ARM64 Android 模拟器的 Vulkan 宿主。尚未覆盖持续高帧率、多客户端并发或 Android 真机上的跨进程 NSXPC。
 
 ## 跨进程 Metal 共享事件
+
+iOS 16.5 的 `MTLSharedEventListener` 通过 [MiniIOSurface](../xnu/files/iokit/Kernel/MiniIOSurface.cpp) 的方法 40 注册异步通知端口，通过方法 41 注销。内核按连接和 64 位回调上下文区分监听器，每个连接最多保留 1,024 个。注销或关闭连接时释放对应的 Mach 发送权。此处负责监听器的注册和回收，Metal 事件的值和通知仍由 reims 驱动传递，未实现通用 IOSurface 事件投递。
+
+请同时重建 XNU 和 Metal APK。[客体自检](../tools/reims/probe.m)检查默认监听器能创建、指定队列能取回，并用队列标记确认事件值 19 的回调在指定队列上执行。[HVF 会话测试](../tools/reims/session_test.m)另用两个独立连接注册相同的上下文，检查参数不完整、重复注册和跨连接注销都会被拒绝，并通过接收端的 Mach 端口状态确认注销和关闭连接后发送权已释放。
 
 iOS 16.5 的 XNU 将 IOKit 连接端口标记为不可转交。[客体适配](../tools/reims/event_port.hpp)通过每个进程自己的 RGFX 连接导出或导入事件。[内核](../xnu/files/iokit/Kernel/MiniReims.h)把事件包装成单独的 IOKit 对象，给调用者一个可传递的 Mach 发送权。导入时，内核从当前任务查找该发送权，检查对象类型、加速器、上下文和对象 ID。宿主检查监听队列归属。最后一个发送权消失后，内核经独立控制通道释放宿主上的事件名称，不占用已退出进程的会话。
 

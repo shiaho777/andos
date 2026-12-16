@@ -44,6 +44,13 @@ int main(int argc, char **argv)
                 usleep(100000);
                 ok = notify_check(token, &changed) == NOTIFY_STATUS_OK;
             }
+            if (luma && ok && changed) {
+                uint64_t code = 0;
+                if (notify_get_state(token, &code) || code) {
+                    fprintf(stderr, "reims: luma error=%llu\n", code);
+                    ok = NO;
+                }
+            }
             notify_cancel(token);
         }
         if (ok && changed && luma) sleep(1);

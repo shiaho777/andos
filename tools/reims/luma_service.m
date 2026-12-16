@@ -41,21 +41,49 @@
     reply(texture, event);
 }
 
-- (void)render:(uint32_t)scene
+- (void)render:(uint32_t)scene frames:(uint32_t)frames
 {
-    if (!_texture || scene > 2) _exit(3);
+    if (!_texture || scene > 2 || !frames || frames > LumaFrames) _exit(3);
     NSURL *url = [NSURL fileURLWithPath:@"/redwood/bin/luma.metallib"];
     id<MTLLibrary> library = [_device newLibraryWithURL:url error:NULL];
     id<MTLRenderPipelineState> pipeline = lumaPipeline(library, _texture.pixelFormat);
     if (!pipeline) _exit(4);
     id<MTLCommandQueue> queue = [_device newCommandQueue];
-    id<MTLCommandBuffer> buffer = [queue commandBuffer];
-    if (!drawLuma(buffer, pipeline, _texture, scene)) _exit(5);
-    [buffer encodeSignalEvent:_event value:1];
-    [buffer commit];
-    [buffer waitUntilCompleted];
-    if (buffer.status != MTLCommandBufferStatusCompleted || _event.signaledValue != 1) _exit(6);
-    fprintf(stderr, "reims: renderer completed pid=%d scene=%u signal=1\n", getpid(), scene);
+    id<MTLBuffer> previous = [_device newBufferWithLength:256 * 24 options:MTLResourceStorageModeShared];
+    if (!previous.contents) _exit(5);
+    for (uint32_t frame = 0; frame < frames; ++frame) {
+        uint32_t remaining = frames - frame;
+        uint32_t current = lumaScene(scene, remaining);
+        uint32_t signal = 2 * frame + 1;
+        id<MTLCommandBuffer> buffer = [queue commandBuffer];
+        if (frame) {
+            memset(previous.contents, 0, previous.length);
+            [buffer encodeWaitForEvent:_event value:signal - 1];
+            id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
+            if (!blit) _exit(6);
+            [blit copyFromTexture:_texture sourceSlice:0 sourceLevel:0
+                     sourceOrigin:MTLOriginMake(lumaStarX(remaining + 1) - 12, 58, 0)
+                       sourceSize:MTLSizeMake(24, 24, 1) toBuffer:previous destinationOffset:0
+           destinationBytesPerRow:256 destinationBytesPerImage:256 * 24];
+            [blit endEncoding];
+        }
+        if (!drawLuma(buffer, pipeline, _texture, current)) _exit(7);
+        [buffer encodeSignalEvent:_event value:signal];
+        [buffer commit];
+        [buffer waitUntilCompleted];
+        if (buffer.status != MTLCommandBufferStatusCompleted || _event.signaledValue < signal) _exit(8);
+        if (frame) {
+            const uint32_t *pixels = previous.contents;
+            for (int y = 0; y < 24; ++y) {
+                for (int x = 0; x < 24; ++x) {
+                    BOOL expected = (x >= 8 && x < 16) || (y >= 8 && y < 16);
+                    if ((pixels[64 * y + x] == 0xffffefaf) != expected) _exit(9);
+                }
+            }
+        }
+        fprintf(stderr, "reims: renderer completed pid=%d scene=%u signal=%u readback=%u\n",
+                getpid(), current, signal, frame ? 576 : 0);
+    }
     _exit(0);
 }
 @end

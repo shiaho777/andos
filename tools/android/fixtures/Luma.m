@@ -19,7 +19,12 @@ static UIColor *ink(unsigned rgb)
 @implementation LumaController {
     CAMetalLayer *_canvas;
     id<MTLCommandQueue> _queue;
-#ifndef HK_LUMA_XPC
+#ifdef HK_LUMA_XPC
+    LumaStream *_stream;
+    uint32_t _frame;
+    uint32_t _frames;
+    uint32_t _finalScene;
+#else
     id<MTLRenderPipelineState> _pipeline;
 #endif
     NSArray<UIButton *> *_times;
@@ -104,35 +109,69 @@ static UIColor *ink(unsigned rgb)
 - (void)viewDidAppear:(BOOL)animated
 {
     [super viewDidAppear:animated];
+#ifdef HK_LUMA_XPC
+    [self startStream:1 frames:LumaFrames];
+#else
     [self render:_times[1]];
+#endif
 }
 
 - (void)render:(UIButton *)selected
 {
+#ifdef HK_LUMA_XPC
+    [self startStream:(uint32_t)selected.tag frames:1];
+#else
+    [self draw:selected];
+#endif
+}
+
+#ifdef HK_LUMA_XPC
+- (void)startStream:(uint32_t)scene frames:(uint32_t)frames
+{
+    if (_stream) return;
+    _frame = 0;
+    _frames = frames;
+    _finalScene = scene;
+    _stream = [[LumaStream alloc] initWithScene:scene frames:frames];
+    for (UIButton *button in _times) button.enabled = NO;
+    _status.text = @"Waiting for renderer…";
+    [self draw:_times[lumaScene(scene, frames)]];
+}
+#endif
+
+- (void)finish:(NSString *)status
+{
+#ifdef HK_LUMA_XPC
+    _stream = nil;
+    for (UIButton *button in _times) button.enabled = YES;
+#endif
+    _status.text = status;
+}
+
+- (void)draw:(UIButton *)selected
+{
     if (!_queue) {
-        _status.text = @"Metal unavailable";
+        [self finish:@"Metal unavailable"];
         return;
     }
     id<CAMetalDrawable> drawable = [_canvas nextDrawable];
     id<MTLCommandBuffer> buffer = [_queue commandBuffer];
     if (!drawable || !buffer) {
-        _status.text = @"Could not acquire a drawable";
+        [self finish:@"Could not acquire a drawable"];
         return;
     }
-    uint32_t scene = (uint32_t)selected.tag;
 #ifdef HK_LUMA_XPC
-    for (UIButton *button in _times) button.enabled = NO;
-    _status.text = @"Waiting for renderer…";
+    LumaStream *stream = _stream;
+    uint32_t frame = _frame;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        BOOL ok = copyLumaFrame(drawable.texture.device, scene, buffer, drawable.texture);
+        BOOL ok = [stream encodeFrame:frame buffer:buffer target:drawable.texture];
         dispatch_async(dispatch_get_main_queue(), ^{
-            for (UIButton *button in self->_times) button.enabled = YES;
             if (ok) [self present:drawable buffer:buffer selected:selected];
-            else self->_status.text = @"Renderer unavailable";
+            else [self finish:@"Renderer unavailable"];
         });
     });
 #else
-    if (!drawLuma(buffer, _pipeline, drawable.texture, scene)) {
+    if (!drawLuma(buffer, _pipeline, drawable.texture, (uint32_t)selected.tag)) {
         _status.text = @"Rendering failed";
         return;
     }
@@ -147,7 +186,17 @@ static UIColor *ink(unsigned rgb)
     [buffer addCompletedHandler:^(id<MTLCommandBuffer> command) {
         BOOL ok = command.status == MTLCommandBufferStatusCompleted;
         dispatch_async(dispatch_get_main_queue(), ^{
-            self->_status.text = ok ? @"670 × 730   /   BGRA8" : @"Rendering failed";
+#ifdef HK_LUMA_XPC
+            if (ok && ++self->_frame < self->_frames) {
+                self->_status.text = [NSString stringWithFormat:@"Frame %u of %u", self->_frame, self->_frames];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    uint32_t next = lumaScene(self->_finalScene, self->_frames - self->_frame);
+                    [self draw:self->_times[next]];
+                });
+                return;
+            }
+#endif
+            [self finish:ok ? @"670 × 730   /   BGRA8" : @"Rendering failed"];
             if (ok && scene == 1) notify_post("org.hakios.luma.ended");
         });
     }];

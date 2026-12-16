@@ -523,6 +523,9 @@ def verify_media(guest, host):
     verify_decodes(host, (6, 6))
 
 
+LUMA_SCENES = (0, 2, 1, 0, 2, 1)
+
+
 def verify_luma_xpc(guest, host, app_pid):
     events = [line for line in guest.splitlines() if line.startswith("reims: renderer ")]
     service = re.fullmatch(rf"reims: renderer pid=([1-9]\d*) client={app_pid}", events[0]) if events else None
@@ -530,10 +533,12 @@ def verify_luma_xpc(guest, host, app_pid):
         raise RuntimeError(f"Unexpected Luma renderer connection {events}")
     pid = service[1]
     exits = list(re.finditer(r"com\.hakios\.luma-renderer \[(\d+)\].*?exited due to (.+)$", guest, re.M))
-    if (events[1:] != [f"reims: renderer completed pid={pid} scene=1 signal=1"] or
+    expected = [f"reims: renderer completed pid={pid} scene={scene} signal={2*i+1} readback={576 if i else 0}"
+                for i, scene in enumerate(LUMA_SCENES)]
+    if (events[1:] != expected or
             guest.count(f"Successfully spawned luma-service[{pid}] because ipc (mach)") != 1 or
             len(exits) != 1 or exits[0].groups() != (pid, "exit(0)") or "userabort: luma-service[" in guest or
-            not (guest.index(events[0]) < guest.index(events[1]) < exits[0].start() < guest.index("reims: luma rendered"))):
+            not (guest.index(events[0]) < guest.index(events[-1]) < exits[0].start() < guest.index("reims: luma rendered"))):
         raise RuntimeError(f"Unexpected Luma renderer lifetime {events}")
 
     def transfer(prefix, status, release):
@@ -553,11 +558,13 @@ def verify_luma_xpc(guest, host, app_pid):
     closes = list(re.finditer(rf"^reims relay closed slot=\d+ client={producer}$", host, re.M))
     if len(closes) != 1 or producer not in contexts or consumer not in contexts or contexts[producer] == contexts[consumer]:
         raise RuntimeError("Missing distinct Luma contexts or renderer disconnect")
-    completed = r"^reims host completed id=\d+ seq=\d+ status=0 error=0 queue=(\d+)$"
-    contexts_in_order = [(int(m[1]) >> 40, m.start() > closes[0].start())
-                         for m in re.finditer(completed, host, re.M)]
-    if (contexts[producer], False) not in contexts_in_order or (contexts[consumer], True) not in contexts_in_order:
-        raise RuntimeError("Missing Luma GPU work before and after the renderer disconnected")
+    completed = r"^reims host completed id=\d+ seq=(\d+) status=0 error=0 queue=(\d+)$"
+    for client in (producer, consumer):
+        commands = [m for m in re.finditer(completed, host, re.M) if int(m[2]) >> 40 == contexts[client]]
+        if (len({m[2] for m in commands}) != 1 or
+                [int(m[1]) for m in commands] != list(range(1, len(LUMA_SCENES) + 1)) or
+                [m.start() > closes[0].start() for m in commands] != [False] * (len(LUMA_SCENES) - 1) + [client == consumer]):
+            raise RuntimeError(f"Unexpected GPU work for Luma client {client}")
 
 
 def verify_luma(out, guest, xpc_host=None):
@@ -574,7 +581,40 @@ def verify_luma(out, guest, xpc_host=None):
     swaps = re.finditer(r"MiniIOMobileFramebuffer: swap #\d+: surfaces in layers 0x3 now .*?: (\d+) ([1-9]\d*) 0 0", guest)
     if not any(s[1] != s[2] and s[1] in surfaces and surfaces[s[1]] < s.start() for s in swaps):
         raise RuntimeError("Luma drawable was not presented beneath a UIKit layer")
-    panel = (out / "springboard.ppm").read_bytes()
+    if xpc_host is not None:
+        verify_luma_xpc(guest, xpc_host, clients[0])
+        verify_captures(guest, "Luma", len(LUMA_SCENES))
+        previous = {}
+        for frame, scene in enumerate(LUMA_SCENES):
+            x = 444 - 60 * frame
+            canvas = verify_luma_panel(out / f"luma-{frame}.ppm", scene, x)
+            if scene in previous:
+                old, old_x = previous[scene]
+                compare_luma_scene(old, canvas, old_x, x)
+            previous[scene] = canvas, x
+        final_canvas, final_x = previous[1]
+        if verify_luma_panel(out / "springboard.ppm", 1, final_x) != final_canvas:
+            raise RuntimeError("Luma canvas changed after the last presentation")
+        print("Verified six NSXPC frames, five star readbacks and the final handoff after renderer exit")
+    else:
+        verify_luma_panel(out / "springboard.ppm", 1, None)
+
+
+def compare_luma_scene(first, second, old_x, new_x):
+    first = bytearray(first)
+    for y in range(735, 771):
+        radius = 18 if 747 <= y < 759 else 6
+        for x in (old_x, new_x):
+            start = ((y - 648) * 1005 + x - 60 - radius) * 3
+            first[start:start + radius * 6] = second[start:start + radius * 6]
+    if first != second:
+        raise RuntimeError("Repeated Luma scene changed outside the moving star")
+
+
+def verify_luma_panel(path, scene, star_x):
+    if not path.is_file():
+        raise RuntimeError(f"Missing Luma screenshot {path}")
+    panel = path.read_bytes()
     header = b"P6\n1125 2436\n255\n"
     if len(panel) != len(header) + 1125 * 2436 * 3 or not panel.startswith(header):
         raise RuntimeError("Invalid Luma screenshot")
@@ -589,20 +629,35 @@ def verify_luma(out, guest, xpc_host=None):
 
     for x, y in ((45, 850), (1080, 850), (600, 630), (600, 1760)):
         check(x, y, (20, 19, 33))
+    sky, light, glow, shade, sun_x, sun_y = (
+        ((85, 157, 199), (255, 228, 170), (255, 254, 224), (20, 64, 84), 372, 1020),
+        ((81, 60, 148), (255, 155, 115), (255, 239, 175), (37, 31, 79), 713, 998),
+        ((14, 20, 60), (103, 151, 192), (213, 242, 247), (8, 15, 40), 563, 878),
+    )[scene]
     for x, y, tint in ((0.24, 0.46, 0.28), (0.16, 0.55, 0.54), (0.35, 0.56, 0.78), (0.45, 0.62, 1.0)):
-        expected = tuple(round(a + (b - a) * tint) for a, b in zip((255, 155, 115), (37, 31, 79)))
+        expected = tuple(round(a + (b - a) * tint) for a, b in zip(light, shade))
         check(60 + round(x * 1005), 648 + round(y * 1095), expected)
-    for x in (90, 562, 1035):
-        check(x, 664, (81, 60, 148))
-    for x in (660, 713, 766):
-        check(x, 998, (255, 239, 175))
+    for x in (90, 174 if scene == 2 else 562, 1035):
+        check(x, 664, sky)
+    radius = 32 if scene == 2 else 53
+    for x in (sun_x - radius, sun_x, sun_x + radius):
+        check(x, sun_y, glow)
     for x in (105, 1000):
-        check(x, 1705, (21, 18, 46))
-    if xpc_host is not None:
-        verify_luma_xpc(guest, xpc_host, clients[0])
-        for x, y in ((144, 753), (132, 753), (156, 753), (144, 741), (144, 765)):
-            check(x, y, (255, 239, 175))
-        print("Verified NSXPC renderer exit, shared texture and event, and 45 client-written pixels")
+        check(x, 1705, tuple(round(c * 0.58) for c in shade))
+    if star_x is not None:
+        marker = bytes((255, 239, 175))
+        for y in range(735, 771):
+            radius = 18 if 747 <= y < 759 else 6
+            start = len(header) + (y * 1125 + 126) * 3
+            row = panel[start:start + 336 * 3]
+            left = (star_x - radius - 126) * 3
+            if row[left:left + radius * 6] != marker * (2 * radius) or row.count(marker) != 2 * radius:
+                raise RuntimeError(f"Missing or stale Luma star in {path.name} on row {y}")
+        canvas = bytearray()
+        for y in range(648, 1743):
+            offset = len(header) + (y * 1125 + 60) * 3
+            canvas.extend(panel[offset:offset + 1005 * 3])
+        return canvas
 
 
 def prism_rgb(frame, block):
@@ -637,6 +692,15 @@ def verify_prism_panel(path, frame):
                     raise RuntimeError(f"Prism frame {frame} at ({x}, {y}): expected {expected}, got {pixel}")
 
 
+def verify_captures(guest, app, count):
+    captures = re.findall(rf"\[ok\] {app} frame (\d+) at scanout (\d+)", guest)
+    if [int(i) for i, _ in captures] != list(range(count)):
+        raise RuntimeError(f"Missing or reordered {app} frames {captures}")
+    scans = [int(seq) for _, seq in captures]
+    if not scans[0] or any(seq % 2 for seq in scans) or scans != sorted(set(scans)):
+        raise RuntimeError(f"Unstable or reused display frames {scans}")
+
+
 def verify_prism(out, guest, host):
     events = [line for line in guest.splitlines() if line.startswith("reims: prism ")]
     if events != ["reims: prism installed org.hakios.prism", "reims: prism open requested", "reims: prism playback ended"]:
@@ -648,12 +712,7 @@ def verify_prism(out, guest, host):
             not re.search(r"<sceneID:org\.hakios\.prism-default> .* -> foreground", guest) or
             re.search(r"userabort: (Prism|mediaserverd|media-test)\[|(?:UIKitApplication:org\.hakios\.prism|com\.apple\.mediaserverd).*exited due to", guest)):
         raise RuntimeError("Prism or its media service did not run in the foreground as expected")
-    captures = re.findall(r"\[ok\] Prism frame (\d+) at scanout (\d+)", guest)
-    if [int(i) for i, _ in captures] != list(range(6)):
-        raise RuntimeError(f"Missing or reordered Prism frames {captures}")
-    scans = [int(seq) for _, seq in captures]
-    if not scans[0] or any(seq % 2 for seq in scans) or scans != sorted(set(scans)):
-        raise RuntimeError(f"Unstable or reused display frames {scans}")
+    verify_captures(guest, "Prism", 6)
     verify_decodes(host, (6,), allow_open=True)
     for frame in range(6):
         verify_prism_panel(out / f"prism-{frame}.ppm", frame)
@@ -972,6 +1031,7 @@ def verify_android(out, pipelines=False, draw_error=False):
     if not all(line in results for line in ["reims: event survived exporter exit at 7",
                                             "reims: peer imported event at 7",
                                             "reims: cross-process GPU event notification at 19 verified",
+                                            "reims: listener registration, isolation and port release verified",
                                             "reims: invalid event requests rejected",
                                             "reims: invalid surface write requests rejected"]):
         raise RuntimeError(f"Missing guest event verification, see {out}")
@@ -1068,6 +1128,10 @@ def run_guest(args, work, link):
                 extra["env"][key] = "1"
             else:
                 extra["env"].pop(key, None)
+        if args.media == "luma-xpc":
+            extra["env"]["HAKIOS_REIMS_LUMA_XPC"] = "1"
+        else:
+            extra["env"].pop("HAKIOS_REIMS_LUMA_XPC", None)
         if args.media == "player":
             extra["env"]["HAKIOS_REIMS_PLAYER"] = "1"
         else:
@@ -1120,7 +1184,7 @@ def main():
     parser.add_argument("--springboard", action="store_true", help="Boot the packaged Metal SpringBoard image via HVF")
     media = parser.add_mutually_exclusive_group()
     media.add_argument("--luma-xpc", action="store_const", dest="media", const="luma-xpc",
-                       help="Render in a separate process and import the Metal texture and event via NSXPC")
+                       help="Present six frames using one Metal texture and event shared via NSXPC")
     media.add_argument("--luma", action="store_const", dest="media", const="luma",
                        help="Install a Metal IPA and check its CAMetalLayer under UIKit")
     media.add_argument("--prism", action="store_const", dest="media", const="prism",

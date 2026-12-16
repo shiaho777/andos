@@ -161,10 +161,48 @@ static uint8_t *allocatePage(io_connect_t client, unsigned depth, uint64_t *gran
     return page;
 }
 
+static BOOL hasListener(mach_port_t port, BOOL expected)
+{
+    mach_port_status_t status = {0};
+    mach_msg_type_number_t size = MACH_PORT_RECEIVE_STATUS_COUNT;
+    return !mach_port_get_attributes(mach_task_self(), port, MACH_PORT_RECEIVE_STATUS,
+                                     (mach_port_info_t)&status, &size) && !!status.mps_srights == expected;
+}
+
+static BOOL checkListeners(void)
+{
+    io_service_t root = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOCoreSurfaceRoot"));
+    io_connect_t a, b;
+    task_t task = mach_task_self();
+    mach_port_t port;
+    if (!root || IOServiceOpen(root, task, 0, &a) || IOServiceOpen(root, task, 0, &b) ||
+        mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &port)) return NO;
+    IOObjectRelease(root);
+    uint64_t ref[] = {0, 1, 0x100000001};
+    uint64_t key = ref[2];
+    if (!hasListener(port, NO) ||
+        IOConnectCallScalarMethod(a, 40, NULL, 0, NULL, NULL) != kIOReturnBadArgument ||
+        IOConnectCallAsyncScalarMethod(a, 40, port, ref, 2, NULL, 0, NULL, NULL) != kIOReturnBadArgument ||
+        !hasListener(port, NO) ||
+        IOConnectCallAsyncScalarMethod(a, 40, port, ref, 3, NULL, 0, NULL, NULL) ||
+        IOConnectCallAsyncScalarMethod(a, 40, port, ref, 3, NULL, 0, NULL, NULL) != kIOReturnExclusiveAccess ||
+        IOConnectCallScalarMethod(b, 41, &key, 1, NULL, NULL) != kIOReturnNotFound ||
+        !hasListener(port, YES) || IOConnectCallScalarMethod(a, 41, &key, 1, NULL, NULL) ||
+        IOConnectCallScalarMethod(a, 41, &key, 1, NULL, NULL) != kIOReturnNotFound ||
+        !hasListener(port, NO) ||
+        IOConnectCallAsyncScalarMethod(a, 40, port, ref, 3, NULL, 0, NULL, NULL) ||
+        IOConnectCallAsyncScalarMethod(b, 40, port, ref, 3, NULL, 0, NULL, NULL) ||
+        IOServiceClose(a) || !hasListener(port, YES) || IOServiceClose(b) || !hasListener(port, NO) ||
+        mach_port_mod_refs(task, port, MACH_PORT_RIGHT_RECEIVE, -1)) return NO;
+    printf("reims: listener registration, isolation and port release verified\n");
+    return YES;
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc == 3 && !strcmp(argv[1], "read")) return readSurface(atoi(argv[2])) ? 0 : 7;
+    if (argc == 1 && !checkListeners()) return 9;
     unsigned depth = argc == 1 ? 0 : (unsigned)atoi(argv[1]);
     io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOAcceleratorES"));
     io_connect_t client = MACH_PORT_NULL;

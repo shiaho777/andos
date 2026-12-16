@@ -186,11 +186,16 @@ static id<MTLSharedEvent> receiveEvent(id<ReimsEventDevice> metal, IOSurfaceRef 
     id<MTLSharedEvent> event = [metal newSharedEventWithMachPort:port];
     if (!event || event.signaledValue != 7) return nil;
     printf("reims: event survived exporter exit at 7\n");
-    MTLSharedEventListener *listener = [[MTLSharedEventListener alloc]
-        initWithDispatchQueue:dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0)];
+    static char key;
+    dispatch_queue_t queue = dispatch_queue_create("org.hakios.reims.listener", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_set_specific(queue, &key, &key, NULL);
+    MTLSharedEventListener *automatic = [MTLSharedEventListener new];
+    MTLSharedEventListener *listener = [[MTLSharedEventListener alloc] initWithDispatchQueue:queue];
+    if (!automatic.dispatchQueue || listener.dispatchQueue != queue) return nil;
     dispatch_semaphore_t notified = dispatch_semaphore_create(0);
     [event notifyListener:listener atValue:19 block:^(id<MTLSharedEvent> source, uint64_t value) {
-        if (value == 19 && source.signaledValue == 19) dispatch_semaphore_signal(notified);
+        if (value == 19 && source.signaledValue == 19 && dispatch_get_specific(&key) == &key)
+            dispatch_semaphore_signal(notified);
     }];
     if ([(id<ReimsEventDevice>)metal newSharedEventWithMachPort:texture]) return nil;
     if (!runWriter("normal", port, surface, SecondDraw, texture)) return nil;

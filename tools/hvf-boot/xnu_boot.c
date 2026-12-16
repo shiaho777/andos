@@ -20,6 +20,7 @@
 #include <sys/socket.h>
 #include "../reims/widget_capture.h"
 #include "../reims/prism_capture.h"
+#include "../reims/luma_frames.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <limits.h>
@@ -333,6 +334,14 @@ luma_visible(const unsigned char *fb, unsigned stride)
 	const unsigned char *sun = fb + 998 * stride + 713 * 4;
 	return abs(sky[0] - 148) <= 3 && abs(sky[1] - 60) <= 3 && abs(sky[2] - 81) <= 3 &&
 	    abs(sun[0] - 175) <= 3 && abs(sun[1] - 239) <= 3 && abs(sun[2] - 255) <= 3;
+}
+
+static int
+luma_star_visible(const unsigned char *fb, unsigned stride, unsigned frame)
+{
+	unsigned x = 60 + 3 * lumaStarX(LumaFrames - frame) / 2;
+	const unsigned char *star = fb + 753 * stride + x * 4;
+	return star[0] == 175 && star[1] == 239 && star[2] == 255;
 }
 
 static int
@@ -1510,6 +1519,8 @@ main(int argc, char **argv)
 	prism_pending = prism;
 	int luma = metal_board && getenv("HAKIOS_REIMS_LUMA");
 	luma_pending = luma;
+	int luma_xpc = luma && getenv("HAKIOS_REIMS_LUMA_XPC");
+	unsigned luma_frames = 0;
 	unsigned prism_frames = 0;
 	uint64_t prism_refresh = 0;
 	unsigned fb_row = FB_ROW + (metal_board ? 8 : 0);
@@ -1844,6 +1855,13 @@ main(int argc, char **argv)
 				}
 			}
 			uint8_t rings = __atomic_load_n(&ring_progress, __ATOMIC_ACQUIRE);
+			if (luma_xpc && new_frame && luma_frames < LumaFrames && luma_star_visible(fb, fb_row, luma_frames)) {
+				char path[PATH_MAX];
+				int n = snprintf(path, sizeof(path), "%s/luma-%u.ppm", panel_dir, luma_frames);
+				if (n < 0 || (size_t)n >= sizeof(path)) die("Luma path", -1);
+				write_panel_to(fb, path, fb_row);
+				fprintf(stderr, "[ok] Luma frame %u at scanout %u\n", luma_frames++, seq);
+			}
 			if (prism && new_frame) {
 				uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 				int first = hk_prism_visible(fb, fb_row, prism_frames);
