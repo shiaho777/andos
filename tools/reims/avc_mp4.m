@@ -1,9 +1,14 @@
 #import <AVFoundation/AVFoundation.h>
 #include "avc_fixture.h"
+#include <unistd.h>
 
 static BOOL writeSamples(AVAssetWriterInput *input, CMVideoFormatDescriptionRef format, unsigned slice, int step)
 {
     for (unsigned i = 0; i < AvcFrames; ++i) {
+        for (unsigned tries = 0; !input.readyForMoreMediaData; ++tries) {
+            if (tries >= 5000) return NO;
+            usleep(1000);
+        }
         CMSampleTimingInfo time = {CMTimeMake(step, 30000), CMTimeMake(i * step, 30000), kCMTimeInvalid};
         CMSampleBufferRef sample = avcTimedSample(format, slice, i, 0, time);
         if (!sample) return NO;
@@ -48,11 +53,14 @@ static BOOL writeMovie(AVAssetWriter *writer, int step)
 int main(int argc, char **argv)
 {
     @autoreleasepool {
-        if (argc != 2 && (argc != 3 || strcmp(argv[2], "--player"))) return 1;
+        int step = 1001;
+        if (argc == 3 && !strcmp(argv[2], "--player")) step = 5000;
+        else if (argc == 3 && !strcmp(argv[2], "--prism")) step = 15000;
+        else if (argc != 2) return 1;
         NSError *error = nil;
         NSURL *url = [NSURL fileURLWithPath:@(argv[1])];
         AVAssetWriter *writer = [AVAssetWriter assetWriterWithURL:url fileType:AVFileTypeMPEG4 error:&error];
-        if (!writer || !writeMovie(writer, argc == 3 ? 5000 : 1001)) {
+        if (!writer || !writeMovie(writer, step)) {
             NSLog(@"MP4 fixture failed: %@", error ?: writer.error);
             return 1;
         }

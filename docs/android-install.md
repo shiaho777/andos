@@ -89,6 +89,12 @@ Android 上的 IPA 和 iOS 里的应用分别保存。应用和数据跟随当�
 python3 tools/android/fixtures/build_orbit.py out/Orbit.ipa
 ```
 
+要在 Metal 桌面查看本地视频，可用同一脚本构建 [Prism 播放器](../tools/android/fixtures/Prism.m)。在「管理 IPA 应用包」中导入、安装并打开 `org.hakios.prism`。它会自动播放三秒钟的无声色块短片。应用采用临时签名，供 HakiOS 测试使用。[前台播放测试](reims-vgpu.md#验证前台应用中的-avplayerlayer)可以自动核对六帧画面。
+
+```sh
+python3 tools/android/fixtures/build_orbit.py --app Prism out/Prism.ipa
+```
+
 安装配套的调试 APK 和测试 APK，导入系统镜像及 IPA 后，用应用包的实际标识符替换示例中的 `org.hakios.orbit`。以下命令使用临时用户数据盘，检查客体回读的 SHA-256、桌面首帧和保存应答。将 `springboard` 改成 `widgets` 可一并检查小组件。
 
 ```sh

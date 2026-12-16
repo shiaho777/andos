@@ -171,7 +171,7 @@ def unpack_bootstrap(apk, bootstrap, work):
     (bootstrap / "redwood/etc/rc").write_text("/redwood/bin/reims-probe\n")
 
 
-def add_media_client(work, sdk, mode):
+def add_media_client(work, sdk, mode, out):
     image = work / "test.apfs"
     root = work / "media"
     root.mkdir()
@@ -203,7 +203,14 @@ def add_media_client(work, sdk, mode):
         raise ValueError("Expected a Metal image with mediaserverd and no preinstalled media test")
     frameworks = ["-framework", "Foundation", "-framework", "CoreMedia", "-framework", "CoreVideo"]
     flags = ["-fobjc-arc", "-Os", "-Wall", "-Werror"]
-    if mode in ("asset", "player"):
+    if mode == "prism":
+        archive = client.with_name("Prism.ipa")
+        if archive.exists():
+            raise ValueError("Unexpected preinstalled Prism archive")
+        build_fixture = runpy.run_path(str(ROOT / "tools/android/fixtures/build_orbit.py"))["build_fixture"]
+        build_fixture(archive, sdk, "Prism")
+        (out / archive.name).write_bytes(archive.read_bytes())
+    elif mode in ("asset", "player"):
         clip = client.with_name("clip.mp4")
         if clip.exists():
             raise ValueError("Unexpected preinstalled test movie")
@@ -215,10 +222,16 @@ def add_media_client(work, sdk, mode):
         frameworks.extend(["-framework", "VideoToolbox"])
     source = HERE / f"{mode}_test.m"
     run("xcrun", "clang", *TARGET, "-isysroot", sdk, *flags, *frameworks, source, "-o", client)
-    run("codesign", "--force", "--sign", "-", client)
-    job.write_bytes(plistlib.dumps(dict(Label="com.hakios.media-test", ProgramArguments=["/redwood/bin/media-test"],
-                                        StandardErrorPath="/dev/console", StandardOutPath="/dev/console",
-                                        RunAtLoad=True, UserName="mobile", POSIXSpawnType="Interactive")))
+    settings = dict(Label="com.hakios.media-test", ProgramArguments=["/redwood/bin/media-test"],
+                    StandardErrorPath="/dev/console", StandardOutPath="/dev/console",
+                    RunAtLoad=True, POSIXSpawnType="Interactive")
+    signing = []
+    if mode == "prism":
+        signing = ["--entitlements", ROOT / "userland/src/apk_install.entitlements"]
+    else:
+        settings["UserName"] = "mobile"
+    run("codesign", "--force", "--sign", "-", *signing, client)
+    job.write_bytes(plistlib.dumps(settings))
     for path, target in links:
         path.symlink_to(os.fsdecode(target))
     run(sys.executable, "-B", APFS / "mkapfs.py", "-z", "-o", image, f"Bootstrap={root}")
@@ -256,7 +269,7 @@ def android_link(args, work, idroid, reims):
             (work / "kernel").write_bytes(kernel)
             (work / "test.apfs").write_bytes(ramdisk)
             if args.media:
-                add_media_client(work, args.sdk16, args.media)
+                add_media_client(work, args.sdk16, args.media, args.out)
             print("SpringBoard XNU SHA-256", hashlib.sha256(kernel).hexdigest())
         else:
             shaders = ["check.metallib", "video.metallib"]
@@ -330,7 +343,10 @@ done
         if args.media:
             guest = (args.out / "guest.log").read_text(errors="replace")
             host = log.read_text(errors="replace")
-            if args.media == "player":
+            if args.media == "prism":
+                verify_prism(args.out, guest, host)
+                print("Verified foreground AVPlayerLayer across six displayed frames and 396 BT.709 blocks")
+            elif args.media == "player":
                 verify_player(guest, host)
                 print("Verified AVPlayer pause, exact seek, two end notifications and 10 NV12 frames")
             elif args.media == "asset":
@@ -450,18 +466,22 @@ def media_service(guest, kind):
     return clients[0], f"hakios: mediaserverd: AVC pid={servers.pop()} MediaCodec=", markers
 
 
-def verify_decodes(host, counts):
+def verify_decodes(host, counts, allow_open=False):
     records = [line for line in host.splitlines() if line.startswith("reims AVC ")]
-    if len(records) != sum(counts) + 2 * len(counts):
-        raise RuntimeError(f"Expected MediaCodec sessions of {counts} frames, got {len(records)} records")
     offset = 0
     for count in counts:
-        run = records[offset:offset + count + 2]
-        if (not re.fullmatch(r"reims AVC decoder=\S+ size=176x96", run[0]) or
-                run[1:-1] != [f"reims AVC frame pts={i} bytes=25344" for i in range(1, count + 1)] or
-                run[-1] != "reims AVC closed"):
+        end = offset + count + 1
+        if (end > len(records) or not re.fullmatch(r"reims AVC decoder=\S+ size=176x96", records[offset]) or
+                records[offset + 1:end] != [f"reims AVC frame pts={i} bytes=25344" for i in range(1, count + 1)]):
             raise RuntimeError(f"Unexpected MediaCodec records {records}")
-        offset += count + 2
+        if end < len(records) and records[end] == "reims AVC closed":
+            offset = end + 1
+        elif allow_open and end == len(records):
+            offset = end
+        else:
+            raise RuntimeError("MediaCodec session did not close")
+    if offset != len(records):
+        raise RuntimeError(f"Unexpected extra MediaCodec records {records[offset:]}")
 
 
 def verify_media(guest, host):
@@ -473,6 +493,61 @@ def verify_media(guest, host):
                    "reims: media default VideoToolbox sessions verified"]:
         raise RuntimeError(f"Unexpected default VideoToolbox results {markers}")
     verify_decodes(host, (6, 6))
+
+
+def prism_rgb(frame, block):
+    while frame and (frame * 13 + 3) % 66 != block:
+        frame -= 1
+    y, cb, cr = [24 + (block * (17 + plane * 6) + plane * 63 + frame * 110) % 195 for plane in range(3)]
+    y = (y - 16) / 219
+    cb = (cb - 128) / 224
+    cr = (cr - 128) / 224
+    red = y + 2 * (1 - 0.2126) * cr
+    blue = y + 2 * (1 - 0.0722) * cb
+    green = (y - 0.2126 * red - 0.0722 * blue) / 0.7152
+    return tuple(min(255, max(0, round(v * 255))) for v in (red, green, blue))
+
+
+def verify_prism_panel(path, frame):
+    header = b"P6\n1125 2436\n255\n"
+    if not path.is_file() or path.stat().st_size != len(header) + 1125 * 2436 * 3:
+        raise RuntimeError(f"Missing or incomplete Prism screenshot {path}")
+    data = path.read_bytes()
+    if not data.startswith(header):
+        raise RuntimeError(f"Invalid Prism screenshot {path}")
+    for block in range(66):
+        expected = prism_rgb(frame, block)
+        for dy in (-24, 0, 24):
+            y = 801 + 90 * (block // 11) + dy
+            for dx in (-24, 0, 24):
+                x = 112 + 90 * (block % 11) + dx
+                offset = len(header) + 3 * (y * 1125 + x)
+                pixel = tuple(data[offset:offset + 3])
+                if any(abs(a - b) > 3 for a, b in zip(pixel, expected)):
+                    raise RuntimeError(f"Prism frame {frame} at ({x}, {y}): expected {expected}, got {pixel}")
+
+
+def verify_prism(out, guest, host):
+    events = [line for line in guest.splitlines() if line.startswith("reims: prism ")]
+    if events != ["reims: prism installed org.hakios.prism", "reims: prism open requested", "reims: prism playback ended"]:
+        raise RuntimeError(f"Unexpected Prism installation or playback results {events}")
+    clients = re.findall(r"UIKitApplication:org\.hakios\.prism\[.*?Successfully spawned Prism\[(\d+)\]", guest)
+    servers = re.findall(r"^hakios: mediaserverd: AVC pid=(\d+) MediaCodec=(\d+)$", guest, re.M)
+    if (len(clients) != 1 or len(servers) != 1 or servers[0][0] == clients[0] or servers[0][1] != "1" or
+            guest.count("hakios: mediaserverd: MediaCodec AVC registration status=0") != 1 or
+            not re.search(r"<sceneID:org\.hakios\.prism-default> .* -> foreground", guest) or
+            re.search(r"userabort: (Prism|mediaserverd|media-test)\[|(?:UIKitApplication:org\.hakios\.prism|com\.apple\.mediaserverd).*exited due to", guest)):
+        raise RuntimeError("Prism or its media service did not run in the foreground as expected")
+    captures = re.findall(r"\[ok\] Prism frame (\d+) at scanout (\d+)", guest)
+    if [int(i) for i, _ in captures] != list(range(6)):
+        raise RuntimeError(f"Missing or reordered Prism frames {captures}")
+    scans = [int(seq) for _, seq in captures]
+    if not scans[0] or any(seq % 2 for seq in scans) or scans != sorted(set(scans)):
+        raise RuntimeError(f"Unstable or reused display frames {scans}")
+    verify_decodes(host, (6,), allow_open=True)
+    for frame in range(6):
+        verify_prism_panel(out / f"prism-{frame}.ppm", frame)
+    verify_prism_panel(out / "springboard.ppm", 5)
 
 
 def verify_player(guest, host):
@@ -804,6 +879,10 @@ def run_guest(args, work, link):
             extra["env"]["HAKIOS_REIMS_SPRINGBOARD"] = "1"
         else:
             extra["env"].pop("HAKIOS_REIMS_SPRINGBOARD", None)
+        if args.media == "prism":
+            extra["env"]["HAKIOS_REIMS_PRISM"] = "1"
+        else:
+            extra["env"].pop("HAKIOS_REIMS_PRISM", None)
         if args.media == "player":
             extra["env"]["HAKIOS_REIMS_PLAYER"] = "1"
         else:
@@ -855,6 +934,8 @@ def main():
     parser.add_argument("--android", metavar="SERIAL", help="Run Metal commands and verify Vulkan readback via adb")
     parser.add_argument("--springboard", action="store_true", help="Boot the packaged Metal SpringBoard image via HVF")
     media = parser.add_mutually_exclusive_group()
+    media.add_argument("--prism", action="store_const", dest="media", const="prism",
+                       help="Install a UIKit IPA and verify AVPlayerLayer in the iOS framebuffer")
     media.add_argument("--player", action="store_const", dest="media", const="player",
                        help="Play, pause and seek a local H.264 MP4 with AVPlayer")
     media.add_argument("--asset", action="store_const", dest="media", const="asset",
@@ -871,10 +952,12 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--archives", type=Path, help="Directory of pinned iDroid.tar.gz and reims-vgpu.tar.gz")
     args = parser.parse_args()
+    if args.widgets and args.media == "prism":
+        parser.error("--prism opens a foreground app and cannot capture --widgets")
     if args.widgets or args.media:
         args.springboard = True
     if args.pipelines and (not args.android or args.springboard):
-        parser.error("--pipelines requires --android and runs separately from --springboard, --widgets, --media, --asset and --player")
+        parser.error("--pipelines requires --android and runs separately from --springboard, --widgets, --media, --asset, --player and --prism")
     for path in (args.apk, args.system_disk, args.sdk16 if args.media or not args.springboard else None, args.ndk, args.kernel):
         if path is not None and not path.exists():
             parser.error(f"Missing input: {path}")

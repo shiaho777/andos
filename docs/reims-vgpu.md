@@ -424,9 +424,37 @@ Metal 桌面镜像将 `com.apple.coremedia.player.xpc` 和 `com.apple.coremedia.
 Verified AVPlayer pause, exact seek, two end notifications and 10 NV12 frames
 ```
 
-这项检查在独立进程中验证图层就绪和视频输出，未将播放器图层嵌入前台应用窗口。桌面截图用于检查 SpringBoard。测试不衡量视频流畅度，也没有覆盖网络播放、音视频同步或真机硬件解码性能。
+`--player` 在独立进程中验证图层就绪和视频输出，桌面截图用于检查 SpringBoard。要检查播放器在应用窗口里显示的画面，请运行下面的 Prism 测试。
 
 如果旧镜像能读取轨道，但 `AVPlayerItemVideoOutput` 初始化返回空值，先检查 `visualcontext.xpc`。如果创建播放器后得到 `-11819`，检查日志中是否有 `player.xpc` 查找失败。重新构建带 `--springboard-root` 的运行时并打包 APK 可更新服务配置。
+
+#### 验证前台应用中的 AVPlayerLayer
+
+[Prism](../tools/android/fixtures/Prism.m) 是一个 UIKit 播放器。它将 `AVPlayerLayer` 嵌入应用窗口，自动播放三秒钟的本地无声 MP4。影片分辨率为 176 × 96，每秒两帧，相邻帧改变一个高对比度色块。可以用进度条定位，也可以暂停、逐帧前后跳转和重播。
+
+按[桌面测试](#用-android-vulkan-绘制-springboard)准备环境及 iOS 16.5 SDK。以下命令需要 Apple Silicon 和 ARM64 Android Vulkan 宿主。请替换 APK 路径、系统盘和设备序列号。前台应用会遮住桌面，因此 `--prism` 不能和 `--widgets` 一起使用。其他媒体测试也需单独运行。
+
+```sh
+work=$(mktemp -d)
+python3 -B tools/reims/probe.py --prism \
+  --apk apk/com.hakios.vm/app/build/outputs/apk/debug/app-debug.apk \
+  --ndk "$HOME/Library/Android/sdk/ndk/28.2.13676358" \
+  --system-disk userland/system.apfs --android emulator-5574 \
+  --out "$work/prism"
+open "$work/prism/prism-3.ppm"
+```
+
+探针在本机生成 `Prism.ipa`，在临时启动镜像加入安装程序和测试包。安装程序复用[应用管理逻辑](../userland/src/apk_install.h)，通过 LaunchServices 安装、核对容器并启动应用。测试不写入 Android 上已保存的用户数据盘。可从输出目录取出这份 IPA，按[应用安装说明](android-install.md#验证传输和安装)手动体验。
+
+自动测试检查应用进入前台、独立的 `mediaserverd` 进程调用 Android MediaCodec 解码六帧，以及应用在图层就绪时收到片尾通知。播放器保留最后一帧时可能仍持有解码会话。测试要求 Android 图形宿主正常退出。
+
+探针从 iOS 最终显示缓冲中按顺序捕获六个不同的稳定画面，保存为 `prism-0.ppm` 至 `prism-5.ppm`。按 1125 × 2436 竖屏布局，每帧检查 66 个色块，每个色块取九个点，按 BT.709 视频范围换算后每个 RGB 通道最多允许相差 3。最后的 `springboard.ppm` 也必须显示第六帧。成功时输出以下结果。
+
+```text
+Verified foreground AVPlayerLayer across six displayed frames and 396 BT.709 blocks
+```
+
+这项测试覆盖自动播放和最终画面。它不模拟手势，也不衡量高帧率流畅度、网络播放、音视频同步或真机硬件解码性能。
 
 #### Android 通道测试
 

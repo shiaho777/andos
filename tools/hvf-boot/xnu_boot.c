@@ -19,6 +19,7 @@
 #include <pthread.h>
 #include <sys/socket.h>
 #include "../reims/widget_capture.h"
+#include "../reims/prism_capture.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <limits.h>
@@ -94,7 +95,7 @@ struct dt_writer {
 static uint8_t *ram;
 static uint64_t mem_size = MEM_SIZE;
 static uint64_t pram_pa = PRAM_PA;
-static char uart_log[1 << 20];
+static char uart_log[1 << 22];
 static size_t uart_len;
 static int saw_gpu_line;
 static unsigned post_draws;
@@ -169,6 +170,7 @@ static pthread_t reims_thread;
 static int reims_stopping;
 static int widgets;
 static int player_pending;
+static int prism_pending;
 static uint8_t ring_progress;
 static uint8_t *reims_data;
 static int reims_waiting[HK_REIMS_SESSIONS + 1];
@@ -1456,6 +1458,10 @@ disk_boot_result(void)
 	}
 	line = uart_log + line_start;
 	line_start = uart_len;
+	if (prism_pending) {
+		if (strstr(line, "reims: prism failed") || strstr(line, "userabort: Prism[")) return -1;
+		if (strstr(line, "reims: prism playback ended")) prism_pending = 0;
+	}
 	if (player_pending) {
 		if (strstr(line, "reims: player failed") || strstr(line, "userabort: media-test[")) return -1;
 		if (strstr(line, "reims: player playback verified")) player_pending = 0;
@@ -1486,6 +1492,10 @@ main(int argc, char **argv)
 	int metal_board = panel_dir && getenv("HAKIOS_REIMS_SPRINGBOARD");
 	widgets = metal_board && getenv("HAKIOS_REIMS_WIDGETS");
 	player_pending = metal_board && getenv("HAKIOS_REIMS_PLAYER");
+	int prism = metal_board && getenv("HAKIOS_REIMS_PRISM");
+	prism_pending = prism;
+	unsigned prism_frames = 0;
+	uint64_t prism_refresh = 0;
 	unsigned fb_row = FB_ROW + (metal_board ? 8 : 0);
 	size_t fb_size = (fb_row * FB_HEIGHT + PAGE - 1) & ~(PAGE - 1);
 	if (disk_boot) {
@@ -1818,7 +1828,20 @@ main(int argc, char **argv)
 				}
 			}
 			uint8_t rings = __atomic_load_n(&ring_progress, __ATOMIC_ACQUIRE);
-			capture = stable && !player_pending && hk_panel_ready(colored_frames, widgets, rings);
+			if (prism && new_frame) {
+				uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+				int first = hk_prism_visible(fb, fb_row, prism_frames);
+				if (first || (prism_refresh && now >= prism_refresh && hk_prism_visible(fb, fb_row, prism_frames - 1))) {
+					char path[PATH_MAX];
+					unsigned frame = first ? prism_frames++ : prism_frames - 1;
+					int n = snprintf(path, sizeof(path), "%s/prism-%u.ppm", panel_dir, frame);
+					if (n < 0 || (size_t)n >= sizeof(path)) die("Prism path", -1);
+					write_panel_to(fb, path, fb_row);
+					if (first) fprintf(stderr, "[ok] Prism frame %u at scanout %u\n", frame, seq);
+					prism_refresh = first ? now + 150000000ULL : 0;
+				}
+			}
+			capture = stable && !player_pending && !prism_pending && hk_panel_ready(colored_frames, widgets, rings);
 			if (widgets && colored_frames >= 3 && rings != HK_RINGS_READY && !waiting_for_rings) {
 				fprintf(stderr, "\n[widgets] waiting for ActivityRingsUI readbacks empty=%d filled=%d\n",
 				    !!(rings & HK_RING_EMPTY), !!(rings & HK_RING_FILL));

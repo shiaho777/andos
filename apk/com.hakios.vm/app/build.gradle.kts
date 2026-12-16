@@ -138,7 +138,7 @@ val prepareQemuAssets = qemuRuntime.orNull?.let {
             repo.resolve("userland/src/apk_wifi_settings.m"), repo.resolve("xnu/files/bsd/sys/hakios.apkgpu.h"),
             repo.resolve("userland/src/net_test.m"), repo.resolve("userland/src/apk_network.c"),
             repo.resolve("userland/src/apk_ipa.c"), repo.resolve("userland/src/apk_install.m"),
-            repo.resolve("userland/src/apk_install.entitlements"),
+            repo.resolve("userland/src/apk_install.h"), repo.resolve("userland/src/apk_install.entitlements"),
             repo.resolve("userland/src/hello_dyn.c"), repo.resolve("userland/src/inject_media.c"),
             repo.resolve("userland/src/camera_device.c"), repo.resolve("userland/src/camera_isp.c"),
             repo.resolve("userland/src/camera_isp.h"),

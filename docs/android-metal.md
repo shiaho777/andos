@@ -150,6 +150,8 @@ QEMU 与 Android Vulkan 宿主在同一台设备上运行。加载器从 `opt/ha
 
 使用 `AVPlayer` 播放本地 H.264 文件时，应用可以获取 `AVPlayerLayer` 的就绪状态并读取 `AVPlayerItemVideoOutput` 的像素。运行[播放器测试](reims-vgpu.md#用-avplayer-播放本地-mp4)检查正常速率播放、暂停、精确跳转和片尾通知。该测试使用无声视频。
 
+要检查应用窗口中的实际画面，可以[构建并安装 Prism](android-install.md#验证传输和安装)，或在 Apple Silicon 上运行[前台播放测试](reims-vgpu.md#验证前台应用中的-avplayerlayer)。后者由 HVF 启动 iOS，通过 Android 完成解码和 Vulkan 渲染，逐帧核对显示缓冲中的颜色。
+
 ### 在调试构建中验证桌面
 
 安装下节的两个调试 APK，导入新版系统盘后执行。测试启动完整的 iOS 服务，连接临时数据盘，结束时删除该盘。设备不提供 KVM 时，只有测试入口可使用 TCG，首次启动可能需要数分钟。`springboard` 检查桌面显示和保存，最多等待 15 分钟。两种桌面测试都会检查 iOS 的保存应答和完整宿主日志。缺少启动记录或出现 `pipeline refused:` 都会使测试失败。

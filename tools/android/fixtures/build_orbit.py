@@ -9,7 +9,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import zlib
 
 
-def icon(size):
+def icon(size, name="Orbit"):
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
@@ -18,7 +18,15 @@ def icon(size):
         pixels.append(0)
         for column in range(size):
             x, y = (column + .5) / size - .5, (row + .5) / size - .5
-            if (x - .22)**2 + (y + .22)**2 < .09**2:
+            if name == "Prism":
+                u = x * .95 + y * .31
+                v = y * .95 - x * .31
+                color = (16, 17, 26)
+                for i, tint in enumerate(((149, 119, 255), (100, 221, 255), (186, 250, 121))):
+                    if (u - (i - 1) * .19)**2 + max(-.08 - .10 * i - v, 0, v - .18)**2 < .072**2:
+                        color = tint
+                pixels.extend(color)
+            elif (x - .22)**2 + (y + .22)**2 < .09**2:
                 pixels.extend((111, 250, 217))
             elif .28**2 < x*x + y*y < .34**2 or x*x + y*y < .11**2:
                 pixels.extend((255, 255, 255))
@@ -38,14 +46,22 @@ def build_fixture(output, sdk, name):
                     CFBundlePackageType="APPL", CFBundleShortVersionString="2.1",
                     CFBundleSupportedPlatforms=["iPhoneOS"], CFBundleVersion="3",
                     LSRequiresIPhoneOS=True, MinimumOSVersion="16.0", UIDeviceFamily=[1], UILaunchScreen={})
-        if name == "Orbit":
+        frameworks = []
+        if name == "Prism":
+            source = here.parents[1] / "reims/avc_mp4.m"
+            frameworks = ["-framework", "AVFoundation", "-framework", "CoreMedia", "-framework", "QuartzCore"]
+            subprocess.run(["xcrun", "clang", "-fobjc-arc", "-Os", "-Wall", "-Werror", "-framework", "Foundation",
+                            "-framework", "CoreVideo", *frameworks, source, "-o", Path(work) / "movie"], check=True)
+            subprocess.run([Path(work) / "movie", bundle / "clip.mp4", "--prism"], check=True)
+            info["UISupportedInterfaceOrientations"] = ["UIInterfaceOrientationPortrait"]
+        if name in ("Orbit", "Prism"):
             for scale in (2, 3):
-                (bundle / f"Orbit60@{scale}x.png").write_bytes(icon(60 * scale))
-            info["CFBundleIcons"] = dict(CFBundlePrimaryIcon=dict(CFBundleIconFiles=["Orbit60"]))
+                (bundle / f"{name}60@{scale}x.png").write_bytes(icon(60 * scale, name))
+            info["CFBundleIcons"] = dict(CFBundlePrimaryIcon=dict(CFBundleIconFiles=[f"{name}60"]))
         (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
         subprocess.run(["xcrun", "clang", "-target", "arm64-apple-ios16.0", "-isysroot", sdk,
                         "-fobjc-arc", "-framework", "Foundation", "-framework", "UIKit", "-framework", "CoreGraphics",
-                        "-o", bundle / name, here / f"{name}.m"], check=True)
+                        *frameworks, "-o", bundle / name, here / f"{name}.m"], check=True)
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", bundle], check=True)
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", bundle], check=True)
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -65,7 +81,7 @@ def main():
     parser = argparse.ArgumentParser(description="Build a HakiOS test IPA on macOS.")
     parser.add_argument("output", type=Path)
     parser.add_argument("--sdk", type=Path, default=theos / "sdks/iPhoneOS16.5.sdk")
-    parser.add_argument("--app", choices=("Orbit", "Pulse", "Swatch", "Postcard"), default="Orbit")
+    parser.add_argument("--app", choices=("Orbit", "Pulse", "Swatch", "Postcard", "Prism"), default="Orbit")
     args = parser.parse_args()
     build_fixture(args.output, args.sdk, args.app)
 

@@ -39,7 +39,7 @@ static unsigned avcChanged(unsigned frame)
 static uint8_t avcValue(unsigned frame, unsigned block, unsigned plane)
 {
     while (frame && avcChanged(frame) != block) --frame;
-    return 24 + (block * (17 + plane * 6) + plane * 63 + frame * 47) % 195;
+    return 24 + (block * (17 + plane * 6) + plane * 63 + frame * 110) % 195;
 }
 
 static inline unsigned avcMakeUnit(AvcUnit *unit, unsigned frame)
