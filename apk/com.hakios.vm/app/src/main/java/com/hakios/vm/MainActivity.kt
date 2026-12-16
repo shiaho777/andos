@@ -234,9 +234,13 @@ class MainActivity : Activity() {
                 return
             }
             val bytes = data.getLongExtra("installBytes", 0L).takeIf { it > 0 }
-            ipaToSend = IpaSelection(id, digest, bytes)
-            setup.status(if (bytes != null) "下次启动时会在 iOS 中安装该应用。安装后请保存并退出。"
-                else "下次启动时会将 IPA 传入 iOS 临时目录，退出后清除。此操作不会安装应用。")
+            val open = bytes != null && data.getBooleanExtra("openAfterInstall", false)
+            ipaToSend = IpaSelection(id, digest, bytes, open)
+            setup.status(when {
+                open -> "下次启动时会安装该应用，并在 iOS 桌面就绪后请求打开。请保存并退出以保留应用。"
+                bytes != null -> "下次启动时会在 iOS 中安装该应用。安装后请保存并退出。"
+                else -> "下次启动时会将 IPA 传入 iOS 临时目录，退出后清除。此操作不会安装应用。"
+            })
             updateControls()
             return
         }

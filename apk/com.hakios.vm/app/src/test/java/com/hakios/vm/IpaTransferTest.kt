@@ -78,6 +78,7 @@ class IpaTransferTest {
             val header = ByteBuffer.wrap(bytes.copyOfRange(1536, 2048))
             val token = header.array().copyOfRange(24, 56)
             assertEquals("INST", String(header.array(), 88, 4))
+            assertEquals(0, header.getInt(92))
             assertEquals(90429L, header.getLong(96))
             assertEquals(request.id, String(header.array(), 104, request.id.length))
             assertEquals(0, header.get(104 + request.id.length).toInt())
@@ -96,6 +97,10 @@ class IpaTransferTest {
             reply(1, ByteArray(32))
             deliver(header.getShort(8).toInt() and 65535, token, digest)
             assertNull(transfer.actionResult())
+            transfer.desktopReady()
+            assertEquals(0, disk.readBytes()[1536 + 360].toInt())
+            reply(11)
+            assertThrows(IllegalStateException::class.java) { transfer.actionResult() }
             for ((result, reason) in listOf(2 to "空间不足", 3 to "服务不可用", 4 to "-17", 5 to "签名",
                 6 to "未确认", 7 to "系统应用", 99 to "未知")) {
                 reply(result)
@@ -108,6 +113,54 @@ class IpaTransferTest {
         val closed = disk.readBytes()
         assertTrue(closed.sliceArray(1536 until 2560).all { it == 0.toByte() })
         assertEquals(71, closed[2560].toInt())
+    }
+
+    @Test fun installationAndOpenRequireTransferAndDesktopBeforeAcceptingOpenReply() {
+        val request = IpaSelection("org.hakios.orbit", digest.hex(), 90429L, openAfterInstall = true)
+        assertThrows(IllegalArgumentException::class.java) { request.copy(installBytes = null) }
+        IpaTransfer.open(disk, source, request.sha256, request) { false }.use { transfer ->
+            fun header() = disk.readBytes().copyOfRange(1536, 2048)
+            val initial = header()
+            assertEquals("INSTOPEN", String(initial, 88, 8))
+            assertEquals(0, initial[360].toInt())
+            transfer.desktopReady()
+            assertArrayEquals(initial, header())
+            val token = initial.copyOfRange(24, 56)
+            deliver(ByteBuffer.wrap(initial).getShort(8).toInt() and 65535, token, digest)
+            fun reply(result: Int) {
+                val response = ByteArray(512)
+                "HKIRES01".toByteArray().copyInto(response)
+                token.copyInto(response, 16)
+                response[8] = result.toByte()
+                java.io.RandomAccessFile(disk, "rw").use { it.seek(2048); it.write(response) }
+            }
+            reply(11)
+            assertThrows(IllegalStateException::class.java) { transfer.actionResult() }
+            transfer.desktopReady()
+            transfer.desktopReady()
+            initial[360] = 1
+            assertArrayEquals(initial, header())
+            assertTrue(transfer.actionResult()!!.contains("已接受打开请求"))
+            reply(1)
+            assertTrue(transfer.actionResult()!!.contains("未确认自动打开"))
+            reply(10)
+            assertThrows(IllegalStateException::class.java) { transfer.actionResult() }
+            reply(5)
+            assertThrows(IllegalStateException::class.java) { transfer.actionResult() }
+        }
+        assertArrayEquals(ByteArray(1024), disk.readBytes().copyOfRange(1536, 2560))
+    }
+
+    @Test fun changedInstallRequestIsNotRewrittenWhenDesktopBecomesReady() {
+        val request = IpaSelection("org.hakios.orbit", digest.hex(), 90429L, openAfterInstall = true)
+        IpaTransfer.open(disk, source, request.sha256, request) { false }.use { transfer ->
+            val header = ByteBuffer.wrap(disk.readBytes().copyOfRange(1536, 2048))
+            deliver(header.getShort(8).toInt() and 65535, header.array().copyOfRange(24, 56), digest)
+            java.io.RandomAccessFile(disk, "rw").use { it.seek(1536 + 92); it.writeInt(0) }
+            val changed = disk.readBytes()
+            assertThrows(IllegalStateException::class.java) { transfer.desktopReady() }
+            assertArrayEquals(changed, disk.readBytes())
+        }
     }
 
     @Test fun cancellationOrReplacementBeforeStartNeverWritesControlSector() {

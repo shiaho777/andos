@@ -297,7 +297,8 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 require(!widgets && action == null && verify == null)
                 scratch.resolve("luma.bin").also { require(it.isFile) }
             } else null
-            val test = MetalBoardTest(kvmStatus() == null, widgets, fixture, onPauseChanged)
+            val test = MetalBoardTest(kvmStatus() == null, widgets, fixture, onPauseChanged,
+                openAfterInstall = action is IpaSelection && action.openAfterInstall)
             runIos(state, mode, 60f, onStatus, {}, onScanout, action, boardTest = test)
         }
 
@@ -363,7 +364,13 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                             metal.directory.resolve(name).copyTo(directory.resolve("luma-$name"), overwrite = true)
                         }
                     }
-                    metal.directory.resolve("host.log").useLines { verifyBoardPipelines(it) }
+                    val log = metal.directory.resolve("host.log")
+                    try {
+                        log.useLines { verifyBoardPipelines(it) }
+                    } catch (error: IllegalStateException) {
+                        log.copyTo(directory.resolve("failed-pipelines.log"), overwrite = true)
+                        throw error
+                    }
                 }
                 result
             }
@@ -760,11 +767,9 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 }
                 if (appSession != null && !ipaPending && actionResult == null && now >= nextActionPoll) {
                     val output = scanoutStatus.get()
-                    if (appSession is SavedAppSession && now >= openAfter && output != null && output.failure == null) {
-                        appSession.desktopReady()
-                    }
                     nextActionPoll = now + 250
                     actionResult = try {
+                        if (now >= openAfter && output != null && output.failure == null) appSession.desktopReady()
                         appSession.actionResult()
                     } catch (error: IllegalStateException) {
                         return error.message ?: "应用操作失败。"

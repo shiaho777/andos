@@ -22,8 +22,9 @@ internal fun verifyBoardPipelines(lines: Sequence<String>) {
 }
 
 internal class MetalBoardTest(val kvm: Boolean, widgets: Boolean, val luma: File? = null,
-                              val onPauseChanged: ((Boolean, Process, MetalVm) -> Unit)? = null) {
-    val slowClock = (widgets || luma != null) && !kvm
+                              val onPauseChanged: ((Boolean, Process, MetalVm) -> Unit)? = null,
+                              openAfterInstall: Boolean = false) {
+    val slowClock = (widgets || luma != null || openAfterInstall) && !kvm
     val arguments = if (slowClock) listOf("-fw_cfg", "name=opt/hakios/tcg-widget-clock,string=1") else emptyList()
 }
 

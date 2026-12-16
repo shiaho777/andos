@@ -17,6 +17,7 @@ import android.text.format.Formatter
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -149,10 +150,11 @@ class IpaActivity : Activity() {
         }
     }
 
-    private fun select(file: IpaLibrary.Item, install: Boolean, userspace: Boolean = false) {
+    private fun select(file: IpaLibrary.Item, install: Boolean, userspace: Boolean = false, openAfterInstall: Boolean = false) {
         runJob("正在核对应用包…", true, { request -> store.select(file, install) { request.cancelled } }) {
             val data = Intent().putExtra("ipaId", it.id).putExtra("ipaDigest", it.sha256)
             if (userspace) data.putExtra("userspace", true)
+            if (openAfterInstall) data.putExtra("openAfterInstall", true)
             it.installBytes?.let { bytes -> data.putExtra("installBytes", bytes) }
             setResult(RESULT_OK, data)
             finish()
@@ -247,10 +249,18 @@ class IpaActivity : Activity() {
                         }, row(12))
                     }
                     card.addView(action("下次启动时安装", window == null) {
+                        val open = CheckBox(this).apply {
+                            text = "安装成功后自动打开"
+                            isChecked = false
+                        }
                         show(AlertDialog.Builder(this).setTitle("安装到当前 iOS？")
+                            .setView(column().apply {
+                                setPadding(dp(18), dp(4), dp(18), 0)
+                                addView(open)
+                            })
                             .setMessage("${info.name}\n${info.id}\n\n可能替换同标识的已安装应用。请仅安装可信来源的应用包，安装后选择“保存并退出”以保留应用。")
                             .setNegativeButton("取消", null)
-                            .setPositiveButton("安排安装") { _, _ -> select(file, true) })
+                            .setPositiveButton("安排安装") { _, _ -> select(file, true, openAfterInstall = open.isChecked) })
                     }, row(12))
                     card.addView(action("仅传入临时目录") { select(file, false) }, row(6))
                 }

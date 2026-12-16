@@ -430,7 +430,7 @@ Metal 桌面启动镜像为 `backboardd` 设置 `CA_DISABLE_DIRTY_REGIONS=1`，�
 
 ### 无 KVM 时的桌面测试时钟
 
-双核 TCG 同时启动多个扩展时，iOS 的 launchd 可能在约 5 秒后终止尚未完成注册的扩展，日志中会出现 `killing extension hanging on launch`。Android 的 `-e metal widgets` 和 `-e metal luma` 测试在没有 KVM 时使用慢速客体时钟，给扩展和前台应用留出足够的模拟执行时间。Android 仍按自身时钟执行 20 分钟上限和保存检查。常规启动、`springboard`、计算自检、KVM 和 HVF 均保持原来的时钟。
+双核 TCG 同时启动多个扩展时，iOS 的 launchd 可能在约 5 秒后终止尚未完成注册的扩展，日志中会出现 `killing extension hanging on launch`。Android 的 `-e metal widgets` 和 `-e metal luma` 测试在没有 KVM 时使用慢速客体时钟，给扩展和前台应用留出足够的模拟执行时间。[安装并打开 Orbit 的测试](android-install.md#安装到-ios)也在首次启动时使用此设置，重启核对注册时恢复原时钟。超时和保存检查仍按 Android 时钟执行。普通启动、默认的 `springboard` 测试、计算自检、KVM 和 HVF 均保持原来的时钟。
 
 测试通过 QEMU 的 `opt/hakios/tcg-widget-clock` 请求慢速时钟。对本项目使用的 62.5 MHz 虚拟计数器，EFI 加载器向 XNU 提供 625 MHz 的时间基准。每个客体秒约对应 10 个 Android 秒，动画、系统计时和服务等待都会变慢。启动器会核对加载器的 `TCG widget clock: timebase 625000000 Hz` 记录，配置不匹配时报告错误。此模式只用于验证功能，不能据此评估启动性能、时钟同步或真机表现。
 

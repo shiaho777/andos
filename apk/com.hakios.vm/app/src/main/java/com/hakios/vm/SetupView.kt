@@ -263,7 +263,11 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         cancelIpa.isEnabled = idle
         if (ipa != null) cancelIpa.text = when (ipa) {
             is SavedAppAction -> "待${ipa.operation.label} · ${ipa.id}\n点此取消${ipa.operation.label}"
-            is IpaSelection -> if (ipa.install) "待安装 · ${ipa.id}\n点此取消安装" else "待传入 · ${ipa.id}\n点此取消传入"
+            is IpaSelection -> when {
+                ipa.openAfterInstall -> "待安装并打开 · ${ipa.id}\n点此取消安装并打开"
+                ipa.install -> "待安装 · ${ipa.id}\n点此取消安装"
+                else -> "待传入 · ${ipa.id}\n点此取消传入"
+            }
         }
         notice.text = when {
             !enough -> "存储空间不足，请释放空间后重试。"

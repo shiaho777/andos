@@ -1,5 +1,19 @@
 #import "apk_install.h"
 
+static BOOL
+desktop_ready(int disk, const uint8_t *header, size_t flag)
+{
+	uint8_t current[512];
+	for (int i = 0; i < 3600; i++) {
+		if (pread(disk, current, sizeof(current), 1536) != sizeof(current) ||
+		    memcmp(header, current, flag) || memcmp(header + flag + 1, current + flag + 1, sizeof(current) - flag - 1))
+			return NO;
+		if (current[flag]) return current[flag] == 1;
+		usleep(250000);
+	}
+	return NO;
+}
+
 int
 main(void)
 {
@@ -35,16 +49,7 @@ main(void)
 		close(disk);
 		return 0;
 	}
-	if (opening && !header[8]) {
-		uint8_t current[512];
-		for (int i = 0; i < 3600 && !header[8]; i++) {
-			usleep(250000);
-			if (pread(disk, current, sizeof(current), 1536) != sizeof(current) ||
-			    memcmp(header, current, 8) || memcmp(header + 9, current + 9, 503)) break;
-			header[8] = current[8];
-		}
-	}
-	if (opening && header[8] != 1) {
+	if (opening && !desktop_ready(disk, header, 8)) {
 		close(disk);
 		return 1;
 	}
@@ -56,9 +61,10 @@ main(void)
 		int32_t code = 0;
 		header[356] = 0;
 		NSString *container = saved ? [NSString stringWithUTF8String:(char *)header + 320] : nil;
+		NSString *installedContainer = nil;
 		@try {
 			if (identifier.length && (!saved || container.length == 36))
-				result = apply(identifier, container, opening, __builtin_bswap64(expanded), &code);
+				result = apply(identifier, container, opening, __builtin_bswap64(expanded), &code, &installedContainer);
 		} @catch (NSException *exception) {
 			printf("apk-install: exception %s\n", exception.name.UTF8String);
 		}
@@ -66,12 +72,23 @@ main(void)
 			unlink(ARCHIVE);
 			rmdir(INBOX);
 		}
+		if (result == Installed && !memcmp(header + 92, "OPEN", 4)) {
+			printf("apk-install: registered %s, waiting for desktop\n", identifier.UTF8String);
+			@try {
+				if (installedContainer.length == 36 && desktop_ready(disk, header, 360) &&
+				    apply(identifier, installedContainer, YES, 0, &code, NULL) == OpenRequested)
+					result = InstalledAndOpenRequested;
+			} @catch (NSException *exception) {
+				printf("apk-install: open exception %s\n", exception.name.UTF8String);
+			}
+		}
 		memcpy(reply, "HKIRES01", 8);
 		reply[8] = result;
 		uint32_t number = htonl((uint32_t)code);
 		memcpy(reply + 12, &number, sizeof(number));
 		memcpy(reply + 16, header + 24, 32);
-		const char *status = result == Installed ? "registered" : result == Removed ? "removed" :
+		const char *status = result == InstalledAndOpenRequested ? "registered-open-requested" :
+		    result == Installed ? "registered" : result == Removed ? "removed" :
 		    result == OpenRequested ? "open-requested" : "failed";
 		printf("apk-install: %s %s result=%d\n", status, identifier.UTF8String ?: "unknown", result);
 		if (pwrite(disk, reply, sizeof(reply), 2048) != sizeof(reply)) {

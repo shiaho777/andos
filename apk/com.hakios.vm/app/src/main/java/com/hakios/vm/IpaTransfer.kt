@@ -14,18 +14,42 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import kotlin.concurrent.thread
 
-internal data class IpaSelection(override val id: String, val sha256: String, val installBytes: Long? = null) : AppAction {
+internal data class IpaSelection(override val id: String, val sha256: String, val installBytes: Long? = null,
+                                 val openAfterInstall: Boolean = false) : AppAction {
+    init {
+        require(!openAfterInstall || installBytes != null)
+    }
+
     val install get() = installBytes != null
 }
 
 internal sealed class AppSession(private val disk: File, val action: AppAction?) : AutoCloseable {
     protected val secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
 
-    protected fun writeHeader(data: ByteArray) {
+    private var pendingHeader: ByteArray? = null
+    private var readySent = false
+
+    protected fun writeHeader(data: ByteArray, waitForDesktop: Boolean = false) {
+        pendingHeader = data.takeIf { waitForDesktop }
         RandomAccessFile(disk, "rw").use {
             it.seek(1536)
             it.write(data)
         }
+    }
+
+    fun desktopReady() {
+        val header = pendingHeader ?: return
+        if (this is IpaTransfer && status != IpaTransfer.Status.RECEIVED) return
+        RandomAccessFile(disk, "rw").use {
+            it.seek(1536)
+            val current = ByteArray(512)
+            it.readFully(current)
+            check(header.contentEquals(current)) { "应用请求已变更，取消自动打开。" }
+            it.seek(1536L + if (action is IpaSelection) 360 else 8)
+            it.writeByte(1)
+        }
+        readySent = true
+        pendingHeader = null
     }
 
     fun actionResult(): String? {
@@ -52,7 +76,13 @@ internal sealed class AppSession(private val disk: File, val action: AppAction?)
             else -> error("iOS 未确认卸载，未保存本次更改。")
         }
         return when (reply[8].toInt()) {
-            1 -> "已安装 ${request.id}，请保存并退出以保留应用。"
+            1 -> if (request is IpaSelection && request.openAfterInstall)
+                "已安装 ${request.id}，未确认自动打开。可从桌面打开，请保存并退出以保留应用。"
+                else "已安装 ${request.id}，请保存并退出以保留应用。"
+            11 -> {
+                check(request is IpaSelection && request.openAfterInstall && readySent) { "iOS 返回了未请求的自动打开结果。" }
+                "已安装 ${request.id}，iOS 已接受打开请求。请保存并退出以保留应用。"
+            }
             2 -> error("iOS 临时盘空间不足，无法展开并安装应用。")
             3 -> error("iOS 安装服务不可用，请检查系统和启动镜像。")
             4 -> error("iOS 拒绝安装应用，错误码 ${ByteBuffer.wrap(reply).getInt(12)}。")
@@ -75,13 +105,6 @@ internal class SavedAppSession private constructor(disk: File, request: SavedApp
         put(request.container.toByteArray())
     }.array()
 
-    fun desktopReady() {
-        if (action is SavedAppAction && action.operation == AppOperation.OPEN && header[8].toInt() == 0) {
-            header[8] = 1
-            writeHeader(header)
-        }
-    }
-
     override fun close() = writeHeader(ByteArray(1024))
 
     companion object {
@@ -93,7 +116,7 @@ internal class SavedAppSession private constructor(disk: File, request: SavedApp
             state.image.checkUnchanged()
             val session = SavedAppSession(state.disk, request)
             try {
-                session.writeHeader(session.header)
+                session.writeHeader(session.header, request.operation == AppOperation.OPEN)
                 return session
             } catch (error: Throwable) {
                 session.close()
@@ -121,10 +144,11 @@ internal class IpaTransfer private constructor(disk: File, private val input: Fi
             require(it.id.length in 1..200 && it.id.matches(Regex("[A-Za-z0-9.-]+")))
             require(checkNotNull(it.installBytes) in 1..(2L shl 30))
             header.put("INST".toByteArray())
+            if (it.openAfterInstall) header.put("OPEN".toByteArray())
             header.position(96)
             header.putLong(it.installBytes).put(it.id.toByteArray())
         }
-        writeHeader(header.array())
+        writeHeader(header.array(), installation?.openAfterInstall == true)
         worker = thread(name = "HakiOS-IPA", isDaemon = true) {
             try {
                 while (!server.isClosed) {

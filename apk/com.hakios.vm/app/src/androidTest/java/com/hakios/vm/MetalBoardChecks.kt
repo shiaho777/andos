@@ -13,12 +13,13 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 
 internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, install: Boolean, uninstall: Boolean, launchOrbit: Boolean,
-                                             luma: Boolean = false, pause: Boolean = false, interrupt: MetalLossCheck? = null) {
+                                             luma: Boolean = false, pause: Boolean = false, interrupt: MetalLossCheck? = null,
+                                             openAfterInstall: Boolean = false) {
     val ipa = ipaId?.let { id ->
         val library = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
         val item = library.items().single { it.info?.id == id }
-        if (launchOrbit) require(item.info?.version == "2.1") { "请用 build_orbit.py 生成并导入 Orbit 2.1。" }
-        library.select(item, install) { false }
+        if (launchOrbit || openAfterInstall) require(item.info?.version == "2.1") { "请用 build_orbit.py 生成并导入 Orbit 2.1。" }
+        library.select(item, install) { false }.copy(openAfterInstall = openAfterInstall)
     }
     val scratch = Files.createTempDirectory(targetContext.cacheDir.toPath(), "test-board-").toFile()
     try {
@@ -44,7 +45,7 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
             Log.i("HakiOSMetal", "Luma restored and saved again, generation ${saved.generation} -> ${restored.generation}")
             return
         }
-        bootBoard(widgets, ipa, scratch, null, luma = luma, pause = pause)
+        bootBoard(widgets, ipa, scratch, null, launchOrbit = openAfterInstall, luma = luma, pause = pause)
         if (install) {
             val cache = targetContext.cacheDir
             cache.resolve("springboard.png").copyTo(cache.resolve("installed.png"), overwrite = true)
@@ -79,7 +80,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
                                       launcher: QemuLauncher = QemuLauncher(targetContext)) {
     val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val activity = startActivitySync(intent) as MainActivity
-    val orbit = if (launchOrbit) OrbitCheck(launcher, targetContext.cacheDir, ipa is SavedAppAction) else null
+    val orbit = if (launchOrbit) OrbitCheck(launcher, targetContext.cacheDir, ipa != null) else null
     val stream = if (luma && interrupt == null) LumaCheck(launcher, targetContext.cacheDir, pause) else null
     val onPause: ((Boolean, Process, MetalVm) -> Unit)? = when {
         interrupt != null -> { paused, vm, metal -> interrupt.disconnect(paused, vm, metal, launcher, scratch) }
@@ -111,6 +112,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
             Log.i("HakiOSMetal", status.text)
             if (status.phase == SessionPhase.READY) {
                 check(mode.label in status.text)
+                if (ipa is IpaSelection && ipa.openAfterInstall) check("iOS 已接受打开请求" in status.text)
                 ready.set(true)
             }
         }) { frame ->
@@ -177,9 +179,11 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
                 lines.any { it.startsWith("apk-ipa: received ") && it.endsWith("sha256=" + ipa.sha256) }
             }
             check(verified) { "iOS 接收的 IPA 摘要不匹配。" }
-            if (ipa.install) check(serial.useLines { lines ->
-                lines.any { it == "apk-install: registered ${ipa.id} result=1" }
-            }) { "未确认 iOS 应用安装。" }
+            if (ipa.install) {
+                val expected = if (ipa.openAfterInstall) "apk-install: registered-open-requested ${ipa.id} result=11"
+                    else "apk-install: registered ${ipa.id} result=1"
+                check(serial.useLines { lines -> lines.count { it == expected } == 1 }) { "未确认 iOS 应用操作。" }
+            }
         }
         if (mode == RenderMode.SOFTWARE) {
             val args = serial.useLines { lines -> lines.first { it.startsWith("cmdline: ") }.split(' ') }
@@ -190,7 +194,9 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
             }
         }
         if (verify != null) {
-            check(serial.useLines { it.any { line -> line == "apk-install: restored $verify" } })
+            check(serial.useLines { lines ->
+                lines.filter { it.startsWith("apk-install: ") }.toList() == listOf("apk-install: restored $verify")
+            })
             check(serial.useLines { it.none { line -> line.startsWith("apk-ipa: received ") } })
         }
         if (widgets) {

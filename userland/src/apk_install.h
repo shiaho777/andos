@@ -24,7 +24,7 @@
 - (BOOL)isInstalled;
 @end
 
-enum Result { Installed = 1, Storage, Unavailable, Rejected, Signature, Unconfirmed, Protected, Removed, Changed, OpenRequested };
+enum Result { Installed = 1, Storage, Unavailable, Rejected, Signature, Unconfirmed, Protected, Removed, Changed, OpenRequested, InstalledAndOpenRequested };
 
 static BOOL
 user_app(LSApplicationProxy *app, NSString *identifier)
@@ -59,7 +59,7 @@ saved_action(LSApplicationWorkspace *ws, Class proxy, NSString *identifier, NSSt
 }
 
 static enum Result
-apply(NSString *identifier, NSString *container, BOOL opening, uint64_t expanded, int32_t *code)
+apply(NSString *identifier, NSString *container, BOOL opening, uint64_t expanded, int32_t *code, NSString **installedContainer)
 {
 	if ([identifier.lowercaseString hasPrefix:@"com.apple."]) return Protected;
 	if (!dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY)) return Unavailable;
@@ -87,7 +87,12 @@ apply(NSString *identifier, NSString *container, BOOL opening, uint64_t expanded
 		return Rejected;
 	}
 	for (int i = 0; i < 20; i++) {
-		if (user_app([proxy applicationProxyForIdentifier:identifier], identifier)) return Installed;
+		LSApplicationProxy *installed = [proxy applicationProxyForIdentifier:identifier];
+		if (user_app(installed, identifier)) {
+			if (installedContainer)
+				*installedContainer = installed.bundleURL.path.stringByResolvingSymlinksInPath.stringByDeletingLastPathComponent.lastPathComponent;
+			return Installed;
+		}
 		usleep(250000);
 	}
 	return Unconfirmed;

@@ -47,9 +47,9 @@ ZIP 根目录只能有一个文件，文件名为 `system.apfs`。GZIP 解压后
 ### 安装到 iOS
 
 1. 在 HakiOS 主页安装系统镜像，打开「管理 IPA 应用包」。若刚从文件管理器分享了文件，请先回到主页。
-2. 选择可信应用包下的「下次启动时安装」。核对名称和标识符后点「安排安装」。这可能更新同一标识符的用户应用。系统应用不支持覆盖。
-3. 回到主页，检查「待安装」处的标识符，点「启动 iOS」。也可使用高级选项中的 Metal 启动。启动前可以点待安装项取消。每次只安排一个应用，更换镜像、结束启动或关闭页面后需要重新选择。
-4. 等待 iOS 安装和注册。进入桌面后，按 Android 返回键可以在会话面板查看安装结果。用「保存并退出」保留应用和数据。强制结束进程可能丢失本次安装。
+2. 选择可信应用包下的「下次启动时安装」。核对名称和标识符。如果希望在同一次启动中运行应用，勾选「安装成功后自动打开」，默认只安装。点「安排安装」。这可能更新同一标识符的用户应用。系统应用不支持覆盖。
+3. 回到主页，检查「待安装」或「待安装并打开」处的标识符，点「启动 iOS」。也可使用高级选项中的 Metal 启动。启动前点待安装项会取消整项操作。每次只安排一个应用，更换镜像、结束启动或关闭页面后需要重新选择。
+4. 等待 iOS 安装和注册。勾选了自动打开时，桌面就绪后系统会尝试打开刚安装的应用。按 Android 返回键可以在会话面板查看结果。如果显示「未确认自动打开」，仍可从 iOS 桌面手动打开。用「保存并退出」保留应用和数据。强制结束进程可能丢失本次安装。
 
 Android 上的 IPA 和 iOS 里的应用分别保存。应用和数据跟随当前系统镜像对应的用户数据盘。删除 Android 本地副本不会卸载应用。安装成功只表示 iOS 已注册该应用，应用运行还可能依赖系统版本、硬件或网络服务。
 
@@ -116,7 +116,17 @@ adb exec-out run-as com.hakios.vm cat cache/installed.log | grep -a 'apk-install
 adb exec-out run-as com.hakios.vm cat cache/qemu/guest.log | grep -a 'apk-install:'
 ```
 
-使用上面构建的 Orbit 2.1 可以加上 `-e launchOrbit true`。测试会在第二次启动后滑到桌面第二页，点 Orbit 图标，再点「Tap to launch」。第三次启动时，由 Android 从已保存的应用列表选择 Orbit 并请求打开，再次验证触控。测试检查 iOS 进程启动记录、应用标题和按钮所在区域，以及点按后从靛蓝变成青绿色的背景。桌面布局和颜色检查针对 iOS 16.5 默认布局及此示例应用。
+使用上面构建的 Orbit 2.1 时，加入 `-e openAfterInstall true` 可验证安装后立即打开。首次启动检查传输摘要、安装和打开的联合回执、Orbit 进程、应用首屏与触控变色，再保存退出。第二次启动只检查注册和桌面，不再发送安装或打开请求。
+
+```sh
+adb shell am instrument -w -r -e metal springboard -e ipa org.hakios.orbit -e installIpa true -e openAfterInstall true com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb exec-out run-as com.hakios.vm cat cache/scheduled-open.png > first-open.png
+adb exec-out run-as com.hakios.vm cat cache/scheduled-touch.png > first-touch.png
+```
+
+在 API 35 ARM64 模拟器上，首次安装和启动 Orbit 的常速 TCG 测试记录了 18 次扩展启动超时。应用已打开并响应触控，但 Vulkan 宿主拒绝了一次长度为零的着色器库输入，未通过 Metal 管线检查。首次启动改用[慢速客体时钟](android-metal.md#无-kvm-时的桌面测试时钟)后没有出现扩展超时，安装、打开、触控、保存和管线检查均通过。第二次启动恢复原时钟，确认应用仍在，未再次传包或启动 Orbit，保存成功。此次有 9 次扩展启动超时。尚未确定空输入的来源。调试测试若遇到管线检查失败，可用 `adb exec-out run-as com.hakios.vm cat cache/qemu/failed-pipelines.log` 读取最近一次失败的宿主日志。
+
+也可以改用 `-e launchOrbit true`。测试会在第二次启动后滑到桌面第二页，点 Orbit 图标，再点「Tap to launch」。第三次启动时，由 Android 从已保存的应用列表选择 Orbit 并请求打开，再次验证触控。测试检查 iOS 进程启动记录、应用标题和按钮所在区域，以及点按后从靛蓝变成青绿色的背景。桌面布局和颜色检查针对 iOS 16.5 默认布局及此示例应用。
 
 ```sh
 adb shell am instrument -w -r -e metal springboard -e ipa org.hakios.orbit -e installIpa true -e launchOrbit true com.hakios.vm.test/com.hakios.vm.LayerReplayTest
@@ -143,6 +153,8 @@ adb exec-out run-as com.hakios.vm cat cache/qemu/guest.log | grep -a 'apk-instal
 [构建脚本](../userland/build-disk-boot.sh)在普通和 Metal 桌面启动镜像中加入系统安装服务配置，并用 macOS 的 `/usr/bin/codesign` 或 Linux 的 `ldid` 为[安装程序](../userland/src/apk_install.m)签名。更换旧版启动镜像时应一起重建 APK 和 Metal 的 `springboard.bin`。安装程序调用 iOS 16.5 的 LaunchServices 和 `installd`，在控制页偏移 2048 的扇区返回本次请求的结果。Android 只有在收到正确的传输摘要和本次安装的注册应答后才提示安装成功。
 
 [Android 发送端](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/IpaTransfer.kt)只监听本机回环地址，使用随机端口和一次性凭据。连接参数写在用户数据盘起始控制页内偏移 1536 的扇区，与保存请求和应答分开。没有选包时不启动监听。[iOS 接收端](../userland/src/apk_ipa.c)通过 QEMU 的宿主地址 `10.0.2.2` 取回文件，核对长度与 SHA-256 后重命名并向 Android 返回摘要。不需要连接外网。
+
+「安装成功后自动打开」在安装请求的 `INST` 后追加 `OPEN`。Android 收到传输应答并确认桌面输出后，核对完整请求，再将请求扇区内偏移 360 的字节置为 1。安装程序记下注册时的应用目录 UUID，在收到就绪信号后复核标识符和目录，再向 LaunchServices 请求打开。结果 11 表示安装完成且打开请求被受理，结果 1 仅确认安装。旧版安装程序忽略追加字段，仍可按普通安装保存。
 
 ### 文件检查范围
 

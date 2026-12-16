@@ -9,7 +9,8 @@ static BOOL launchApp(NSString *name)
     NSString *identifier = [@"org.hakios." stringByAppendingString:tag];
     int32_t code = 0;
     BOOL copied = [NSFileManager.defaultManager copyItemAtPath:source toPath:@ARCHIVE error:NULL];
-    enum Result result = copied ? apply(identifier, nil, NO, 1024 * 1024, &code) : Unavailable;
+    NSString *container = nil;
+    enum Result result = copied ? apply(identifier, nil, NO, 1024 * 1024, &code, &container) : Unavailable;
     unlink(ARCHIVE);
     rmdir(INBOX);
     if (result != Installed) {
@@ -17,11 +18,9 @@ static BOOL launchApp(NSString *name)
         return NO;
     }
     fprintf(stderr, "reims: %s installed %s\n", tag.UTF8String, identifier.UTF8String);
-    LSApplicationProxy *app = [NSClassFromString(@"LSApplicationProxy") applicationProxyForIdentifier:identifier];
-    NSString *container = app.bundleURL.path.stringByDeletingLastPathComponent.lastPathComponent;
     if (!container.length) return NO;
     sleep(4);
-    if (apply(identifier, container, YES, 0, &code) != OpenRequested) return NO;
+    if (apply(identifier, container, YES, 0, &code, NULL) != OpenRequested) return NO;
     fprintf(stderr, "reims: %s open requested\n", tag.UTF8String);
     return YES;
 }
