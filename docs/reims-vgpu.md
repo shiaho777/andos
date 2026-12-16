@@ -252,7 +252,7 @@ reims: child video-full exited
 reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes
 reims: IOSurface partial blits, peer pixels and padding verified
 reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes
-reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples
+reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest and 36864 linear samples
 reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels
 reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709
 reims: IOSurface VideoToolbox verified 6 retained frames, 2 synchronous handlers and suppressed output
@@ -345,22 +345,24 @@ GPU 等待共享事件期间，两个只使用 CPU 的子进程通过 Mach 端�
 
 ### 双平面视频采样
 
-[宿主补丁](../tools/reims/video-plane-conversion.patch)按 IOSurface 的像素格式区分视频范围和全范围，读取 `IOSurfaceYCbCrMatrix` 选择 BT.601、BT.709 或 BT.2020。未指定时使用 BT.601。[着色器转换器](../tools/reims/video-plane-formats.patch)把两个平面分别绑定为单通道和双通道纹理，按下表的 Metal 格式返回转换后的 RGB 或归一化的 Cr、Y、Cb。两种视图的透明度均为 1。
+[宿主补丁](../tools/reims/video-plane-conversion.patch)按 IOSurface 的像素格式区分视频范围和全范围，读取 `IOSurfaceYCbCrMatrix` 选择 BT.601、BT.709 或 BT.2020。未指定时使用 BT.601。[着色器转换器](../tools/reims/video-plane-formats.patch)把两个平面分别绑定为单通道和双通道纹理，按下表的 Metal 格式返回转换后的 RGB、归一化的 Cr、Y、Cb 或经过 sRGB 解码的线性 RGB。三种视图的透明度均为 1。
 
-| 采样 | 位深 | 视频范围 | 全范围 | RGB 转换 | 原始分量 |
-| --- | --- | --- | --- | --- | --- |
-| 4:2:0 | 8 | `420v` | `420f` | 500 | 540 |
-| 4:2:0 | 10 | `x420` | `xf20` | 505 | 543 |
-| 4:2:2 | 8 | `422v` | `422f` | 502 | 541 |
-| 4:2:2 | 10 | `x422` | `xf22` | 506 | 544 |
-| 4:4:4 | 8 | `444v` | `444f` | 503 | 542 |
-| 4:4:4 | 10 | `x444` | `xf44` | 507 | 545 |
+| 采样 | 位深 | 视频范围 | 全范围 | RGB 转换 | 原始分量 | sRGB 解码 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 4:2:0 | 8 | `420v` | `420f` | 500 | 540 | 520 |
+| 4:2:0 | 10 | `x420` | `xf20` | 505 | 543 | 525 |
+| 4:2:2 | 8 | `422v` | `422f` | 502 | 541 | 522 |
+| 4:2:2 | 10 | `x422` | `xf22` | 506 | 544 | 526 |
+| 4:4:4 | 8 | `444v` | `444f` | 503 | 542 | 523 |
+| 4:4:4 | 10 | `x444` | `xf44` | 507 | 545 | 527 |
+
+[sRGB 补丁](../tools/reims/video-plane-srgb.patch)为每个像素保留颜色矩阵运算的整数和。加 512 后右移 10 位，再限制到 0 至 8,192，得到各通道的编码值。着色器使用 metal2vulkan 已有的 513 个 sRGB 曲线节点，每 16 个编码值对应一个区间。每个区间的起始值和增量打包在一个 32 位字中，插值后按最接近的整数舍入，恰好在中间时取偶数。最大编码值使用最后一个区间的右端点。这样可以在过滤前对每个像素独立解码。
 
 [线性采样补丁](../tools/reims/video-plane-linear.patch)用于两个过滤器均为线性、未启用 mip 过滤且各向同性的采样器。位置按亮度平面大小换算到像素坐标，每轴的小数权重四舍五入到 1/256。转换器先重建四个相邻像素各自的色度并执行颜色转换，再混合四个结果。这能保留单个像素的颜色截断效果。如果两次取样落到同一边缘像素，该轴只保留一次取样的权重。
 
-每个像素的二维整数权重为两个方向的权重之积，四项合计 65,536。RGB 视图以 2,048 为满量程，每项乘积右移 7 位后求和，再四舍五入除以 512。8 位和 10 位原始分量视图分别以 4,080 和 4,092 为满量程，每项乘积右移 4 位后求和，再四舍五入除以 4,096。最后将结果归一化。未启用线性过滤的最近邻采样仍直接读取目标像素。混合过滤、各向异性和 mip 过滤仍沿用原路径。
+每个像素的二维整数权重为两个方向的权重之积，四项合计 65,536。普通 RGB 视图以 2,048 为满量程，sRGB 视图以 8,192 为满量程。两者的每项乘积均右移 7 位后求和，再四舍五入除以 512。8 位和 10 位原始分量视图分别以 4,080 和 4,092 为满量程，每项乘积右移 4 位后求和，再四舍五入除以 4,096。最后将结果归一化。未启用线性过滤的最近邻采样仍直接读取目标像素。混合过滤、各向异性和 mip 过滤仍沿用原路径。
 
-[颜色自检](../tools/reims/video_color_test.h)用 12 种 IOSurface 像素格式和 4 种矩阵设置生成 48 张 16 × 8 图像。每张图像依次绑定两种视图，对所有像素执行整数坐标读取、最近邻采样和两次线性采样，共 49,152 个四通道结果。[着色器](../tools/reims/video.metal)使用小数坐标覆盖半步舍入和图像边界。编译期采样器使用边缘钳位，运行时采样器使用零边界并加上 (1, −1) 像素偏移。原始分量视图在零边界模式仍钳位到边缘。RGB 结果精确比较，原始分量允许的绝对误差为 0.000002。
+[颜色自检](../tools/reims/video_color_test.h)用 12 种 IOSurface 像素格式和 4 种矩阵设置生成 48 张 16 × 8 图像。每张图像依次绑定三种视图，对所有像素执行整数坐标读取、最近邻采样和两次线性采样，共 73,728 个四通道结果。[着色器](../tools/reims/video.metal)使用小数坐标覆盖半步舍入和图像边界。编译期采样器使用边缘钳位，运行时采样器使用零边界并加上 (1, −1) 像素偏移。原始分量视图在零边界模式仍钳位到边缘。两种 RGB 结果均精确比较，原始分量允许的绝对误差为 0.000002。
 
 在 Apple Silicon 上可以从仓库根目录运行[原生 Metal 对照](../tools/reims/video_native.m)。原生程序和 iOS 自检使用相同的着色器和 CPU 计算公式。macOS 显式提供两个平面的行跨度和偏移，iOS 由内核根据像素格式推导布局。
 
@@ -371,7 +373,7 @@ xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Me
 "$work/video-native" tools/reims/video.metal
 ```
 
-10 位分量存放在 16 位字的高 10 位。上述采样验证不覆盖打包的 10 位格式和 sRGB 视图。
+10 位分量存放在 16 位字的高 10 位。Apple M4 Pro 原生 Metal 和 API 35 ARM64 Android 模拟器上的两次 TCG 客体自检均通过。每轮包含 24,576 个 sRGB 结果。第二次启动时，宿主从缓存读取 9 份着色器记录，无需重新翻译。验证范围限于计算着色器的直接纹理绑定，不含打包的 10 位格式、sRGB 渲染目标或混合过滤。
 
 ### AVC 解码与 Metal 回读
 

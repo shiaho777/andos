@@ -1,20 +1,22 @@
 #include <math.h>
 
+enum { ColorRGB, ColorCodes, ColorSRGB, ColorViews };
+
 enum { ColorWidth = 16, ColorHeight = 8, ColorStride = ColorWidth * ColorHeight * 16 };
 
 typedef struct {
     uint32_t surface[2];
-    unsigned view[2];
+    unsigned formats[ColorViews];
     unsigned wide, dx, dy;
 } ColorLayout;
 
 static const ColorLayout colorLayouts[] = {
-    {{'420v', '420f'}, {500, 540}, 0, 2, 2},
-    {{'x420', 'xf20'}, {505, 543}, 1, 2, 2},
-    {{'422v', '422f'}, {502, 541}, 0, 2, 1},
-    {{'x422', 'xf22'}, {506, 544}, 1, 2, 1},
-    {{'444v', '444f'}, {503, 542}, 0, 1, 1},
-    {{'x444', 'xf44'}, {507, 545}, 1, 1, 1}
+    {{'420v', '420f'}, {500, 540, 520}, 0, 2, 2},
+    {{'x420', 'xf20'}, {505, 543, 525}, 1, 2, 2},
+    {{'422v', '422f'}, {502, 541, 522}, 0, 2, 1},
+    {{'x422', 'xf22'}, {506, 544, 526}, 1, 2, 1},
+    {{'444v', '444f'}, {503, 542, 523}, 0, 1, 1},
+    {{'x444', 'xf44'}, {507, 545, 527}, 1, 1, 1}
 };
 
 static int colorCode(ColorLayout layout, int x, int y, int channel)
@@ -66,7 +68,23 @@ static int colorChroma(ColorLayout layout, int x, int y, int channel)
             3 * colorCode(layout, a, d, channel) + colorCode(layout, c, d, channel) + 8) >> 4;
 }
 
-static void colorConvert(unsigned wide, unsigned full, unsigned matrix, unsigned raw,
+static int colorKnot(int index)
+{
+    double value = index / 512.0;
+    double linear = value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4);
+    return (int)lround(linear * 8192);
+}
+
+static int colorSrgb(int sum)
+{
+    int q = MAX(0, MIN(8192, (sum + 512) >> 10));
+    int left = MIN(511, q >> 4);
+    int f = q - 16 * left;
+    int n = (16 - f) * colorKnot(left) + f * colorKnot(left + 1);
+    return (int)nearbyint(n / 16.0);
+}
+
+static void colorConvert(unsigned wide, unsigned full, unsigned matrix, unsigned view,
                          int luma, int cb, int cr, int *rgb)
 {
     static const int factors[2][3][3][2] = {
@@ -79,7 +97,7 @@ static void colorConvert(unsigned wide, unsigned full, unsigned matrix, unsigned
     };
     const int (*coeff)[2] = factors[full][matrix ? matrix - 1 : 0];
     int limit = wide ? 1023 : 255, shift = wide ? 0 : 2;
-    if (raw) {
+    if (view == ColorCodes) {
         rgb[0] = cr;
         rgb[1] = luma;
         rgb[2] = cb;
@@ -88,62 +106,69 @@ static void colorConvert(unsigned wide, unsigned full, unsigned matrix, unsigned
     int l = full ? 256 * ((32768 * luma + limit / 2) / limit) : 9576 * ((luma << shift) - 64);
     int b = (cb << shift) - 512, r = (cr << shift) - 512;
     for (int k = 0; k < 3; ++k) {
-        int v = (l + coeff[k][0] * b + coeff[k][1] * r + 2048) >> 12;
-        rgb[k] = MAX(0, MIN(2048, v));
+        int sum = l + coeff[k][0] * b + coeff[k][1] * r;
+        int v = (sum + 2048) >> 12;
+        rgb[k] = view == ColorSRGB ? colorSrgb(sum) : MAX(0, MIN(2048, v));
     }
 }
 
-static void colorTexel(ColorLayout layout, unsigned full, unsigned matrix, unsigned raw, int x, int y, int *rgb)
+static void colorTexel(ColorLayout layout, unsigned full, unsigned matrix, unsigned view, int x, int y, int *rgb)
 {
     int luma = colorCode(layout, x, y, 0);
     int cb = colorChroma(layout, x, y, 1), cr = colorChroma(layout, x, y, 2);
-    colorConvert(layout.wide, full, matrix, raw, luma, cb, cr, rgb);
+    colorConvert(layout.wide, full, matrix, view, luma, cb, cr, rgb);
 }
 
-static void colorLinear(ColorLayout layout, unsigned full, unsigned matrix, unsigned raw,
+static int colorScale(ColorLayout layout, unsigned view)
+{
+    if (view == ColorCodes) return layout.wide ? 1023 : 255;
+    return view == ColorSRGB ? 8192 : 2048;
+}
+
+static void colorLinear(ColorLayout layout, unsigned full, unsigned matrix, unsigned view,
                         int x, int y, BOOL border, float *expected)
 {
     int s = x * 293 + y * 31 - 321 + (border ? 256 : 0);
     int t = y * 307 + x * 13 - 241 - (border ? 256 : 0);
     int left = s >> 8, top = t >> 8;
     int fx = s & 255, fy = t & 255;
-    if (!border || raw) {
+    if (!border || view == ColorCodes) {
         if (left < 0 || left >= ColorWidth - 1) fx = 0;
         if (top < 0 || top >= ColorHeight - 1) fy = 0;
     }
     int sum[3] = {};
-    int shift = raw ? (layout.wide ? 2 : 0) : 7;
-    int scale = raw ? (layout.wide ? 1023 : 255) : 2048;
+    int shift = view == ColorCodes ? (layout.wide ? 2 : 0) : 7;
+    int scale = colorScale(layout, view);
     for (int i = 0; i < 4; ++i) {
         int u = left + (i & 1), v = top + (i >> 1);
-        if (border && !raw && (u < 0 || u >= ColorWidth || v < 0 || v >= ColorHeight)) continue;
+        if (border && view != ColorCodes && (u < 0 || u >= ColorWidth || v < 0 || v >= ColorHeight)) continue;
         int weight = ((i & 1) ? fx : 256 - fx) * ((i & 2) ? fy : 256 - fy);
         int rgb[3];
-        colorTexel(layout, full, matrix, raw, MAX(0, MIN(ColorWidth - 1, u)), MAX(0, MIN(ColorHeight - 1, v)), rgb);
+        colorTexel(layout, full, matrix, view, MAX(0, MIN(ColorWidth - 1, u)), MAX(0, MIN(ColorHeight - 1, v)), rgb);
         for (int k = 0; k < 3; ++k) sum[k] += (rgb[k] * weight) >> shift;
     }
-    int divisor = raw ? 4096 : 512;
-    int steps = raw ? (layout.wide ? 4 : 16) : 1;
+    int divisor = view == ColorCodes ? 4096 : 512;
+    int steps = view == ColorCodes ? (layout.wide ? 4 : 16) : 1;
     for (int k = 0; k < 3; ++k)
         expected[k] = (float)((sum[k] + divisor / 2) / divisor) / (scale * steps);
     expected[3] = 1;
 }
 
-static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, unsigned matrix, unsigned raw)
+static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, unsigned matrix, unsigned view)
 {
-    int scale = raw ? (layout.wide ? 1023 : 255) : 2048;
+    int scale = colorScale(layout, view);
     for (int y = 0; y < ColorHeight; ++y) {
         for (int x = 0; x < ColorWidth; ++x) {
             int rgb[3];
-            colorTexel(layout, full, matrix, raw, x, y, rgb);
+            colorTexel(layout, full, matrix, view, x, y, rgb);
             float expected[16];
             for (int i = 0; i < 8; ++i) expected[i] = i % 4 == 3 ? 1 : (float)rgb[i % 4] / scale;
-            colorLinear(layout, full, matrix, raw, x, y, NO, expected + 8);
-            colorLinear(layout, full, matrix, raw, x, y, YES, expected + 12);
+            colorLinear(layout, full, matrix, view, x, y, NO, expected + 8);
+            colorLinear(layout, full, matrix, view, x, y, YES, expected + 12);
             for (int i = 0; i < 16; ++i) {
-                if (!(fabsf(*pixels - expected[i]) <= (raw ? 0.000002f : 0.0f))) {
+                if (!(fabsf(*pixels - expected[i]) <= (view == ColorCodes ? 0.000002f : 0.0f))) {
                     printf("reims: IOSurface %08x view %u matrix %u at %d,%d component %d expected %.8f got %.8f\n",
-                           layout.surface[full], layout.view[raw], matrix, x, y, i, expected[i], *pixels);
+                           layout.surface[full], layout.formats[view], matrix, x, y, i, expected[i], *pixels);
                     return NO;
                 }
                 ++pixels;
@@ -156,7 +181,7 @@ static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, 
 static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
 {
     CFStringRef matrices[] = {NULL, CFSTR("ITU_R_601_4"), CFSTR("ITU_R_709_2"), CFSTR("ITU_R_2020")};
-    enum { Layouts = sizeof(colorLayouts) / sizeof(ColorLayout), Views = Layouts * 2 * 4 * 2 };
+    enum { Layouts = sizeof(colorLayouts) / sizeof(ColorLayout), Views = Layouts * 2 * 4 * ColorViews };
     NSError *error = nil;
     id<MTLFunction> function = [library newFunctionWithName:@"hakios_video"];
     if (!function) {
@@ -179,9 +204,9 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
     [encoder setComputePipelineState:pipeline];
     [encoder setSamplerState:border atIndex:0];
-    for (unsigned slot = 0; slot < Views; slot += 2) {
-        ColorLayout layout = colorLayouts[slot / 16];
-        unsigned full = (slot / 8) % 2, matrix = (slot / 2) % 4;
+    for (unsigned slot = 0; slot < Views; slot += ColorViews) {
+        ColorLayout layout = colorLayouts[slot / (8 * ColorViews)];
+        unsigned full = (slot / (4 * ColorViews)) % 2, matrix = (slot / ColorViews) % 4;
         IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)@{
 #if TARGET_OS_OSX
             (__bridge NSString *)kIOSurfacePlaneInfo: @[
@@ -203,16 +228,16 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
         }
         if (matrix) IOSurfaceSetValue(surface, CFSTR("IOSurfaceYCbCrMatrix"), matrices[matrix]);
         BOOL valid = fillColor(surface, layout);
-        for (unsigned raw = 0; raw < 2 && valid; ++raw) {
-            MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:layout.view[raw]
+        for (unsigned view = 0; view < ColorViews && valid; ++view) {
+            MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:layout.formats[view]
                                                width:ColorWidth height:ColorHeight mipmapped:NO];
             desc.storageMode = MTLStorageModeShared;
             desc.usage = MTLTextureUsageShaderRead;
             id<MTLTexture> image = [queue.device newTextureWithDescriptor:desc iosurface:surface plane:0];
-            valid = image.pixelFormat == layout.view[raw] && image.width == ColorWidth && image.height == ColorHeight;
+            valid = image.pixelFormat == layout.formats[view] && image.width == ColorWidth && image.height == ColorHeight;
             if (!valid) break;
             [encoder setTexture:image atIndex:0];
-            [encoder setBuffer:output offset:(slot + raw) * ColorStride * sizeof(float) atIndex:0];
+            [encoder setBuffer:output offset:(slot + view) * ColorStride * sizeof(float) atIndex:0];
             [encoder dispatchThreadgroups:MTLSizeMake(ColorWidth / 8, ColorHeight / 4, 1)
                     threadsPerThreadgroup:MTLSizeMake(8, 4, 1)];
         }
@@ -226,11 +251,11 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     [encoder endEncoding];
     if (!finish(command)) return NO;
     for (unsigned slot = 0; slot < Views; ++slot) {
-        if (!verifyColor((const float *)output.contents + slot * ColorStride, colorLayouts[slot / 16],
-                         (slot / 8) % 2, (slot / 2) % 4, slot % 2)) return NO;
+        if (!verifyColor((const float *)output.contents + slot * ColorStride, colorLayouts[slot / (8 * ColorViews)],
+                         (slot / (4 * ColorViews)) % 2, (slot / ColorViews) % 4, slot % ColorViews)) return NO;
     }
     unsigned count = Views * ColorWidth * ColorHeight;
-    printf("reims: IOSurface %u YCbCr and code textures verified across %u reads, %u nearest and %u linear samples\n",
+    printf("reims: IOSurface %u YCbCr, code and sRGB textures verified across %u reads, %u nearest and %u linear samples\n",
            Views, count, count, count * 2);
     return YES;
 }
