@@ -6,6 +6,28 @@
 
 带有客体测试镜像的构建还提供「iOS Metal 计算与显示自检」。该入口使用导入的 iOS 16.5 系统盘，在 Android 本机启动 QEMU 和 XNU，运行真实的 Metal 测试程序。它只读挂载系统盘，不接入用户数据盘。自检优先使用 KVM，不可用时使用 TCG。正常启动 iOS 的要求保持原样。
 
+## 复用着色器和 Vulkan 管线缓存
+
+[MetalHost](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/MetalHost.kt) 只给图形宿主设置 `HAKIOS_REIMS_CACHE`，指向应用私有的 `code_cache/hakios-metal-v1`。自检和常规启动共用该目录。套接字、GPU 共享文件、日志及临时文件仍在每次运行单独创建的工作目录中，退出后清理。持久目录不可用时，图形宿主仍可使用临时目录。清除应用缓存后，首次启动需要重新编译。
+
+[Android 后端](../tools/reims/android-shader-cache.patch)为翻译结果和渲染描述符记录设置了 256 MiB 的两代缓存。运行时按着色器内容、特化参数、设备配置和翻译器版本查找记录。修改翻译语义且上游版本号未变时，需一并更新 `hakios-metal-v1` 的目录版本。[Vulkan 管线缓存](../tools/reims/android-pipeline-cache.patch)另保留至多两个驱动版本的数据文件，单份数据上限为 64 MiB。运行时按驱动返回的缓存头区分文件，校验失败时重新编译。这些阈值用于运行时回收，临时写入和待清理的文件可能额外占用空间。
+
+在装好同一构建的主 APK 和测试 APK 后，可单独运行[缓存自检](../apk/com.hakios.vm/app/src/androidTest/java/com/hakios/vm/MetalCacheChecks.kt)。测试在隔离目录中连续执行冷启动、复用、缓存损坏后重建、再次复用和目录不可用五次绘制，同时核对计算结果、像素和会话清理。该测试不会改写常规启动的缓存。
+
+```sh
+adb shell am instrument -w -r -e metal cache com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb logcat -d -s HakiOSMetal:I | grep 'shader cache'
+```
+
+每次宿主正常退出后记录一行统计。以下为 API 35 ARM64 模拟器上同一自检首次与第二次运行的结果。
+
+```text
+shader cache translated=3 loaded=0 renderRecords=0 writtenBytes=25597
+shader cache translated=0 loaded=3 renderRecords=1 writtenBytes=0
+```
+
+`translated` 是本次新翻译的模块数，`loaded` 是从缓存读取的模块数，`renderRecords` 是读取的渲染描述符记录数，`writtenBytes` 是写入缓存的字节数。同一进程内也会重复使用模块，判断跨进程复用时需对照两次启动和新翻译数量。个别管线仍可能需要首次编译，详见 [BGRA8 首次绘制](reims-vgpu.md#bgra8-首次绘制)。
+
 ## 在 Apple Silicon 上构建
 
 使用安装了 Metal Toolchain 的 Xcode、Android SDK、NDK、Rustup、Git 和 Python 3。已测试 Xcode 26.3、NDK 28.2.13676358、Rust 1.99.0。以下命令从仓库根目录运行。
@@ -181,7 +203,7 @@ adb shell am instrument -w -r -e metal guest com.hakios.vm.test/com.hakios.vm.La
 adb logcat -d -s HakiOSMetal:I
 ```
 
-独立宿主测试也启动两个独立会话，每次使用新的缓存目录。[自检程序](../tools/reims/host_check.cpp)检查宿主 UID、协议版本、共享区域大小和映射范围，创建上下文、提交队列和完成队列。它加载由 Xcode 针对 iOS 16.5 编译的 [Metal 着色器](../tools/reims/check.metal)，收到对应的命令完成事件后检查以下内容。
+宿主测试连续启动两个会话。每次分配新的工作目录，两个会话共用着色器缓存。[自检程序](../tools/reims/host_check.cpp)检查宿主 UID、协议版本、共享区域大小和映射范围，创建上下文、提交队列和完成队列。它加载由 Xcode 针对 iOS 16.5 编译的 [Metal 着色器](../tools/reims/check.metal)，收到对应的命令完成事件后检查以下内容。
 
 | 检查 | 期望 |
 | --- | --- |

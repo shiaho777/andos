@@ -60,7 +60,40 @@ internal class MetalVm(val directory: File, val memory: MetalMemory, val failure
     }
 }
 
-internal class MetalHost private constructor(private val directory: File, private val libraries: File, private val nativeVm: Boolean) : AutoCloseable {
+internal class MetalCacheStats {
+    var translated = 0L
+        private set
+    var loaded = 0L
+        private set
+    var records = 0L
+        private set
+    var written = 0L
+        private set
+
+    fun observe(line: String) {
+        if (!line.startsWith("reims-vgpu: degradation counts: ")) return
+        for (field in line.substringAfter("counts: ").split(", ")) {
+            val count = field.substringAfter(' ').toLongOrNull() ?: continue
+            if (count < 0) continue
+            when (field.substringBefore(' ')) {
+                "rt-translations" -> translated += count
+                "rt-translations-loaded" -> loaded += count
+                "rt-render-records-read" -> records += count
+                "rt-cache-bytes-written" -> written += count
+            }
+        }
+    }
+
+    override fun toString() = "translated=$translated loaded=$loaded renderRecords=$records writtenBytes=$written"
+}
+
+internal class MetalHost private constructor(
+    private val directory: File,
+    private val libraries: File,
+    private val nativeVm: Boolean,
+    private val cache: File
+) : AutoCloseable {
+    private val cacheStats = MetalCacheStats()
     val socket = directory.resolve("gpu.sock")
     private val log = directory.resolve("host.log")
     private val host = start("libhakios_metal_host.so", log, socket.absolutePath)
@@ -76,8 +109,11 @@ internal class MetalHost private constructor(private val directory: File, privat
                 environment()["LD_LIBRARY_PATH"] = libraries.absolutePath
                 environment()["HOME"] = directory.absolutePath
                 environment()["TMPDIR"] = directory.absolutePath
-                if (nativeVm && name == "libhakios_metal_host.so")
-                    environment()["HAKIOS_REIMS_REGION"] = directory.resolve("metal-data").absolutePath
+                if (name == "libhakios_metal_host.so") {
+                    if (cache.mkdirs() || cache.isDirectory)
+                        environment()["HAKIOS_REIMS_CACHE"] = cache.absolutePath
+                    if (nativeVm) environment()["HAKIOS_REIMS_REGION"] = directory.resolve("metal-data").absolutePath
+                }
             }.start()
 
     private fun awaitReady() {
@@ -161,10 +197,12 @@ internal class MetalHost private constructor(private val directory: File, privat
             }
             var count = 0
             checkMetalShutdown(status, trace.onEach {
+                cacheStats.observe(it)
                 if (count++ < 30 || it.startsWith(RELEASED) || it.startsWith("gpu-host: quiesced (") ||
                     it.startsWith("gpu-host: shutdown timeout:")) Log.i("HakiOSMetal", it.take(1024))
             })
         }
+        Log.i("HakiOSMetal", "shader cache $cacheStats")
         if (abandoned.isNotEmpty()) checkAbandonedEvents(log.readLines(), abandoned)
     }
 
@@ -212,6 +250,7 @@ internal class MetalHost private constructor(private val directory: File, privat
         fun verify(context: Context, testPendingEvents: Boolean = false) = withHost(context, false) {
             it.checkOffscreen(context)
             if (testPendingEvents) it.abandonEvents()
+            it.cacheStats
         }
 
         fun <T> withVm(context: Context, verifySessions: Boolean, action: (MetalVm) -> T): T =
@@ -221,7 +260,9 @@ internal class MetalHost private constructor(private val directory: File, privat
             check(BuildConfig.METAL_HOST) { "此构建未包含 Metal 宿主。" }
             val directory = Files.createTempDirectory(context.cacheDir.toPath(), "metal-").toFile()
             try {
-                return MetalHost(directory, File(context.applicationInfo.nativeLibraryDir), nativeVm).use { session ->
+                val cache = context.codeCacheDir.resolve("hakios-metal-v1")
+                val libraries = File(context.applicationInfo.nativeLibraryDir)
+                return MetalHost(directory, libraries, nativeVm, cache).use { session ->
                     session.awaitReady()
                     action(session)
                 }

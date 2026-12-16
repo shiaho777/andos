@@ -1,0 +1,8 @@
+--- a/crates/metal2vulkan-runtime/src/cache.rs
++++ b/crates/metal2vulkan-runtime/src/cache.rs
+@@ -171 +171 @@
+-pub(crate) const PIPELINE_CACHE_BOUND: u64 = 256 << 20;
++pub(crate) const PIPELINE_CACHE_BOUND: u64 = 64 << 20;
+@@ -195 +195 @@
+-pub(crate) const BLOBS_KEPT: usize = 4;
++pub(crate) const BLOBS_KEPT: usize = 2;

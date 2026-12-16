@@ -72,7 +72,7 @@ class LayerReplayTest : Instrumentation() {
         launcherChecks = arguments?.getString("launcher") == "true"
         immersiveChecks = arguments?.getString("immersive") == "true"
         softwareChecks = arguments?.getString("software") == "true"
-        metalChecks = arguments?.getString("metal")?.also { require(it in listOf("true", "unsupported", "guest", "springboard", "widgets")) }
+        metalChecks = arguments?.getString("metal")?.also { require(it in listOf("true", "unsupported", "cache", "guest", "springboard", "widgets")) }
         ipaId = arguments?.getString("ipa")?.also { require(metalChecks == "springboard" || metalChecks == "widgets") }
         installIpa = arguments?.getString("installIpa") == "true"
         if (installIpa) require(ipaId != null)
@@ -119,6 +119,7 @@ class LayerReplayTest : Instrumentation() {
                 softwareChecks -> "verifySoftwareScanout"
                 metalChecks == "springboard" -> "verifyMetalBoard"
                 metalChecks == "widgets" -> "verifyMetalWidgets"
+                metalChecks == "cache" -> "verifyMetalCache"
                 metalChecks == "guest" -> "verifyMetalGuest"
                 metalChecks != null -> "verifyMetalHost"
                 splitReplay -> "verifySplitWindow"
@@ -167,6 +168,7 @@ class LayerReplayTest : Instrumentation() {
                     val mode = QemuLauncher(targetContext).verifyMetalGuest()
                     android.util.Log.i("HakiOSMetal", "iOS GPU readback passed with $mode")
                 }
+                metalChecks == "cache" -> verifyMetalCache()
                 metalChecks == "true" -> repeat(2) { MetalHost.verify(targetContext, testPendingEvents = true) }
                 else -> replayFourLayerSwaps()
             }
@@ -188,6 +190,7 @@ class LayerReplayTest : Instrumentation() {
                 metalChecks == "springboard" -> "SpringBoard Metal display and save passed"
                 metalChecks == "widgets" -> "SpringBoard Weather, Calendar and save passed"
                 metalChecks == "guest" -> "iOS Metal queue, Vulkan readback and restart passed"
+                metalChecks == "cache" -> "Metal shader cache reuse, recovery and isolation passed"
                 metalChecks == "true" -> "Metal host compute, render, readback and restart passed"
                 splitReference -> "Single-layer window reference replay passed"
                 splitReplay -> "Split window presentation replay passed"

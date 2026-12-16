@@ -7,6 +7,19 @@ class MetalMemoryTest {
     private val release = "gpu-host: device released"
     private val clean = "gpu-host: quiesced (clean)"
 
+    @Test fun shaderCacheSeparatesFreshTranslationsFromReuse() {
+        val stats = MetalCacheStats()
+        val prefix = "reims-vgpu: degradation counts: "
+        stats.observe(prefix + "rt-translations 3, rt-cache-bytes-written 4294967296, rt-translations-loaded 4")
+        stats.observe(prefix + "rt-render-records-read 2, rt-translations-loaded 5, rt-render-records-stale 8")
+        stats.observe("guest: " + prefix + "rt-translations-loaded 999")
+        stats.observe(prefix + "rt-translations -1, rt-cache-bytes-written ?, rt-translations-loaded 3a")
+        assertEquals(3L, stats.translated)
+        assertEquals(9L, stats.loaded)
+        assertEquals(2L, stats.records)
+        assertEquals(4294967296L, stats.written)
+    }
+
     @Test fun shutdownReleasesPendingEventsBeforeTheDevice() {
         val clients = setOf("8", "9")
         fun pending(context: Int, client: Int) =
