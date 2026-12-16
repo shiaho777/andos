@@ -147,11 +147,25 @@ class MetalMemoryTest {
     @Test fun boardRejectsUnboundDrawsEvenWhenCommandBuffersComplete() {
         val log = listOf("gpu-host: listening on /tmp/gpu.sock", "reims host completed id=3 seq=4 status=0 error=0")
         for (line in listOf("drawIndexedPrimitives: a draw with no pipeline state set",
+                "reims-vgpu: rt-diag gaps: Draw-AttachmentFormats 1",
+                "refused (rt-refused-translation), the first of its kind",
+                "refused (rt-refused-gap), the first of its kind",
                 "degradation counts: " + " ".repeat(600) + "rt-refused-metal 18")) {
             val failure = assertThrows(IllegalStateException::class.java) {
                 verifyBoardPipelines((log + line).asSequence())
             }
             assertTrue(failure.message.orEmpty().contains(line.takeLast(24)))
+        }
+    }
+
+    @Test fun boardRejectsFailedCommandsEvenWhenNextDrawRecovers() {
+        val start = "gpu-host: listening on /tmp/gpu.sock"
+        val success = "reims host completed id=10 seq=4 status=0 error=0 queue=99"
+        verifyBoardPipelines(sequenceOf(start, "reims-vgpu: rt-imports-refused 74", success))
+        for (result in listOf("status=3 error=1", "status=0 error=1", "status=3 error=0", "status=0")) {
+            assertThrows(IllegalStateException::class.java) {
+                verifyBoardPipelines(sequenceOf(start, "reims host completed id=9 seq=3 $result queue=99", success))
+            }
         }
     }
 

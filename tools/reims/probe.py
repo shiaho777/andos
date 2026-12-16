@@ -89,7 +89,7 @@ def build_host(idroid, reims, ndk, out):
     print(f"iDroid Adreno 840 recording: wire {wire}, region {region} bytes, info {info}, video {video}")
 
 
-def build_guest(idroid, reims, sdk16, bootstrap, work, pipelines=False):
+def build_guest(idroid, reims, sdk16, bootstrap, work, pipelines=False, draw_error=False):
     userland = ROOT / "userland"
     mini = userland / "libmini"
     run("xcrun", "clang", *TARGET, "-isysroot", sdk16, "-static", "-Os", "-nostdlib",
@@ -139,6 +139,7 @@ def build_guest(idroid, reims, sdk16, bootstrap, work, pipelines=False):
         (invalid / "functions").write_bytes(bytes(158384))
     run("xcrun", "clang", *TARGET, "-isysroot", sdk16, "-fobjc-arc", "-Os", "-Wall", "-Werror",
         *(["-DHK_TEST_PIPELINES"] if pipelines else []),
+        *(["-DHK_TEST_DRAW_ERROR"] if draw_error else []),
         "-I", reims / "guest/kext/src", *frameworks, "-framework", "CoreFoundation",
         HERE / "probe.m", "-o", probe)
     run("codesign", "--force", "--sign", "-", probe)
@@ -363,7 +364,7 @@ done
                 verify_media(guest, host)
                 print("Verified two default VideoToolbox sessions and a concurrent fallback across 18 frames")
     else:
-        verify_android(args.out, args.pipelines)
+        verify_android(args.out, args.pipelines, args.draw_error)
 
 
 def check_board_shaders(disk, pipelines_only=False, widgets=False):
@@ -652,6 +653,25 @@ def verify_asset(guest, host):
     raise RuntimeError("Missing ordered MP4 Metal readbacks after MediaCodec frame delivery")
 
 
+def verify_draws(host, log):
+    refusal = re.search(r"rt-refused-[\w-]+|rt-diag gaps: Draw-[\w-]+|a draw with no pipeline state set|"
+                        r"Draw-FetchedAttachment|a draw with FetchedAttachment", host)
+    if refusal:
+        raise RuntimeError(f"Metal runtime refused a command ({refusal[0]}), see {log}")
+
+
+def verify_draw_error(results, host):
+    callbacks = [line for line in results if line.startswith("reims: refused ")]
+    expected = [f"reims: refused {kind} draw reported MTLCommandBufferErrorInternal once"
+                for kind in ("direct", "batched")]
+    if (callbacks != expected or
+            not re.search(r"^reims-vgpu: drawPrimitives:.*Draw-AttachmentFormats \(rt-refused-gap\)", host, re.M) or
+            re.findall(r"^reims-vgpu: rt-diag gaps: (.*)$", host, re.M) != ["Draw-AttachmentFormats 2"] or
+            set(re.findall(r"rt-refused-[\w-]+", host)) != {"rt-refused-gap"} or
+            re.findall(r"rt-refused-gap \d+", host) != ["rt-refused-gap 2"]):
+        raise RuntimeError("Expected direct and batched draw refusals with one Metal error callback each")
+
+
 def verify_springboard(out, widgets=False):
     guest = (out / "guest.log").read_text(errors="replace")
     host = (out / "android.log").read_text(errors="replace")
@@ -685,9 +705,7 @@ def verify_springboard(out, widgets=False):
     if (not frames or int(frames[1]) < 3 or any(item not in guest for item in required) or
             any(item in guest for item in failed)):
         raise RuntimeError(f"SpringBoard could not present accelerated frames, see {out}")
-    if any(reason in host for reason in ("rt-refused-metal", "a draw with no pipeline state set",
-                                         "Draw-FetchedAttachment", "a draw with FetchedAttachment")):
-        raise RuntimeError(f"Metal runtime refused a command, see {out / 'android.log'}")
+    verify_draws(host, out / "android.log")
     if widgets:
         if not re.search(r"over-texture: format 542 .* rendered [1-9]\d*\b", host):
             raise RuntimeError(f"No rendering to RGB8_444_2P textures, see {out / 'android.log'}")
@@ -792,11 +810,15 @@ def verify_surface_locks(results, pipelines):
         raise RuntimeError(f"Invalid IOSurface lock results {locks}")
 
 
-def verify_android(out, pipelines=False):
+def verify_android(out, pipelines=False, draw_error=False):
     log = out / "android.log"
     host = log.read_text(errors="replace")
     results = (out / "guest.log").read_text(errors="replace").splitlines()
     verify_surface_locks(results, pipelines)
+    if draw_error:
+        verify_draw_error(results, host)
+    else:
+        verify_draws(host, log)
     if pipelines:
         misses = verify_bgra("\n".join(results), host, True)
         states = 24 - misses
@@ -817,8 +839,7 @@ def verify_android(out, pipelines=False):
         for code in (551, 553):
             for suffix in ("Xm_A2Xghfc", "Xmw_A3Xghfc"):
                 expected.append(f"reims: QuartzCore generic pipeline created: P0{code}{suffix}")
-        if (any(results.count(line) != 1 for line in expected) or "pipeline refused:" in host or
-                "rt-refused-gap" in host or "rt-refused-metal" in host or "rt-refused-translation" in host):
+        if any(results.count(line) != 1 for line in expected) or "pipeline refused:" in host:
             raise RuntimeError(f"Metal pipeline library verification failed, see {out}")
         print("Verified 1101 descriptors, RGB444, five-input XR and XR sRGB fetch, trilinear sampling, writes and transfers, "
               f"{states} QuartzCore generic states and {misses} fallbacks")
@@ -894,6 +915,8 @@ def verify_android(out, pipelines=False):
         raise RuntimeError(f"Unexpected IOSurface readback {frames}, see {out}")
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+) queue=([1-9]\d*)", host)
     sequences = [(0, 1), (1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3), (0, 2), (0, 3)]
+    if draw_error:
+        sequences.extend([(0, 4), (0, 5)])
     if pipelines:
         sequences.extend((0, i) for i in range(4, 11))
         for start, transfer in ((11, 1), (16, 5)):
@@ -902,7 +925,7 @@ def verify_android(out, pipelines=False):
             sequences.extend([(0, start + 4), (3, transfer + 3)])
     queues = {}
     actual = [(queues.setdefault(queue, len(queues)), int(seq)) for _, seq, _, _, queue in completions]
-    main = 21 if pipelines else 4
+    main = 1 + max(seq for queue, seq in sequences if queue == 0)
     producer = 4 if pipelines else 3
     start_wait = len(sequences)
     video = [(0, main + i) for i in range(2, 22)]
@@ -913,8 +936,10 @@ def verify_android(out, pipelines=False):
     if (last.count((producer, 1)) != 1 or
             [pair for pair in last if pair[0] == 0] != [(0, main), (0, main + 1)]):
         raise RuntimeError(f"Unexpected cross-queue completions {last}, see {log}")
+    failures = [(pair, c[2:4]) for pair, c in zip(actual, completions) if c[2:4] != ("0", "0")]
+    expected_failures = [((0, seq), ("3", "1")) for seq in (3, 4)] if draw_error else []
     if (actual[:start_wait] != sequences or host.count("reims host completed ") != len(completions) or
-            len({c[0] for c in completions}) != len(completions) or any(c[2:4] != ("0", "0") for c in completions)):
+            len({c[0] for c in completions}) != len(completions) or failures != expected_failures):
         raise RuntimeError(f"Unexpected command completions {completions}, see {log}")
     start = host.index(f"reims host completed id={completions[3][0]} ")
     end = host.index(f"reims relay closed slot=1 client={abrupt}\n")
@@ -931,6 +956,8 @@ def verify_android(out, pipelines=False):
                 "reims: 1024 compute results verified", "reims: 1024 pixels and 2048 guard words verified"]
     if not all(results.count(line) == 3 for line in expected) or "reims: parent buffer preserved" not in results:
         raise RuntimeError(f"Missing iOS default device or GPU readback, see {out}")
+    if draw_error:
+        print("Verified rejected direct and batched draws, Metal error callbacks and successful readback on the same queue")
     print(f"Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, AVC, Core Media and VideoToolbox decode, deferred context close, cross-queue GPU events, three Metal clients, {len(completions)} Vulkan completions "
           f"and the {capacity}-session limit")
 
@@ -1019,6 +1046,7 @@ def main():
                        help="Test default VideoToolbox sessions through mediaserverd")
     parser.add_argument("--widgets", action="store_true", help="Check Weather, Calendar and FitnessWidget ring pixels")
     parser.add_argument("--pipelines", action="store_true", help="Exercise the iOS 16.5 Metal pipeline libraries")
+    parser.add_argument("--draw-error", action="store_true", help="Check a refused draw and recovery on the same queue")
     parser.add_argument("--kernel", type=Path, help="Boot a local XNU kernel in place of the APK kernel")
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--system-disk", type=Path, default=ROOT / "userland/system.apfs")
@@ -1033,6 +1061,8 @@ def main():
         args.springboard = True
     if args.pipelines and (not args.android or args.springboard):
         parser.error("--pipelines requires --android and runs separately from desktop tests")
+    if args.draw_error and (not args.android or args.springboard or args.pipelines):
+        parser.error("--draw-error requires --android and runs separately from desktop and pipeline tests")
     for path in (args.apk, args.system_disk, args.sdk16 if args.media or not args.springboard else None, args.ndk, args.kernel):
         if path is not None and not path.exists():
             parser.error(f"Missing input: {path}")
@@ -1054,7 +1084,7 @@ def main():
             bootstrap = work / "bootstrap"
             unpack_bootstrap(args.apk, bootstrap, work)
             build_host(idroid, reims, args.ndk, args.out)
-            build_guest(idroid, reims, args.sdk16, bootstrap, work, args.pipelines)
+            build_guest(idroid, reims, args.sdk16, bootstrap, work, args.pipelines, args.draw_error)
         if args.kernel:
             print("Override XNU SHA-256", hashlib.sha256(args.kernel.read_bytes()).hexdigest())
         with android_link(args, work, idroid, reims) as link:

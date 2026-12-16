@@ -28,6 +28,17 @@ open "$work/board/springboard.ppm"
 
 测试在截图后结束虚拟机。转发器与 Vulkan 宿主都必须以 0 退出，且 `android.log` 中应依次出现 `gpu-host: device released` 和 `gpu-host: quiesced (clean)`。旧版宿主需[重新构建并打包](android-metal.md#核对-vulkan-宿主退出)。可在输出目录的 `guest.log` 和 `android.log` 核对。此项未覆盖 Android 本机 KVM 启动、交互、长时间运行或正常关机。
 
+## 验证绘制失败和队列恢复
+
+把上面的 `--springboard` 换为 `--draw-error`，并使用新的输出目录。测试会在同一条 Metal 队列上将 RGBA8 管线绑定到 BGRA8 颜色附件。第一次直接绘制，第二次在绘制前绑定顶点缓冲区，覆盖宿主批处理路径。两次提交都应失败，随后正常绘制并读回像素。
+
+| 主队列序号 | 宿主记录 | iOS 侧检查 |
+|---|---|---|
+| 3、4 | 各一次 `status=3 error=1` | 每次完成回调只执行一次，回调和等待结束后都能读到 `MTLCommandBufferStatusError` 和 `MTLCommandBufferErrorInternal` |
+| 5 | `status=0 error=0` | 核对 1,024 个像素和 2,048 个保护字 |
+
+[宿主补丁](../tools/reims/draw-error.patch)通过现有命令缓冲区记录绘制失败，保留已有错误。它不回滚已经编码的命令，也不重试被拒绝的绘制。只有此测试允许两次 `Draw-AttachmentFormats` 拒绝。普通探针、管线库和桌面验收遇到运行时拒绝就会失败，即使之后能显示画面。Apple GPU 上 QuartzCore 的 BGRA 专用管线回退仍按下文单独检查。
+
 ## 验证 Metal 管线库
 
 将上面的 `--springboard` 换成 `--pipelines`，另选一个新输出目录。该命令编译当前源码中的客体驱动和[管线库测试](../tools/reims/pipeline_test.h)，沿用 APK 中的 Android Vulkan 宿主。测试读取 iOS 16.5 20F66 系统盘中的三套管线库。启动桌面时则使用 APK 内的驱动，修改驱动后需重新打包。

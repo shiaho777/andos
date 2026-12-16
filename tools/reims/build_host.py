@@ -57,6 +57,7 @@ def build(work, args):
         shaders.append(shader)
     run("git", "apply", HERE / "android-region.patch", HERE / "quartz-on-demand.patch", cwd=reims)
     run("git", "apply", HERE / "quartz-cache.patch", cwd=reims)
+    run("git", "apply", HERE / "draw-error.patch", cwd=reims)
     run("git", "apply", "--unidiff-zero", HERE / "android-shader-cache.patch", cwd=reims)
     run("git", "apply", "--unidiff-zero", HERE / "android-pipeline-cache.patch", cwd=work / "metal2vulkan")
     run("git", "apply", HERE / "rgb444-fetch.patch", cwd=work / "metal2vulkan")

@@ -1,0 +1,12 @@
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
+@@ -1298,2 +1298,3 @@
+             ) {
++                self.kept.fail_internal();
+                 let sel = draw.primitives().selector();
+@@ -1329,2 +1330,5 @@
+                 .map(|stop| (self.refusal(&open.seen, &cmd, &stop), stop));
++            if refused.is_some() && open.rt.is_some() && (draws(&cmd) || execution(&cmd).is_some()) {
++                self.kept.fail_internal();
++            }
+             if ending && let Some(e) = open.rt.take() {

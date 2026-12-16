@@ -355,7 +355,8 @@ static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay)
     return result == KERN_SUCCESS;
 }
 
-static void drawFrame(id<MTLCommandBuffer> command, id<MTLTexture> texture, id<MTLRenderPipelineState> render)
+static void drawFrame(id<MTLCommandBuffer> command, id<MTLTexture> texture,
+                      id<MTLRenderPipelineState> render, id<MTLBuffer> vertices)
 {
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = texture;
@@ -363,6 +364,7 @@ static void drawFrame(id<MTLCommandBuffer> command, id<MTLTexture> texture, id<M
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> draw = [command renderCommandEncoderWithDescriptor:pass];
     [draw setRenderPipelineState:render];
+    if (vertices) [draw setVertexBuffer:vertices offset:0 atIndex:0];
     [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [draw endEncoding];
 }
@@ -468,8 +470,36 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         printf("reims: render pipeline failed %s\n", error.description.UTF8String ?: "unknown");
         return NO;
     }
+#ifdef HK_TEST_DRAW_ERROR
+    if (!mode) {
+        desc.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        id<MTLTexture> mismatch = [metal newTextureWithDescriptor:desc];
+        for (unsigned batch = 0; batch < 2; batch++) {
+            id<MTLCommandBuffer> rejected = [queue commandBuffer];
+            if (!mismatch || !rejected) return NO;
+            drawFrame(rejected, mismatch, render, batch ? buffer : nil);
+            __block unsigned callbacks = 0;
+            __block NSError *failure = nil;
+            [rejected addCompletedHandler:^(id<MTLCommandBuffer> done) {
+                callbacks++;
+                if (done.status == MTLCommandBufferStatusError) failure = done.error;
+            }];
+            [rejected commit];
+            [rejected waitUntilCompleted];
+            if (callbacks != 1 || rejected.status != MTLCommandBufferStatusError ||
+                ![failure.domain isEqualToString:MTLCommandBufferErrorDomain] ||
+                failure.code != MTLCommandBufferErrorInternal || ![failure isEqual:rejected.error]) {
+                printf("reims: refused draw callbacks=%u status=%lu error=%s\n", callbacks,
+                       (unsigned long)rejected.status, rejected.error.description.UTF8String ?: "none");
+                return NO;
+            }
+            printf("reims: refused %s draw reported MTLCommandBufferErrorInternal once\n",
+                   batch ? "batched" : "direct");
+        }
+    }
+#endif
     command = [queue commandBuffer];
-    drawFrame(command, texture, render);
+    drawFrame(command, texture, render, nil);
     id<MTLTexture> overlay = nil;
     if (!mode) {
         IOSurfaceRef layer = createSurface('BGRA');
@@ -482,7 +512,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         pipeline.fragmentFunction = [library newFunctionWithName:@"hakios_overlay"];
         id<MTLRenderPipelineState> bgra = [metal newRenderPipelineStateWithDescriptor:pipeline error:&error];
         if (!bgra) return NO;
-        drawFrame(command, overlay, bgra);
+        drawFrame(command, overlay, bgra, nil);
     }
     blit = [command blitCommandEncoder];
     [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)

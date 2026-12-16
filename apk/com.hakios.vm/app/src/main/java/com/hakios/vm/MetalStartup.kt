@@ -2,14 +2,18 @@ package com.hakios.vm
 
 internal fun verifyBoardPipelines(lines: Sequence<String>) {
     var started = false
+    val completed = Regex("""reims host completed id=\d+ seq=\d+ status=0 error=0(?: queue=[1-9]\d*)?$""")
     for (line in lines) {
         if ("gpu-host: listening on " in line) started = true
         check("pipeline refused:" !in line) { "Metal 管线创建失败，请检查系统镜像和着色器。\n${line.take(512)}" }
         check("Draw-FetchedAttachment" !in line && "a draw with FetchedAttachment" !in line) {
             "Metal 无法读取当前颜色附件，请检查渲染管线和 Vulkan 支持。\n${line.take(512)}"
         }
-        check("rt-refused-metal" !in line && "a draw with no pipeline state set" !in line) {
+        check("rt-refused-" !in line && "rt-diag gaps: Draw-" !in line && "a draw with no pipeline state set" !in line) {
             "Metal 运行时拒绝了绘制命令，请检查管线状态和系统镜像。\n${line.takeLast(512)}"
+        }
+        check("reims host completed " !in line || completed.containsMatchIn(line)) {
+            "Metal 命令缓冲区执行失败，请检查 Vulkan 宿主日志。\n${line.takeLast(512)}"
         }
     }
     check(started) { "缺少 Vulkan 宿主启动记录。" }
