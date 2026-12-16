@@ -13,9 +13,6 @@
 #include "RgfxUserClientABI.hpp"
 #include "texture_test.h"
 #include "../../xnu/files/bsd/sys/hakios.panel.h"
-#ifdef HK_TEST_PIPELINES
-#include "pipeline_test.h"
-#endif
 
 static BOOL finish(id<MTLCommandBuffer> command)
 {
@@ -222,6 +219,7 @@ static void readFrame(id<MTLBlitCommandEncoder> blit, id<MTLTexture> image, id<M
 }
 
 #ifdef HK_TEST_PIPELINES
+#include "pipeline_test.h"
 #include "xr_fetch_test.h"
 #endif
 
@@ -698,7 +696,8 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     }
     printf("reims: 1024 pixels and 2048 guard words verified\n");
 #ifdef HK_TEST_PIPELINES
-    if (!mode && (!checkRGB444(queue, library) || !checkXRFetch(queue, library))) return NO;
+    if (!mode && (!checkRGB444(queue, library) || !checkXRFetch(queue, library) ||
+                  !checkVectorKit(queue, output))) return NO;
 #endif
     if (!mode) {
         char arguments[1024] = {};

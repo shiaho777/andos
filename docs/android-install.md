@@ -124,7 +124,9 @@ adb exec-out run-as com.hakios.vm cat cache/scheduled-open.png > first-open.png
 adb exec-out run-as com.hakios.vm cat cache/scheduled-touch.png > first-touch.png
 ```
 
-在 API 35 ARM64 模拟器上，首次安装和启动 Orbit 的常速 TCG 测试记录了 18 次扩展启动超时。应用已打开并响应触控，但 Vulkan 宿主拒绝了一次长度为零的着色器库输入，未通过 Metal 管线检查。首次启动改用[慢速客体时钟](android-metal.md#无-kvm-时的桌面测试时钟)后没有出现扩展超时，安装、打开、触控、保存和管线检查均通过。第二次启动恢复原时钟，确认应用仍在，未再次传包或启动 Orbit，保存成功。此次有 9 次扩展启动超时。尚未确定空输入的来源。调试测试若遇到管线检查失败，可用 `adb exec-out run-as com.hakios.vm cat cache/qemu/failed-pipelines.log` 读取最近一次失败的宿主日志。
+在 API 35 ARM64 模拟器上，两次启动均使用常速 TCG。旧系统盘缺少[两份 VectorKit 着色器库](reims-vgpu.md#vectorkit-地图快照着色器)。安装期间，MapKit 快照服务通过 VectorKit 四次向 `newLibraryWithData:error:` 传入空数据，导致严格管线检查失败。遇到同类错误时，可用 `adb exec-out run-as com.hakios.vm cat cache/qemu/failed-pipelines.log` 读取最近一次失败的宿主日志。
+
+补齐这两份库后，地图快照服务创建了四张图像表面，宿主未再报告空输入。首次启动收到 `registered-open-requested org.hakios.orbit result=11`，应用进入前台并响应触控。重启后收到 `restored org.hakios.orbit`，未再次传包或启动 Orbit。两次均通过保存和管线检查。两次启动分别记录了 12 次和 5 次扩展启动超时，仍需单独排查。
 
 也可以改用 `-e launchOrbit true`。测试会在第二次启动后滑到桌面第二页，点 Orbit 图标，再点「Tap to launch」。第三次启动时，由 Android 从已保存的应用列表选择 Orbit 并请求打开，再次验证触控。测试检查 iOS 进程启动记录、应用标题和按钮所在区域，以及点按后从靛蓝变成青绿色的背景。桌面布局和颜色检查针对 iOS 16.5 默认布局及此示例应用。
 

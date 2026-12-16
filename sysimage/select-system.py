@@ -155,6 +155,8 @@ def wanted_file(path, size):
             'System/Library/PrivateFrameworks/ActivityRingsUI.framework/default.metallib',
             'System/Library/PrivateFrameworks/RenderBox.framework/default.metallib',
             'System/Library/PrivateFrameworks/SiriUICore.framework/default.metallib',
+            'System/Library/PrivateFrameworks/VectorKit.framework/default.metallib',
+            'System/Library/PrivateFrameworks/VectorKit.framework/metal_libraries/AlloyCommonLibrary.metallib',
         ):
             return True
         if re.search(r'/(XPCServices|Support|Helpers)/', path):

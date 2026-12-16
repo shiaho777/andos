@@ -297,8 +297,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 require(!widgets && action == null && verify == null)
                 scratch.resolve("luma.bin").also { require(it.isFile) }
             } else null
-            val test = MetalBoardTest(kvmStatus() == null, widgets, fixture, onPauseChanged,
-                openAfterInstall = action is IpaSelection && action.openAfterInstall)
+            val test = MetalBoardTest(kvmStatus() == null, widgets, fixture, onPauseChanged)
             runIos(state, mode, 60f, onStatus, {}, onScanout, action, boardTest = test)
         }
 

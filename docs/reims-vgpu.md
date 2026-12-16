@@ -6,7 +6,7 @@
 
 在 Apple Silicon 上运行 XNU 和 iOS 的 launchd、backboardd、SpringBoard，Android 端运行 Vulkan 宿主。HVF 通过 ADB 转发 Metal 命令，XNU 将渲染结果送到显示缓冲，测试工具从中保存主屏幕截图。Android 应用的普通启动仍用原来的渲染选项。也可以使用[本机 Metal 启动入口](android-metal.md#用-metal-启动-ios)。
 
-1. 在独立的构建目录按项目说明准备 iOS 16.5 20F66 系统文件。运行 `make fetch` 和 `SHARE=1 make images`。已有镜像请先保留原件。新版文件清单保留 QuartzCore、MetalPerformanceShaders 内的 MPSImage 和私有框架 SiriUICore、RenderBox、ActivityRingsUI 的 `default.metallib`。测试会在启动前检查所需的库。`--widgets` 和 `--pipelines` 需要 ActivityRingsUI，普通 `--springboard` 可继续使用已有的四库系统盘。
+1. 在独立的构建目录按项目说明准备 iOS 16.5 20F66 系统文件。运行 `make fetch` 和 `SHARE=1 make images`。已有镜像请先保留原件。新版文件清单保留 QuartzCore、MetalPerformanceShaders 内的 MPSImage 和私有框架 SiriUICore、RenderBox、ActivityRingsUI 和 VectorKit 的 `default.metallib`，还保留 VectorKit 的 `metal_libraries/AlloyCommonLibrary.metallib`。测试会在启动前检查所需的库。`--widgets` 和 `--pipelines` 需要 ActivityRingsUI，`--pipelines` 还需要两份 VectorKit 库。普通 `--springboard` 可继续使用已有的四库系统盘。
 2. 按 [Android 客体镜像构建说明](android-metal.md)构建，在 `build_host.py` 的两个 `--guest-*` 参数后加上 `--springboard-root "$PWD/userland/root"`。生成的 `assets/reims/springboard.bin` 包含独立的系统启动环境和签名驱动，沿用原有的 launchd 配置并补齐桌面所需的按需服务。使用生成的运行时构建调试 APK。
 3. 在仓库根目录运行以下命令，替换设备序列号和实际 APK 路径。
 
@@ -54,6 +54,17 @@ open "$work/board/springboard.ppm"
 描述文件内的函数名、管线名、函数定义和渲染描述符分别位于第 1、3、5、7 号表，编号从零开始。客体 Metal 框架负责解码渲染描述符。驱动按函数引用查找同目录框架的 `default.metallib` 或读取 `functions` 中对应的 MTLB。两份 `functions` 文件中，MTLB 按函数定义的顺序紧密排列，RenderBox 的三个 `uber_vertex` 变体没有内嵌库，需要从描述文件读取整数常量进行特化。禁用运行时编译时，驱动拒绝缺少现成实现且尚未缓存的特化请求。Vulkan 后端仍需翻译 Metal 程序。
 
 测试遍历全部 1,101 个名称，检查顶点和片元函数类型、颜色附件以及重复读取时的描述符独立性。表中最后一列列出了实际创建的状态。测试还检查文件缺失、长度正确但摘要错误、名称不存在、请求计算管线、禁止特化和 QuartzCore 通用管线的回退。成功时 `guest.log` 会出现 `reims: pipeline libraries verified`。这项测试没有逐条绘制全部管线。
+
+### VectorKit 地图快照着色器
+
+`--pipelines` 启动前会核对 `System/Library/PrivateFrameworks/VectorKit.framework` 内两份库的 SHA-256。客体用 `newLibraryWithData:error:` 加载它们，检查函数名唯一性，按名称取得每个函数并核对所属设备和各类型数量。
+
+| 库 | 字节数 | 顶点函数 | 片元函数 | 计算函数 |
+|---|---:|---:|---:|---:|
+| `default.metallib` | 2,466,580 | 141 | 166 | 2 |
+| `metal_libraries/AlloyCommonLibrary.metallib` | 46,569 | 5 | 8 | 0 |
+
+[客体测试](../tools/reims/pipeline_test.h)用第二份库的 `Clear::clear_vertex` 和 `Clear::clear_fragment` 创建管线。测试先将 64 × 16 的 RGBA8 纹理清为不透明黑色，再用全屏三角形绘制从 (8, 2) 开始的 48 × 12 裁剪区。读回时，区内 576 个像素的 RGBA 应为 (255, 64, 191, 255)，区外 448 个像素应保持黑色。成功时 `guest.log` 记录 `VectorKit clear verified across 1024 pixels`。这里只执行了这一对函数的绘制，其余函数只验证加载和查找。
 
 在 `--springboard` 测试中，日志必须确认 QuartzCore 创建了命名管线。`--widgets` 还要求 RenderBox 创建命名管线、FitnessWidget 向 launchd 报到，并检查天气、日历和活动圆环的像素。即使命令缓冲区返回成功，宿主报告 `rt-refused-metal` 或缺少管线状态也会让测试失败。
 
@@ -255,7 +266,7 @@ Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, AVC, Core Medi
 
 父进程完成填充后保留队列和缓冲区，依次启动两个子进程。每个子进程独立创建默认 Metal 设备，完成填充、计算和离屏绘制。第一个在队列有命令等待另一进程发出信号时调用 `_exit`，第二个正常退出。脚本检查第一个子进程的宿主上下文退出时仍有计算绘制队列和事件监听队列待回收，第二个子进程复用同一槽位并获得新客户端 ID。父进程检查原有缓冲区，随后在原队列上完成计算和绘制。
 
-三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。默认测试检查 32 条成功完成记录，核对三个 Metal 客户端的回读结果、父进程的跨队列等待，以及最后 20 次提交的视频平面回读、颜色采样和三组各六次的解码帧读取。启用 `--pipelines` 时，父进程额外提交两次 RGB444 绘制、一次五输入附件绘制，以及三种 XR sRGB 格式各自的绘制、跨命令缓冲区读取、跨 mip 层采样和着色器写入。553 和 555 各增加一次传输测试，其中两次上传和两次 CPU 回读通过独立的传输队列完成。脚本按队列 ID 分别核对父进程主队列的 42 条记录、传输队列的 8 条记录、发信号队列的 1 条记录和两个子进程各 3 条记录，共检查 57 条成功完成记录。两个模式都另外检查第一个子进程在退出时留下的一条等待命令。
+三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。默认测试检查 32 条成功完成记录，核对三个 Metal 客户端的回读结果、父进程的跨队列等待，以及最后 20 次提交的视频平面回读、颜色采样和三组各六次的解码帧读取。启用 `--pipelines` 时，父进程额外提交两次 RGB444 绘制、一次五输入附件绘制、一次 VectorKit 清屏绘制，以及三种 XR sRGB 格式各自的绘制、跨命令缓冲区读取、跨 mip 层采样和着色器写入。553 和 555 各增加一次传输测试，其中两次上传和两次 CPU 回读通过独立的传输队列完成。脚本按队列 ID 分别核对父进程主队列的 43 条记录、传输队列的 8 条记录、发信号队列的 1 条记录和两个子进程各 3 条记录，共检查 58 条成功完成记录。两个模式都另外检查第一个子进程在退出时留下的一条等待命令。
 
 | 提交 | iOS 端校验 |
 | --- | --- |

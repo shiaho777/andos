@@ -387,6 +387,15 @@ done
         verify_android(args.out, args.pipelines, args.draw_error)
 
 
+def check_shader(volume, path, expected):
+    entry = volume.lookup(path)
+    if not entry:
+        raise ValueError(f"Missing {path}. Rebuild the iOS 16.5 system disk with the updated file list")
+    digest = hashlib.sha256(volume.inode(entry[0]).contents()).hexdigest()
+    if digest != expected:
+        raise ValueError(f"Unexpected iOS 16.5 {path} SHA-256 {digest}")
+
+
 def check_board_shaders(disk, pipelines_only=False, widgets=False):
     shaders = {
         "Frameworks/QuartzCore.framework": "d7cdaaaf3e496bbed67ca83193075e2e0f040aee6567a278587cd81dbd5c4eb9",
@@ -416,13 +425,13 @@ def check_board_shaders(disk, pipelines_only=False, widgets=False):
                 path = f"System/Library/{framework}/{name}"
                 if not volume.lookup(path):
                     raise ValueError(f"Missing {path}. Rebuild the iOS 16.5 system disk")
-            path = f"System/Library/{framework}/default.metallib"
-            entry = volume.lookup(path)
-            if not entry:
-                raise ValueError(f"Missing {path}. Rebuild the iOS 16.5 system disk with the updated file list")
-            digest = hashlib.sha256(volume.inode(entry[0]).contents()).hexdigest()
-            if digest != expected:
-                raise ValueError(f"Unexpected iOS 16.5 {framework} shader SHA-256 {digest}")
+            check_shader(volume, f"System/Library/{framework}/default.metallib", expected)
+        if pipelines_only:
+            vector = "System/Library/PrivateFrameworks/VectorKit.framework"
+            check_shader(volume, f"{vector}/default.metallib",
+                         "01a596ec19fb6ee820d0171e56d2ff85056455826957610706ad6273379c564e")
+            check_shader(volume, f"{vector}/metal_libraries/AlloyCommonLibrary.metallib",
+                         "5c6b08fa021a04c6f497145964e58c58b2eee0dce22aba380d95135da73dc6eb")
     finally:
         container.close()
 
@@ -971,7 +980,10 @@ def verify_android(out, pipelines=False, draw_error=False):
                     "reims: RenderBox RGB8_444_2P pipeline verified",
                     "reims: RGB444 fetch and reload verified across 2048 pixels",
                     "reims: five input attachments verified across 1024 pixels",
-                    "reims: verified 7 ActivityRingsUI descriptors", "reims: pipeline libraries verified"]
+                    "reims: verified 7 ActivityRingsUI descriptors",
+                    "reims: verified 309 VectorKit functions in default.metallib",
+                    "reims: verified 13 VectorKit functions in metal_libraries/AlloyCommonLibrary.metallib",
+                    "reims: VectorKit clear verified across 1024 pixels", "reims: pipeline libraries verified"]
         for code in (551, 553, 555):
             expected.append(f"reims: XR sRGB {code} fetch verified across 1024 pixels")
             expected.append(f"reims: XR sRGB {code} linear sample and compute read verified across 1024 pixels")
@@ -984,6 +996,7 @@ def verify_android(out, pipelines=False, draw_error=False):
                 expected.append(f"reims: QuartzCore generic pipeline created: P0{code}{suffix}")
         if any(results.count(line) != 1 for line in expected) or "pipeline refused:" in host:
             raise RuntimeError(f"Metal pipeline library verification failed, see {out}")
+        print("Verified 322 VectorKit functions and 1024 scissored clear pixels")
         print("Verified 1101 descriptors, RGB444, five-input XR and XR sRGB fetch, trilinear sampling, writes and transfers, "
               f"{states} QuartzCore generic states and {misses} fallbacks")
     verify_panels(out, results)
@@ -1068,6 +1081,7 @@ def verify_android(out, pipelines=False, draw_error=False):
             sequences.extend((0, i) for i in range(start, start + 4))
             sequences.extend((3, i) for i in range(transfer, transfer + 3))
             sequences.extend([(0, start + 4), (3, transfer + 3)])
+        sequences.append((0, 21))
     queues = {}
     actual = [(queues.setdefault(queue, len(queues)), int(seq)) for _, seq, _, _, queue in completions]
     main = 1 + max(seq for queue, seq in sequences if queue == 0)

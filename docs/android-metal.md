@@ -183,7 +183,9 @@ adb exec-out run-as com.hakios.vm cat cache/video-play.png > video-play.png
 
 使用上面的 `--springboard-root` 构建选项。在单独的工作目录按项目说明运行 `make fetch` 和 `SHARE=1 make images`，保留原有系统盘和用户数据。导入更新后的 `userland/system.apfs`，在提供 KVM 的设备上打开「高级选项」，点「使用 Metal 启动 iOS（实验）」。普通启动的自动选择和手动软件渲染保持原样。
 
-系统盘应包含 iOS 16.5 20F66 的 QuartzCore、MPSImage、SiriUICore、RenderBox 和 ActivityRingsUI 五个框架的 `default.metallib`。若要验证活动圆环，需更新系统盘和客体驱动，保留 `System/Library/PrivateFrameworks/ActivityRingsUI.framework/default.metallib`（50,648 字节）。SpringBoard 初始化 Siri 界面时会加载 SiriUICore，小组件服务使用 RenderBox。缺少 RenderBox 时，服务会反复崩溃，因此新版 Metal 启动镜像会提前提示更新系统盘。旧盘可继续普通启动。系统盘内容变化会改变 SHA-256，新镜像使用独立的用户数据盘。同一系统镜像的普通启动与 Metal 启动共用数据盘。
+系统盘应包含 iOS 16.5 20F66 的 QuartzCore、MPSImage、SiriUICore、RenderBox、ActivityRingsUI 和 VectorKit 六个框架的 `default.metallib`。若要验证活动圆环，需更新系统盘和客体驱动，保留 `System/Library/PrivateFrameworks/ActivityRingsUI.framework/default.metallib`（50,648 字节）。SpringBoard 初始化 Siri 界面时会加载 SiriUICore，小组件服务使用 RenderBox。缺少 RenderBox 时，服务会反复崩溃，因此新版 Metal 启动镜像会提前提示更新系统盘。旧盘可继续普通启动。系统盘内容变化会改变 SHA-256，新镜像使用独立的用户数据盘。同一系统镜像的普通启动与 Metal 启动共用数据盘。
+
+MapKit 的地图快照服务还会读取 VectorKit 的 `metal_libraries/AlloyCommonLibrary.metallib`。旧盘遗漏了这两份 VectorKit 着色器时，宿主可能在 `newLibraryWithData:error:` 收到空数据，报 `Container(Truncated { need: 4, have: 0 })`。保留原盘，按[系统盘构建说明](reims-vgpu.md#用-android-vulkan-绘制-springboard)重新生成并导入镜像。仅更新 APK 无法补齐资源。可用[管线专项测试](reims-vgpu.md#vectorkit-地图快照着色器)核对库文件和清屏像素。
 
 QEMU 与 Android Vulkan 宿主在同一台设备上运行。加载器从 `opt/hakios/reims` 获取启动开关。Metal 控制区和数据区与只读系统盘映射可同时使用，系统盘映射失败时重试 VirtIO 块设备。Android 从共享帧缓冲读取 iOS 合成的结果，沿用现有的输入、网络、暂停和保存流程。启动器只有在确认原生 Metal 启动参数、加速渲染器、GPU 完成通知、SpringBoard 启动和首帧输出后才报告就绪。
 
@@ -430,7 +432,7 @@ Metal 桌面启动镜像为 `backboardd` 设置 `CA_DISABLE_DIRTY_REGIONS=1`，�
 
 ### 无 KVM 时的桌面测试时钟
 
-双核 TCG 同时启动多个扩展时，iOS 的 launchd 可能在约 5 秒后终止尚未完成注册的扩展，日志中会出现 `killing extension hanging on launch`。Android 的 `-e metal widgets` 和 `-e metal luma` 测试在没有 KVM 时使用慢速客体时钟，给扩展和前台应用留出足够的模拟执行时间。[安装并打开 Orbit 的测试](android-install.md#安装到-ios)也在首次启动时使用此设置，重启核对注册时恢复原时钟。超时和保存检查仍按 Android 时钟执行。普通启动、默认的 `springboard` 测试、计算自检、KVM 和 HVF 均保持原来的时钟。
+双核 TCG 同时启动多个扩展时，iOS 的 launchd 可能在约 5 秒后终止尚未完成注册的扩展，日志中会出现 `killing extension hanging on launch`。Android 的 `-e metal widgets` 和 `-e metal luma` 测试在没有 KVM 时使用慢速客体时钟，给扩展和前台应用留出足够的模拟执行时间。[安装并打开 Orbit 的测试](android-install.md#安装到-ios)和重启核对注册均使用常速时钟。超时和保存检查仍按 Android 时钟执行。普通启动、默认的 `springboard` 测试、计算自检、KVM 和 HVF 均保持原来的时钟。
 
 测试通过 QEMU 的 `opt/hakios/tcg-widget-clock` 请求慢速时钟。对本项目使用的 62.5 MHz 虚拟计数器，EFI 加载器向 XNU 提供 625 MHz 的时间基准。每个客体秒约对应 10 个 Android 秒，动画、系统计时和服务等待都会变慢。启动器会核对加载器的 `TCG widget clock: timebase 625000000 Hz` 记录，配置不匹配时报告错误。此模式只用于验证功能，不能据此评估启动性能、时钟同步或真机表现。
 
