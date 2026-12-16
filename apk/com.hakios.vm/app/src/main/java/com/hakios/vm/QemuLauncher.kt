@@ -279,8 +279,8 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                      action: AppAction? = null, recovery: MetalSessionLost? = null,
                      cpu: GuestCpu = GuestCpu.KVM): String = synchronized(runtimeLock) {
         require(recovery == null || (ios && decision == null && action == null))
-        if (cpu == GuestCpu.TCG) {
-            require(ios && mode != RenderMode.GPU)
+        if (cpu.emulated) {
+            require(ios && mode != RenderMode.GPU && cpu == cpu.forRenderer(mode))
             check(tcgAvailable) { "此 QEMU 运行时未提供 TCG 模拟执行。" }
         } else kvmStatus()?.let { return@synchronized "当前 Android 未向本应用提供可用的 KVM 硬件加速，无法启动。\n$it" }
         if (!ios) return@synchronized runGuest(null, false, null, onStatus, onFrame, null)
@@ -302,18 +302,18 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             throw error
         }
         if (cancelled()) return@synchronized "已停止"
-        onStatus(SessionStatus("正在启动 iOS · $cpu + ${mode.label}…"))
+        onStatus(SessionStatus("正在启动 iOS · ${cpu.label} + ${mode.label}…"))
         runIos(state, mode, refreshRate, onStatus, onFrame, onScanout, action, cpu)
     }
 
-    internal fun testMetalBoard(widgets: Boolean, action: AppAction?, scratch: File, verify: String?, luma: Boolean,
+    internal fun testMetalBoard(widgetCpu: GuestCpu?, action: AppAction?, scratch: File, verify: String?, luma: Boolean,
                                 onPauseChanged: ((Boolean, Process, MetalVm) -> Unit)?, recovery: MetalSessionLost?, mode: RenderMode,
                                 testLibrary: IpaLibrary?, onStatus: (SessionStatus) -> Unit, onScanout: (SharedScanout?) -> Unit): String =
         synchronized(runtimeLock) {
             check(BuildConfig.DEBUG && BuildConfig.METAL_BOARD && available())
             val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
             require(scratch.parentFile == context.cacheDir && scratch.name.startsWith("test-board-"))
-            require(recovery == null || (action == null && !widgets && !luma && onPauseChanged == null))
+            require(recovery == null || (action == null && widgetCpu == null && !luma && onPauseChanged == null))
             require(mode == RenderMode.METAL || (mode == RenderMode.SOFTWARE && recovery != null))
             val image = SystemImage(disk, cancelled = { stopped })
             val state = recovery?.reopen(scratch, image) ?: QemuState(scratch, image)
@@ -327,10 +327,10 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 }
             }
             val fixture = if (luma) {
-                require(!widgets && action == null && verify == null)
+                require(widgetCpu == null && action == null && verify == null)
                 scratch.resolve("luma.bin").also { require(it.isFile) }
             } else null
-            val test = MetalBoardTest(kvmStatus() == null, widgets, fixture, onPauseChanged)
+            val test = MetalBoardTest(kvmStatus() == null, widgetCpu, fixture, onPauseChanged)
             val result = runIos(state, mode, 60f, onStatus, {}, onScanout, action, test.cpu, boardTest = test, testLibrary = testLibrary)
             if (!test.kvm && mode == RenderMode.METAL && result == "已保存 iOS 数据") {
                 val serial = context.cacheDir.resolve("qemu/guest.log")
@@ -446,14 +446,14 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         val systemImageBytes = systemImage?.length() ?: 0L
         val mappedDiskBytes = systemDiskMappingBytes(systemImageBytes, Os.sysconf(OsConstants._SC_PAGESIZE))
         val mappedDisk = mapSystemDisk && mappedDiskBytes > 0
-        val cpus = if (ios) cpu.cores(metal != null, boardTest?.slowClock == true) else 1
+        val cpus = if (ios) cpu.cores(metal != null) else 1
         val machine = if (mappedDisk || metal != null) "virt,gic-version=3,nvdimm=on" else "virt,gic-version=3"
         val memory = when {
             metal != null -> "${RAM_MIB}M,slots=${if (mappedDisk) 3 else 2},maxmem=12288M"
             mappedDisk -> "${RAM_MIB}M,slots=1,maxmem=8192M"
             else -> RAM_MIB.toString()
         }
-        val accelerator = cpu.name.lowercase()
+        val accelerator = cpu.accelerator
         val args = mutableListOf(executable.absolutePath, "-L", assets.name, "-M", machine,
             "-cpu", cpu.model, "-smp", cpus.toString(),
             "-m", memory, "-accel", accelerator,
@@ -465,8 +465,11 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             "-monitor", "none", "-qmp", "stdio", "-nodefaults", "-no-reboot", "-S")
         if (boardTest != null) {
             check(BuildConfig.DEBUG && (metal != null || sharedRam?.mode == RenderMode.SOFTWARE))
-            args.addAll(boardTest.arguments)
-            if (boardTest.slowClock) Log.i("HakiOSMetal", "TCG desktop test requested a 1/10 guest clock")
+        }
+        if (cpu.divisor != 1) {
+            check(metal != null)
+            args.addAll(cpu.clockArguments)
+            Log.i("HakiOSMetal", "TCG desktop requested a 1/${cpu.divisor} guest clock")
         }
         if (gpuSocket != null) args.addAll(listOf(
             "-chardev", "socket,id=gpuevent,path=${gpuSocket.name},server=on,wait=off",
@@ -772,7 +775,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         val appSession = state?.app?.takeIf { it.action != null }
         var actionResult: String? = null
         var nextActionPoll = 0L
-        val metalStartup = metal?.let { MetalStartup(boardTest) }
+        val metalStartup = metal?.let { MetalStartup(accelerator) }
         var ready = false
         var wifiFrame: SharedScanout? = null
         var mappingPending = sharedRam != null && onScanout != null
@@ -918,7 +921,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                     continue
                 }
                 if (!kernelReady && now >= kernelDeadline) {
-                    return "$accelerator 启动超时，未检测到 XNU 内核输出\n${errorTail(errors, serial)}"
+                    return "${accelerator.label} 启动超时，未检测到 XNU 内核输出\n${errorTail(errors, serial)}"
                 }
                 if (ios) {
                     if (wifiFrame?.takeWifiRequest() == true && ready && !pauseRequested) onWifiPanel()
@@ -937,7 +940,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         if (metal != null) check(metal.hasCompletions()) { "未收到 Metal 命令完成通知。" }
                         ready = true
                         val receipt = if (actionResult != null) "\n$actionResult" else if (state?.ipa != null) " · 已接收 IPA" else ""
-                        onStatus(SessionStatus("iOS 已启动 · $accelerator + ${mode.label}$receipt", SessionPhase.READY))
+                        onStatus(SessionStatus("iOS 已启动 · ${accelerator.label} + ${mode.label}$receipt", SessionPhase.READY))
                     }
                     val input = synchronized(pendingInput) { pendingInput.removeFirstOrNull() }
                     if (input != null) {

@@ -17,7 +17,7 @@ import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
-internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, install: Boolean, uninstall: Boolean, launchOrbit: Boolean,
+internal fun Instrumentation.verifyMetalBoard(widgetCpu: GuestCpu?, ipaId: String?, install: Boolean, uninstall: Boolean, launchOrbit: Boolean,
                                              luma: Boolean = false, pause: Boolean = false, interrupt: MetalLossCheck? = null,
                                              openAfterInstall: Boolean = false, updateOrbit: Boolean = false) {
     val ipa = ipaId?.let { id ->
@@ -40,10 +40,10 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
         }
         if (interrupt != null) {
             val launcher = QemuLauncher(targetContext)
-            bootBoard(false, null, scratch, null, luma = true, interrupt = interrupt, launcher = launcher)
+            bootBoard(null, null, scratch, null, luma = true, interrupt = interrupt, launcher = launcher)
             val saved = interrupt.saved(scratch)
             launcher.prepare()
-            bootBoard(false, null, scratch, saved.info.id, recovery = interrupt.recovery, mode = interrupt.selected, launcher = launcher)
+            bootBoard(null, null, scratch, saved.info.id, recovery = interrupt.recovery, mode = interrupt.selected, launcher = launcher)
             val restored = interrupt.saved(scratch)
             interrupt.saveCheck?.finish(restored)
             check(restored.generation > saved.generation && restored.container == saved.container)
@@ -54,12 +54,12 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
             verifyOrbitUpdate(scratch, checkNotNull(ipa))
             return
         }
-        bootBoard(widgets, ipa, scratch, null, launchOrbit = openAfterInstall, luma = luma, pause = pause)
+        bootBoard(widgetCpu, ipa, scratch, null, launchOrbit = openAfterInstall, luma = luma, pause = pause)
         if (install) {
             val cache = targetContext.cacheDir
             cache.resolve("springboard.png").copyTo(cache.resolve("installed.png"), overwrite = true)
             cache.resolve("qemu/guest.log").copyTo(cache.resolve("installed.log"), overwrite = true)
-            bootBoard(widgets, null, scratch, checkNotNull(ipa).id, launchOrbit)
+            bootBoard(widgetCpu, null, scratch, checkNotNull(ipa).id, launchOrbit)
             if (uninstall || launchOrbit) {
                 cache.resolve("springboard.png").copyTo(cache.resolve("restored.png"), overwrite = true)
                 cache.resolve("qemu/guest.log").copyTo(cache.resolve("restored.log"), overwrite = true)
@@ -67,11 +67,11 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
                 val image = disk.nameWithoutExtension.removePrefix("ios-v2-")
                 fun saved() = SavedApps.read(disk, image) { false }.single { it.info.id == ipa.id }
                 if (launchOrbit) {
-                    bootBoard(widgets, saved().request(AppOperation.OPEN), scratch, null, true)
+                    bootBoard(widgetCpu, saved().request(AppOperation.OPEN), scratch, null, true)
                     cache.resolve("qemu/guest.log").copyTo(cache.resolve("scheduled.log"), overwrite = true)
                 }
                 if (uninstall) {
-                    bootBoard(widgets, saved().request(AppOperation.REMOVE), scratch, null)
+                    bootBoard(widgetCpu, saved().request(AppOperation.REMOVE), scratch, null)
                     check(SavedApps.read(disk, image) { false }.none { it.info.id == ipa.id })
                 }
                 val library = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
@@ -93,7 +93,7 @@ private fun Instrumentation.verifyOrbitUpdate(scratch: File, selected: IpaSelect
         }
     }
     val initial = previous.select(previous.items().single(), true) { false }.copy(openAfterInstall = true)
-    bootBoard(false, initial, scratch, null, launchOrbit = true, testLibrary = previous)
+    bootBoard(null, initial, scratch, null, launchOrbit = true, testLibrary = previous)
     cache.resolve("qemu/guest.log").copyTo(cache.resolve("before-update.log"), overwrite = true)
     val disk = scratch.listFiles()!!.single { it.extension == "state" }
     val image = disk.nameWithoutExtension.removePrefix("ios-v2-")
@@ -126,13 +126,13 @@ private fun Instrumentation.verifyOrbitUpdate(scratch: File, selected: IpaSelect
     val intent = Intent().putInstallPlan(plan)
     val update = local.select(file, true) { false }.copy(openAfterInstall = true, plan = intent.installPlan())
     check(update == selected.copy(plan = plan))
-    bootBoard(false, update, scratch, null, launchOrbit = true)
+    bootBoard(null, update, scratch, null, launchOrbit = true)
     cache.resolve("qemu/guest.log").copyTo(cache.resolve("installed.log"), overwrite = true)
     cache.resolve("springboard.png").copyTo(cache.resolve("installed.png"), overwrite = true)
     val updated = checkNotNull(inventory().find(selected.id))
     check(updated.info == info && updated.generation > old.generation)
     checkDocument(updated)
-    bootBoard(false, null, scratch, selected.id)
+    bootBoard(null, null, scratch, selected.id)
     val restored = checkNotNull(inventory().find(selected.id))
     check(restored.info == info && restored.container == updated.container && restored.generation > updated.generation)
     checkDocument(restored)
@@ -200,7 +200,7 @@ internal fun Instrumentation.verifyDocumentImport() {
             checkContents(saved(), text)
         }
         check(saved() == app.copy(generation = app.generation + 2))
-        bootBoard(false, null, scratch, app.info.id)
+        bootBoard(null, null, scratch, app.info.id)
         val restored = saved()
         check(restored.generation > app.generation + 2 && restored.container == app.container)
         checkContents(restored, "Orbit 文档更新")
@@ -210,7 +210,7 @@ internal fun Instrumentation.verifyDocumentImport() {
     }
 }
 
-private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch: File, verify: String?, launchOrbit: Boolean = false,
+private fun Instrumentation.bootBoard(widgetCpu: GuestCpu?, ipa: AppAction?, scratch: File, verify: String?, launchOrbit: Boolean = false,
                                       luma: Boolean = false, pause: Boolean = false, interrupt: MetalLossCheck? = null,
                                       recovery: MetalSessionLost? = null, mode: RenderMode = RenderMode.METAL,
                                       launcher: QemuLauncher = QemuLauncher(targetContext), testLibrary: IpaLibrary? = null) {
@@ -230,6 +230,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
     var snapshot: Bitmap? = null
     var frames = 0
     var widgetFrames = 0
+    val widgets = widgetCpu != null
     val widgetPixels = if (widgets) IntArray(563 * 300) else null
     val timeout = thread {
         try {
@@ -244,7 +245,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
         }
     }
     try {
-        val result = launcher.testMetalBoard(widgets, ipa, scratch, verify, luma, onPause, recovery, mode, testLibrary, { status ->
+        val result = launcher.testMetalBoard(widgetCpu, ipa, scratch, verify, luma, onPause, recovery, mode, testLibrary, { status ->
             Log.i("HakiOSMetal", status.text)
             if (status.phase == SessionPhase.READY) {
                 check(mode.label in status.text)

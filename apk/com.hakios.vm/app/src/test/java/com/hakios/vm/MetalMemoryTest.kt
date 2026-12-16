@@ -97,15 +97,15 @@ class MetalMemoryTest {
 
     @Test fun normalClockTcgDesktopUsesFourCpusWhenAvailable() {
         for (processors in listOf(1, 2, 3, 4, 8)) for (cap in listOf(2, 3, 4, 8)) {
-            val test = MetalBoardTest(false, false, processors = processors, cap = cap)
+            val test = MetalBoardTest(false, null, processors = processors, cap = cap)
             assertEquals(if (processors >= 4 && cap >= 4) 4 else 2, test.tcgMetalCpus)
-            assertTrue(test.arguments.isEmpty())
+            assertTrue(test.cpu.clockArguments.isEmpty())
         }
-        assertNull(MetalBoardTest(true, false, processors = 8, cap = 8).tcgMetalCpus)
+        assertNull(MetalBoardTest(true, null, processors = 8, cap = 8).tcgMetalCpus)
     }
 
     @Test fun tcgBootConfirmsRunningCoresAndCountsLaunchdEvents() {
-        val test = MetalBoardTest(false, false, processors = 4, cap = 4)
+        val test = MetalBoardTest(false, null, processors = 4, cap = 4)
         val boot = "GenericARMPE: 4 of 4 processors are running"
         val registered = "com.apple.xpc.launchd|time (pid/26/calendar [42]) <Notice>: extension checked in as alive"
         val expired = "com.apple.xpc.launchd|time (pid/26/news [43]) <Notice>: killing extension hanging on launch"
@@ -122,17 +122,17 @@ class MetalMemoryTest {
         val clock = "TCG widget clock: timebase 625000000 Hz\r\n"
         for (kvm in listOf(true, false)) {
             for ((widgets, luma) in listOf(true to null, false to null, false to java.io.File("luma.bin"))) {
-                val test = MetalBoardTest(kvm, widgets, luma, processors = 8, cap = 8)
+                val test = MetalBoardTest(kvm, if (widgets) GuestCpu.TCG_SLOW else null, luma, processors = 8, cap = 8)
                 val scaled = (widgets || luma != null) && !kvm
                 if (scaled) assertEquals(2, test.tcgMetalCpus)
                 val flags = listOf("-fw_cfg", "name=opt/hakios/tcg-widget-clock,string=1")
-                assertEquals(if (scaled) flags else emptyList(), test.arguments)
-                val startup = MetalStartup(test)
+                assertEquals(if (scaled) flags else emptyList(), test.cpu.clockArguments)
+                val startup = MetalStartup(test.cpu)
                 if (scaled) assertNull(startup.inspect(clock))
                 assertNull(startup.inspect(boot))
                 assertNull(startup.inspect("hakios: the server has an accelerated renderer"))
                 assertTrue(startup.ready)
-                assertNotNull(MetalStartup(test).inspect(if (scaled) boot else clock + boot))
+                assertNotNull(MetalStartup(test.cpu).inspect(if (scaled) boot else clock + boot))
             }
         }
         assertNotNull(MetalStartup().inspect(clock + boot))

@@ -51,7 +51,6 @@ internal class GuestSession(
     private val detail = label(15f, 0xffc5cbd6.toInt())
     private val hint = label(14f, 0xffa9b4c6.toInt())
     private val elapsed = Chronometer(context).apply {
-        format = "TCG 模拟启动 · 已等待 %s"
         textSize = 14f
         setTextColor(0xffa9b4c6.toInt())
         visibility = GONE
@@ -164,7 +163,8 @@ internal class GuestSession(
             dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
             unregisterBack = { dispatcher.unregisterOnBackInvokedCallback(callback) }
         }
-        if (cpu == GuestCpu.TCG) {
+        if (cpu.emulated) {
+            elapsed.format = "${cpu.label} 模拟启动 · 已等待 %s"
             elapsed.base = SystemClock.elapsedRealtime()
             elapsed.visibility = VISIBLE
             elapsed.start()

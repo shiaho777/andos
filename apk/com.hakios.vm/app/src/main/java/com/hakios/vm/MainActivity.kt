@@ -29,15 +29,24 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-internal fun Activity.showTcgBoot(launch: (RenderMode) -> Unit): AlertDialog {
+internal fun Activity.showTcgBoot(launch: (RenderMode, GuestCpu) -> Unit): AlertDialog {
     val metal = BuildConfig.METAL_BOARD
-    val graphics = if (metal) "Metal 需要兼容的 Vulkan 设备和系统镜像。首次使用建议先运行高级选项里的 Metal 自检。" else "此版本使用软件渲染。"
+    val widgets = if (metal) CheckBox(this).apply {
+        id = android.R.id.checkbox
+        text = "仅本次 Metal 启动使用慢速时钟"
+    } else null
+    val graphics = if (metal) "Metal 需要兼容的 Vulkan 设备和系统镜像。建议先运行高级选项里的 Metal 自检。若天气和日历一直空白，可试用慢速时钟。iOS 计时和动画会降至 1/3 速，时间可能不准。" else "此版本使用软件渲染。"
     return AlertDialog.Builder(this)
         .setTitle("使用 TCG 模拟启动 iOS？")
         .setMessage("TCG 会模拟 CPU 来运行完整 iOS。启动可能需要数分钟，操作会有延迟，耗电和发热也会增加。\n\n$graphics\n\n本次将沿用当前镜像的 iOS 数据盘和待办应用操作。退出时请选择「保存并退出」。")
-        .setPositiveButton("软件启动") { _, _ -> launch(RenderMode.SOFTWARE) }
+        .setPositiveButton("软件启动") { _, _ -> launch(RenderMode.SOFTWARE, GuestCpu.TCG) }
         .apply {
-            if (metal) setNeutralButton("Metal 启动") { _, _ -> launch(RenderMode.METAL) }
+            if (widgets != null) {
+                setView(widgets)
+                setNeutralButton("Metal 启动") { _, _ ->
+                    launch(RenderMode.METAL, if (widgets.isChecked) GuestCpu.TCG_WIDGETS else GuestCpu.TCG)
+                }
+            }
         }
         .setNegativeButton("取消", null)
         .show()
@@ -142,9 +151,9 @@ class MainActivity : Activity() {
         setup.forceSoftware.setOnCheckedChangeListener { _, _ -> updateControls() }
         setup.start.setOnClickListener {
             if (readiness?.useTcg == true) {
-                bootDialog = showTcgBoot { selected ->
+                bootDialog = showTcgBoot { selected, cpu ->
                     if (!isDestroyed && !isFinishing && !running && !importing) {
-                        boot(true, mode = selected, cpu = GuestCpu.TCG)
+                        boot(true, mode = selected, cpu = cpu)
                     }
                 }.apply { setOnDismissListener { bootDialog = null } }
             } else boot(true)
@@ -519,11 +528,11 @@ class MainActivity : Activity() {
                 setup.status(result, recovery != null)
                 if (recovery != null && !isFinishing) {
                     updateControls()
-                    val normal = if (cpu == GuestCpu.TCG) RenderMode.SOFTWARE else
+                    val normal = if (cpu.emulated) RenderMode.SOFTWARE else
                         readiness?.renderMode(setup.forceSoftware.isChecked) ?: RenderMode.SOFTWARE
                     bootDialog = showMetalRecovery(recovery, normal) { selected ->
                         if (isDestroyed || isFinishing || running || importing) return@showMetalRecovery
-                        boot(true, mode = selected, recovery = recovery, cpu = cpu)
+                        boot(true, mode = selected, recovery = recovery, cpu = cpu.forRenderer(selected))
                     }
                     bootDialog?.setOnDismissListener { bootDialog = null }
                 } else if (legacyImage == null || isFinishing) {

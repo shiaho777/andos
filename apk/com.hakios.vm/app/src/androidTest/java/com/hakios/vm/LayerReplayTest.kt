@@ -77,7 +77,7 @@ class LayerReplayTest : Instrumentation() {
         immersiveChecks = arguments?.getString("immersive") == "true"
         softwareChecks = arguments?.getString("software") == "true"
         metalChecks = arguments?.getString("metal")?.also {
-            require(it in listOf("true", "unsupported", "cache", "guest", "springboard", "widgets",
+            require(it in listOf("true", "unsupported", "cache", "guest", "springboard", "widgets", "widgets-tcg",
                 "luma", "luma-pause", "stalls", "queue-stall", "long-wait", "video-panel", "playback", "dual-playback", "documents") || it in recoveryChecks)
         }
         ipaId = arguments?.getString("ipa")?.also { require(metalChecks == "springboard" || metalChecks == "widgets") }
@@ -140,6 +140,7 @@ class LayerReplayTest : Instrumentation() {
                 metalChecks in recoveryChecks -> "verifyMetalRecovery"
                 metalChecks == "springboard" -> "verifyMetalBoard"
                 metalChecks == "widgets" -> "verifyMetalWidgets"
+                metalChecks == "widgets-tcg" -> "verifyTcgWidgets"
                 metalChecks == "cache" -> "verifyMetalCache"
                 metalChecks == "guest" -> "verifyMetalGuest"
                 metalChecks != null -> "verifyMetalHost"
@@ -184,7 +185,7 @@ class LayerReplayTest : Instrumentation() {
                     verifySoftwareScanout()
                 }
                 metalChecks == "luma" || metalChecks == "luma-pause" ->
-                    verifyMetalBoard(false, null, false, false, false, luma = true, pause = metalChecks == "luma-pause")
+                    verifyMetalBoard(null, null, false, false, false, luma = true, pause = metalChecks == "luma-pause")
                 metalChecks == "stalls" -> verifyMetalStalls()
                 metalChecks == "queue-stall" -> verifyMetalQueueStall()
                 metalChecks == "long-wait" -> verifyMetalLongWait()
@@ -193,10 +194,12 @@ class LayerReplayTest : Instrumentation() {
                 metalChecks == "dual-playback" -> verifyMetalPlayback(dual = true)
                 metalChecks == "documents" -> verifyDocumentImport()
                 metalChecks in recoveryChecks ->
-                    verifyMetalBoard(false, null, false, false, false, luma = true, interrupt =
+                    verifyMetalBoard(null, null, false, false, false, luma = true, interrupt =
                         MetalLossCheck(checkNotNull(metalChecks)))
+                metalChecks == "widgets-tcg" ->
+                    verifyMetalBoard(GuestCpu.TCG_WIDGETS, null, false, false, false)
                 metalChecks == "springboard" || metalChecks == "widgets" ->
-                    verifyMetalBoard(metalChecks == "widgets", ipaId, installIpa, uninstallIpa, launchOrbit, openAfterInstall = openAfterInstall, updateOrbit = updateOrbit)
+                    verifyMetalBoard(if (metalChecks == "widgets") GuestCpu.TCG_SLOW else null, ipaId, installIpa, uninstallIpa, launchOrbit, openAfterInstall = openAfterInstall, updateOrbit = updateOrbit)
                 metalChecks == "guest" -> repeat(2) {
                     val mode = QemuLauncher(targetContext).verifyMetalGuest()
                     android.util.Log.i("HakiOSMetal", "iOS GPU readback passed with $mode")
@@ -234,6 +237,7 @@ class LayerReplayTest : Instrumentation() {
                 metalChecks in recoveryChecks -> "Metal $metalChecks cleanup, checkpoint restore and new desktop passed"
                 metalChecks == "springboard" -> "SpringBoard Metal display and save passed"
                 metalChecks == "widgets" -> "SpringBoard Weather, Calendar and save passed"
+                metalChecks == "widgets-tcg" -> "TCG 1/3 clock, Weather, Calendar and save passed"
                 metalChecks == "guest" -> "iOS Metal queue, Vulkan readback and restart passed"
                 metalChecks == "cache" -> "Metal shader cache reuse, recovery and isolation passed"
                 metalChecks == "true" -> "Metal host compute, render, readback and restart passed"

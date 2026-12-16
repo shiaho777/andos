@@ -227,7 +227,7 @@ QEMU 与 Android Vulkan 宿主在同一台设备上运行。加载器从 `opt/ha
 
 ### 在调试构建中验证桌面
 
-按[验证](#验证)一节安装两个调试 APK，导入新版系统盘后执行。测试启动完整的 iOS 服务，连接临时数据盘，结束时删除该盘。设备不提供 KVM 时，只有测试入口可使用 TCG，首次启动可能需要数分钟。`springboard` 检查桌面显示和保存，最多等待 15 分钟。桌面测试都会检查 iOS 的保存应答和完整宿主日志。缺少启动记录或出现 `pipeline refused:` 都会使测试失败。
+按[验证](#验证)一节安装两个调试 APK，导入新版系统盘后执行。测试启动完整的 iOS 服务，连接临时数据盘，结束时删除该盘。没有 KVM 时，桌面测试会使用 TCG，首次启动可能需要数分钟。`springboard` 检查桌面显示和保存，最多等待 15 分钟。桌面测试都会检查 iOS 的保存应答和完整宿主日志。缺少启动记录或出现 `pipeline refused:` 都会使测试失败。
 
 ```sh
 adb shell am instrument -w -r -e metal springboard com.hakios.vm.test/com.hakios.vm.LayerReplayTest
@@ -456,7 +456,7 @@ Metal 桌面启动镜像为 `backboardd` 设置 `CA_DISABLE_DIRTY_REGIONS=1`，�
 
 ### 常速 TCG 下的扩展启动
 
-[Android 桌面测试](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/MetalStartup.kt)在没有 KVM 时使用 TCG。常速 Metal 测试在 Android 报告至少 4 个可用处理器、构建参数 `hakiosGuestCpuCap` 至少为 4 时使用 4 个虚拟 CPU，其他情况使用 2 个。要在同一设备上复测双核，可以给 Gradle 构建命令加上 `-PhakiosGuestCpuCap=2`。这个参数也会限制该构建的 KVM 核数。慢速时钟测试和软件渲染恢复测试继续使用双核 TCG。日常启动仍要求 KVM，CPU 选择规则不变。
+[Android 桌面测试](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/MetalStartup.kt)在没有 KVM 时使用 TCG。常速 Metal 测试在 Android 报告至少 4 个可用处理器、构建参数 `hakiosGuestCpuCap` 至少为 4 时使用 4 个虚拟 CPU，其他情况使用 2 个。要在同一设备上复测双核，可以给 Gradle 构建命令加上 `-PhakiosGuestCpuCap=2`。这个参数也会限制该构建的 KVM 核数。1/3 时钟和常速 Metal 共用上述核数规则。1/10 时钟和软件渲染恢复测试使用双核 TCG。
 
 TCG 的 Metal 桌面测试成功保存后，会在串口日志中核对 XNU 的 `GenericARMPE` 记录，确认所有请求的 CPU 均已运行。运行[安装并打开 Orbit](android-install.md#安装到-ios)后，用下面的命令查看首次启动和重启的结果。
 
@@ -479,9 +479,28 @@ adb logcat -d -s HakiOSMetal:I | grep 'TCG desktop cpus=' | tail -2
 
 ### 无 KVM 时的桌面测试时钟
 
-双核 TCG 同时启动多个扩展时，iOS 的 launchd 可能在约 5 秒后终止尚未完成注册的扩展，日志中会出现 `killing extension hanging on launch`。Android 的 `-e metal widgets` 和 `-e metal luma` 测试在没有 KVM 时使用慢速客体时钟，给扩展和前台应用留出足够的模拟执行时间。[安装并打开 Orbit 的测试](android-install.md#安装到-ios)和重启核对注册均使用常速时钟。超时和保存检查仍按 Android 时钟执行。普通启动、默认的 `springboard` 测试、计算自检、KVM 和 HVF 均保持原来的时钟。
+无 KVM 设备可以在[模拟启动对话框](android-install.md#无-kvm-时模拟启动-ios)中为本次 Metal 启动选择 1/3 时钟。它给小组件扩展更多时间完成加载。即使日志中已有扩展注册记录，桌面也可能仍在显示白色占位。检查实际内容可在安装同一版本的两个调试 APK 后运行以下命令。
 
-测试通过 QEMU 的 `opt/hakios/tcg-widget-clock` 请求慢速时钟。对本项目使用的 62.5 MHz 虚拟计数器，EFI 加载器向 XNU 提供 625 MHz 的时间基准。每个客体秒约对应 10 个 Android 秒，动画、系统计时和服务等待都会变慢。启动器会核对加载器的 `TCG widget clock: timebase 625000000 Hz` 记录，配置不匹配时报告错误。此模式只用于验证功能，不能据此评估启动性能、时钟同步或真机表现。
+```sh
+adb shell am instrument -w -r -e metal widgets-tcg com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb exec-out run-as com.hakios.vm cat cache/springboard.png > widgets-tcg.png
+```
+
+此测试使用独立临时盘，要求设备无可用 KVM。它使用与主页选项相同的 CPU 和时钟配置，并复用 `widgets` 的连续三帧像素、进程异常退出、管线和保存检查。启动器通过 QEMU 的 `opt/hakios/tcg-widget-clock` 传入 `3`，由 EFI 加载器将 62.5 MHz 计数器的时间基准设为 187.5 MHz。启动器会用串口记录核对实际时间基准，若缺失或与所选模式不符则停止启动。自行构建时需同步更新 APK 中的 `loader.efi`。系统盘无需更改。
+
+在 Android 15 ARM64 模拟器上用同一份 iOS 16.5 系统盘测试，每次均从空白数据盘启动。下表时间从 Android 记录的 QEMU 启动时刻算起。主页一行取自全屏截图采样，其余两行由测试直接检查显示帧。
+
+| 入口 | 虚拟 CPU | iOS 时钟 | 桌面就绪 | 确认两张卡片显示内容 | 扩展启动超时 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `widgets` | 2 | 1/10 | 185 秒 | 270 秒 | 0 |
+| 主页勾选慢速时钟 | 4 | 1/3 | 224 秒 | 283 秒 | 0 |
+| `widgets-tcg` | 4 | 1/3 | 197 秒 | 232 秒 | 1 |
+
+三次均显示日期、「No events today」和「No weather data」，并成功保存。最后一次有一个 TV 扩展启动超时。主页测试保存后，取消勾选慢速时钟，常速启动约 85 秒后进入桌面，读回第 1 代存档，连续三次全屏采样均可见两张卡片的内容。再次保存后两代数据都通过 CRC 校验。这些记录没有验证实时天气数据、其他小组件或真机性能。核数和缓存状态有差异，无法单独推算时钟对启动耗时的影响。
+
+双核 TCG 同时启动多个扩展时，iOS 的 launchd 可能在约 5 秒后终止尚未完成注册的扩展，日志中会出现 `killing extension hanging on launch`。Android 的 `-e metal widgets` 和 `-e metal luma` 测试在没有 KVM 时使用慢速客体时钟，给扩展和前台应用留出足够的模拟执行时间。[安装并打开 Orbit 的测试](android-install.md#安装到-ios)和重启核对注册均使用常速时钟。超时和保存检查仍按 Android 时钟执行。默认的桌面启动、`springboard` 测试、计算自检、KVM 和 HVF 均保持原来的时钟。
+
+`widgets` 和 `luma` 测试通过 QEMU 的 `opt/hakios/tcg-widget-clock` 传入原有的 `1`。对本项目使用的 62.5 MHz 虚拟计数器，EFI 加载器向 XNU 提供 625 MHz 的时间基准。每个客体秒约对应 10 个 Android 秒，动画、系统计时和服务等待都会变慢。启动器会核对加载器的 `TCG widget clock: timebase 625000000 Hz` 记录，配置不匹配时报告错误。此模式只用于验证功能，不能据此评估启动性能、时钟同步或真机表现。
 
 在上述 API 35 模拟器上，补齐睡眠、地理和导航服务之前，两次双核 TCG 冷启动的串口日志分别记录了以下事件。次数按日志行统计，同一个扩展可能多次启动。
 

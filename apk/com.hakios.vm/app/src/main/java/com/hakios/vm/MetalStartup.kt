@@ -21,14 +21,21 @@ internal fun verifyBoardPipelines(lines: Sequence<String>) {
     check(started) { "缺少 Vulkan 宿主启动记录。" }
 }
 
-internal class MetalBoardTest(val kvm: Boolean, widgets: Boolean, val luma: File? = null,
+internal class MetalBoardTest(val kvm: Boolean, widgetCpu: GuestCpu?, val luma: File? = null,
                               val onPauseChanged: ((Boolean, Process, MetalVm) -> Unit)? = null,
                               processors: Int = Runtime.getRuntime().availableProcessors(),
                               cap: Int = BuildConfig.GUEST_CPU_CAP) {
-    val slowClock = (widgets || luma != null) && !kvm
-    val cpu = if (kvm) GuestCpu.KVM else GuestCpu.TCG
-    val tcgMetalCpus = if (kvm) null else cpu.cores(true, slowClock, processors, cap)
-    val arguments = if (slowClock) listOf("-fw_cfg", "name=opt/hakios/tcg-widget-clock,string=1") else emptyList()
+    init {
+        require(widgetCpu == null || widgetCpu.divisor > 1 && luma == null)
+        require(!kvm || widgetCpu != GuestCpu.TCG_WIDGETS) { "请在无 KVM 的设备上测试 TCG 小组件时钟。" }
+    }
+
+    val cpu = when {
+        kvm -> GuestCpu.KVM
+        luma != null -> GuestCpu.TCG_SLOW
+        else -> widgetCpu ?: GuestCpu.TCG
+    }
+    val tcgMetalCpus = if (kvm) null else cpu.cores(true, processors, cap)
 
     fun verifyTcgBoot(lines: Sequence<String>): String {
         val cpus = checkNotNull(tcgMetalCpus)
@@ -45,10 +52,10 @@ internal class MetalBoardTest(val kvm: Boolean, widgets: Boolean, val luma: File
     }
 }
 
-internal class MetalStartup(private val test: MetalBoardTest? = null) {
+internal class MetalStartup(private val cpu: GuestCpu = GuestCpu.KVM) {
     private var native = false
     private var accelerated = false
-    private var slowClock = false
+    private var timebaseHz: Long? = null
     val ready get() = native && accelerated
 
     fun inspect(console: String): String? {
@@ -62,11 +69,11 @@ internal class MetalStartup(private val test: MetalBoardTest? = null) {
         if ("userabort: SpringBoard[" in console || "userabort: backboardd[" in console)
             return "iOS 桌面或显示服务异常退出，请使用普通启动。"
         if (!native) {
-            if ("TCG widget clock: timebase 625000000 Hz" in console) slowClock = true
+            clock.find(console)?.let { timebaseHz = it.groupValues[1].toLongOrNull() ?: 0L }
             val args = command.find(console)?.groupValues?.get(1)?.split(' ')
             if (args != null) {
-                if (slowClock != (test?.slowClock == true))
-                    return "桌面测试时钟与启动配置不符，请检查 QEMU 和 EFI 加载器。"
+                if (timebaseHz != cpu.timebaseHz)
+                    return "iOS 时钟与启动配置不符，请检查 QEMU 和 EFI 加载器。"
                 if ("hk_reims=2" !in args || "gl=1" in args)
                     return "Metal 启动参数不匹配，请检查启动镜像和 EFI 加载器。"
                 native = true
@@ -77,6 +84,7 @@ internal class MetalStartup(private val test: MetalBoardTest? = null) {
     }
 
     private companion object {
+        val clock = Regex("""TCG widget clock: timebase ([0-9]+) Hz""")
         val command = Regex("""cmdline: ([^\r\n]*)[\r\n]""")
     }
 }

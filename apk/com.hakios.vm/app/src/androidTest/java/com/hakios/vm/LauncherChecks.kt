@@ -118,20 +118,29 @@ internal fun Instrumentation.verifyLauncherChecks() {
                 check(setup.start.isEnabled && "TCG" !in setup.start.text && setup.test.isEnabled)
                 check(setup.metalBoard.isEnabled == BuildConfig.METAL_BOARD)
             }
-            fun simulate(button: Int, expected: RenderMode?) {
-                val choices = mutableListOf<RenderMode>()
+            fun simulate(button: Int, expected: RenderMode?, checked: Boolean = false, cpu: GuestCpu = GuestCpu.TCG) {
+                val choices = mutableListOf<Pair<RenderMode, GuestCpu>>()
                 runOnMainSync {
-                    val dialog = activity.showTcgBoot { choices.add(it) }
+                    val dialog = activity.showTcgBoot { mode, selected -> choices.add(mode to selected) }
+                    val clock = dialog.findViewById<android.widget.CheckBox>(android.R.id.checkbox)
+                    check((clock != null) == BuildConfig.METAL_BOARD)
+                    check(clock?.isChecked != true)
+                    if (checked) checkNotNull(clock).performClick()
                     check((dialog.getButton(AlertDialog.BUTTON_NEUTRAL).visibility == android.view.View.VISIBLE) ==
                         BuildConfig.METAL_BOARD)
                     dialog.getButton(button).performClick()
                 }
                 waitForIdleSync()
-                check(choices == listOfNotNull(expected))
+                check(choices == listOfNotNull(expected?.let { it to cpu }))
             }
             simulate(AlertDialog.BUTTON_NEGATIVE, null)
             simulate(AlertDialog.BUTTON_POSITIVE, RenderMode.SOFTWARE)
-            if (BuildConfig.METAL_BOARD) simulate(AlertDialog.BUTTON_NEUTRAL, RenderMode.METAL)
+            if (BuildConfig.METAL_BOARD) {
+                simulate(AlertDialog.BUTTON_NEGATIVE, null, true)
+                simulate(AlertDialog.BUTTON_POSITIVE, RenderMode.SOFTWARE, true)
+                simulate(AlertDialog.BUTTON_NEUTRAL, RenderMode.METAL, true, GuestCpu.TCG_WIDGETS)
+                simulate(AlertDialog.BUTTON_NEUTRAL, RenderMode.METAL)
+            }
             android.util.Log.i("HakiOSReplay", "TCG desktop choices verified; runtime=${actual.runtimeAvailable} tcg=${actual.useTcg}")
             fun choose(normal: RenderMode, button: Int, force: Boolean, expected: RenderMode?) {
                 val choices = mutableListOf<RenderMode>()
