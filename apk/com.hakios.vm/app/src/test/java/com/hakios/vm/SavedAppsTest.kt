@@ -7,6 +7,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.CRC32
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -289,5 +291,124 @@ class SavedAppsTest {
             }
             assertArrayEquals(ByteArray(1024), file.readFullyAt(1536, 1024))
         }
+    }
+
+    private fun documentSave(gen: Long = 1, extra: List<Pair<String, ByteArray>> = emptyList(),
+                             kinds: Map<String, Int> = emptyMap(), invalid: Boolean = false) {
+        val folders = generateSequence("$root/Documents") { it.substringBeforeLast('/', "").ifEmpty { null } }
+            .toList().reversed()
+        val files = folders.map { it to byteArrayOf() } + listOf(path to info(), owner(root),
+            "$root/Documents/Orbit.txt" to "old".toByteArray(), "$root/Documents/keep" to "keep".toByteArray(),
+            "$root/Library/setting" to byteArrayOf(1, 2, 3)) + extra
+        save(gen, *files.toTypedArray(), kinds = folders.associateWith { 1 } + kinds, invalid = invalid)
+    }
+
+    private fun archive(vararg files: Pair<String, ByteArray>): ByteArray {
+        val data = ByteArrayOutputStream()
+        ZipOutputStream(data).use { zip ->
+            for ((name, bytes) in files) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+            }
+        }
+        return data.toByteArray()
+    }
+
+    private fun review(zip: ByteArray, app: SavedApp = apps().single()) =
+        DocumentImport.prepare(state.disk, app, folder.root, zip.inputStream(), InstallRequest())
+
+    private fun documents(): Map<String, ByteArray> {
+        val result = ByteArrayOutputStream()
+        export(apps().single()).use { it.writeTo(result, InstallRequest()) }
+        val files = mutableMapOf<String, ByteArray>()
+        ZipInputStream(result.toByteArray().inputStream()).use {
+            while (true) {
+                val name = it.nextEntry?.name ?: break
+                files[name] = it.readBytes()
+            }
+        }
+        return files
+    }
+
+    @Test fun mergesDocumentsPreservingOtherEntriesAndPreviousSlot() {
+        documentSave()
+        val original = apps().single()
+        val file = ByteArray(137921) { (it % 241).toByte() }
+        val data = archive("Documents/" to byteArrayOf(), "Documents/Orbit.txt" to file,
+            "Documents/相册/子目录/空" to byteArrayOf(), "Documents/相册/" to byteArrayOf(),
+            "Documents/相册/照片" to file)
+        review(data).use {
+            assertEquals(3, it.count)
+            assertEquals(1, it.replaced)
+            assertEquals(2L * file.size, it.bytes)
+            assertEquals(original, apps().single())
+            assertFalse(folder.root.listFiles()!!.any { f -> f.extension == "zip" })
+            it.save(state.disk, InstallRequest())
+        }
+        assertEquals(original.copy(generation = 2), apps().single())
+        val docs = documents()
+        assertEquals(4, docs.size)
+        assertArrayEquals(file, docs["Documents/Orbit.txt"])
+        assertArrayEquals(file, docs["Documents/相册/照片"])
+        assertArrayEquals(byteArrayOf(), docs["Documents/相册/子目录/空"])
+        assertArrayEquals("keep".toByteArray(), docs["Documents/keep"])
+        review(archive("Documents/Orbit.txt" to byteArrayOf())).use { it.save(state.disk, InstallRequest()) }
+        assertEquals(3L, apps().single().generation)
+        assertArrayEquals(byteArrayOf(), documents()["Documents/Orbit.txt"])
+        RandomAccessFile(state.disk, "rw").use { it.seek(8192); it.write(99) }
+        assertEquals(2L, apps().single().generation)
+        assertArrayEquals(file, documents()["Documents/Orbit.txt"])
+    }
+
+    @Test fun refusesZipConflictsLinksAndUnsafeNames() {
+        documentSave()
+        val data = byteArrayOf(1)
+        for (name in listOf("Library/a", "/Documents/file", "Documents/../a", "Documents/a\\b", "Documents//a",
+            "Documents/a:b", "Documents/\u0000", "Documents/.", "Documents/" + "a".repeat(256))) {
+            assertThrows(IllegalArgumentException::class.java) { review(archive(name to data)) }
+        }
+        for ((a, b) in listOf("a" to "A", "a" to "a/b", "a/b" to "a", "é" to "e\u0301", "a/v" to "A/x")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                review(archive("Documents/$a" to data, "Documents/$b" to data))
+            }
+        }
+        for (name in listOf("orbit.txt", "keep/child")) {
+            assertThrows(IllegalStateException::class.java) { review(archive("Documents/$name" to data)) }
+        }
+        val link = "$root/Documents/link"
+        val original = "$root/Documents/Orbit.txt"
+        documentSave(extra = listOf(link to "../../Library".toByteArray()), kinds = mapOf(link to 3))
+        assertThrows(IllegalStateException::class.java) { review(archive("Documents/link/new" to data)) }
+        documentSave(extra = listOf(link to original.toByteArray()), kinds = mapOf(link to 4))
+        assertThrows(IllegalStateException::class.java) { review(archive("Documents/Orbit.txt" to data)) }
+        assertEquals(1L, apps().single().generation)
+    }
+
+    @Test fun failedImportKeepsOriginalAndRejectsStaleReview() {
+        documentSave()
+        documentSave(2, invalid = true)
+        val zip = archive("Documents/Orbit.txt" to "new".toByteArray())
+        val corrupt = zip.clone()
+        val table = ByteBuffer.wrap(corrupt).order(ByteOrder.LITTLE_ENDIAN)
+        val offset = table.getInt(corrupt.size - 6)
+        table.putInt(offset + 16, 123)
+        assertThrows(IllegalStateException::class.java) { review(corrupt) }
+        review(zip).use {
+            assertThrows(InterruptedIOException::class.java) {
+                val request = InstallRequest()
+                it.save(state.disk, request) { request.cancel() }
+            }
+            assertThrows(IllegalStateException::class.java) {
+                it.save(state.disk, InstallRequest()) { error("image changed") }
+            }
+            assertEquals(1L, apps().single().generation)
+            assertFalse(folder.root.listFiles()!!.any { f -> f.extension == "part" })
+            assertArrayEquals("old".toByteArray(), documents()["Documents/Orbit.txt"])
+            documentSave(1, listOf("$root/Library/new" to byteArrayOf(4)))
+            assertThrows(IllegalStateException::class.java) { it.save(state.disk, InstallRequest()) }
+            documentSave(2)
+            assertThrows(IllegalStateException::class.java) { it.save(state.disk, InstallRequest()) }
+        }
+        assertArrayEquals("old".toByteArray(), documents()["Documents/Orbit.txt"])
     }
 }

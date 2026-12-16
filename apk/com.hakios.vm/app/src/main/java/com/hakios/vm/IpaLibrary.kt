@@ -224,7 +224,7 @@ internal class IpaLibrary(private val folder: File) {
 
     private fun inspect(file: File, request: InstallRequest?): Bundle {
         val error = "请选择包含一个 Payload/*.app 的有效 IPA 文件。"
-        checkDirectorySize(file)
+        checkZipDirectory(file, 50000)
         ZipFile(file).use { zip ->
             val apps = mutableSetOf<String>()
             val names = mutableSetOf<String>()
@@ -294,17 +294,6 @@ internal class IpaLibrary(private val folder: File) {
         require(Integer.reverseBytes(input.readInt()) == 2) { error }
     }
 
-    private fun checkDirectorySize(file: File) {
-        val tail = ByteArray(minOf(file.length(), 65557).toInt())
-        RandomAccessFile(file, "r").use { it.seek(file.length() - tail.size); it.readFully(tail) }
-        val data = ByteBuffer.wrap(tail).order(ByteOrder.LITTLE_ENDIAN)
-        val pos = (tail.size - 22 downTo 0).firstOrNull {
-            data.getInt(it) == 0x06054b50 && (data.getShort(it + 20).toInt() and 65535) == tail.size - it - 22
-        } ?: throw IllegalArgumentException("文件不是完整的 IPA 压缩包。")
-        require((data.getShort(pos + 10).toInt() and 65535) in 1..50000 &&
-            data.getInt(pos + 12) in 1..16 * 1024 * 1024) { "应用包目录太大或使用了不支持的 ZIP 格式。" }
-    }
-
     private fun verify(zip: ZipFile, entry: ZipEntry, buffer: ByteArray, request: InstallRequest) {
         val crc = CRC32()
         var length = 0L
@@ -327,4 +316,15 @@ internal class IpaLibrary(private val folder: File) {
         val lock = Any()
         val active = mutableSetOf<File>()
     }
+}
+
+internal fun checkZipDirectory(file: File, limit: Int) {
+    val tail = ByteArray(minOf(file.length(), 65557).toInt())
+    RandomAccessFile(file, "r").use { it.seek(file.length() - tail.size); it.readFully(tail) }
+    val data = ByteBuffer.wrap(tail).order(ByteOrder.LITTLE_ENDIAN)
+    val pos = (tail.size - 22 downTo 0).firstOrNull {
+        data.getInt(it) == 0x06054b50 && (data.getShort(it + 20).toInt() and 65535) == tail.size - it - 22
+    } ?: throw IllegalArgumentException("文件不是完整的 ZIP 压缩包。")
+    require((data.getShort(pos + 10).toInt() and 65535) in 1..limit &&
+        data.getInt(pos + 12) in 1..16 * 1024 * 1024) { "压缩包目录太大或使用了不支持的 ZIP 格式。" }
 }

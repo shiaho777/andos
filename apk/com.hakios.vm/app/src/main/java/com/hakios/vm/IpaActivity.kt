@@ -61,6 +61,7 @@ class IpaActivity : Activity() {
     private lateinit var meter: ProgressBar
     private var job: InstallRequest? = null
     private var export: DocumentExport? = null
+    private var documentTarget: SavedApp? = null
     private var review: IpaLibrary.Pending? = null
     private var dialog: AlertDialog? = null
     private val allowTransfer by lazy {
@@ -129,6 +130,16 @@ class IpaActivity : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
+        if (code == 3) {
+            val app = documentTarget
+            documentTarget = null
+            if (result != RESULT_OK) return
+            val uri = data?.data
+            if (app == null || uri?.scheme != "content" || job != null) {
+                message("导入已中断，请重新选择应用和文档 ZIP。", true)
+            } else inspectDocuments(app, uri)
+            return
+        }
         if (code == 2) {
             val prepared = export
             export = null
@@ -270,10 +281,49 @@ class IpaActivity : Activity() {
         }
     }
 
-    private fun installed() {
+    private fun chooseDocuments(app: SavedApp) {
+        try {
+            documentTarget = app
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/zip"), 3)
+        } catch (_: ActivityNotFoundException) {
+            documentTarget = null
+            message("没有找到系统文件选择器。", true)
+        }
+    }
+
+    private fun inspectDocuments(app: SavedApp, uri: Uri) {
+        runJob("正在检查文档 ZIP 和目标存档…", true, { request ->
+            QemuLauncher(this).inspectDocuments(app, uri, request)
+        }) { prepared ->
+            var saving = false
+            val overwrite = prepared.replaced
+            val note = if (overwrite > 0) "同名文件将被覆盖，建议先导出现有文档。" else "现有文档会保留。"
+            dialog = AlertDialog.Builder(this).setTitle("导入应用文档？")
+                .setMessage("${app.info.name}\n${app.info.id}\n\n将向 Documents 导入 ${size(prepared.bytes)}，" +
+                    "新增 ${prepared.count - overwrite} 个文件，覆盖 $overwrite 个。$note\n\n" +
+                    "ZIP 不含应用身份信息，请核对目标应用。确认后将生成新存档，下次启动 iOS 时生效。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton(if (overwrite > 0) "覆盖并导入" else "确认导入") { _, _ ->
+                    saving = true
+                    runJob("正在写入并校验新存档…", true, { request ->
+                        prepared.use { QemuLauncher(this).importDocuments(it, request) }
+                    }) {
+                        installed("已向「${app.info.name}」导入 ${prepared.count} 个文档，下次启动 iOS 时生效。")
+                    }
+                }
+                .setOnDismissListener {
+                    if (!saving) prepared.close()
+                    dialog = null
+                }.show()
+        }
+    }
+
+    private fun installed(notice: String? = null) {
         runJob("正在核对系统镜像和 iOS 存档…", true, { request ->
             QemuLauncher(this).installedApps { request.cancelled } to store.items().associateBy { it.info?.id }
         }) { (inventory, files) ->
+            notice?.let { message(it) }
             val apps = inventory.apps
             showingInstalled = true
             switchList.text = "返回本地 IPA 应用包"
@@ -309,6 +359,7 @@ class IpaActivity : Activity() {
                 card.addView(label(info.versionText, 14f, primary), row(6))
                 card.addView(action("下次启动时打开", true) { selectApp(AppOperation.OPEN) }, row(10))
                 card.addView(action("导出文档") { exportDocuments(app) }, row(6))
+                card.addView(action("导入文档") { chooseDocuments(app) }, row(6))
                 files[info.id]?.let { file ->
                     val local = checkNotNull(file.info)
                     val kind = InstallKind.forPackage(local, info)

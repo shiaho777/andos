@@ -78,7 +78,7 @@ class LayerReplayTest : Instrumentation() {
         softwareChecks = arguments?.getString("software") == "true"
         metalChecks = arguments?.getString("metal")?.also {
             require(it in listOf("true", "unsupported", "cache", "guest", "springboard", "widgets",
-                "luma", "luma-pause", "stalls", "queue-stall", "long-wait", "video-panel", "playback", "dual-playback") || it in recoveryChecks)
+                "luma", "luma-pause", "stalls", "queue-stall", "long-wait", "video-panel", "playback", "dual-playback", "documents") || it in recoveryChecks)
         }
         ipaId = arguments?.getString("ipa")?.also { require(metalChecks == "springboard" || metalChecks == "widgets") }
         installIpa = arguments?.getString("installIpa") == "true"
@@ -136,6 +136,7 @@ class LayerReplayTest : Instrumentation() {
                 metalChecks == "video-panel" -> "verifyMetalVideoPanel"
                 metalChecks == "playback" -> "verifyMetalPlayback"
                 metalChecks == "dual-playback" -> "verifyDualPlayback"
+                metalChecks == "documents" -> "verifyDocumentImport"
                 metalChecks in recoveryChecks -> "verifyMetalRecovery"
                 metalChecks == "springboard" -> "verifyMetalBoard"
                 metalChecks == "widgets" -> "verifyMetalWidgets"
@@ -190,6 +191,7 @@ class LayerReplayTest : Instrumentation() {
                 metalChecks == "video-panel" -> verifyMetalVideoPanel()
                 metalChecks == "playback" -> verifyMetalPlayback()
                 metalChecks == "dual-playback" -> verifyMetalPlayback(dual = true)
+                metalChecks == "documents" -> verifyDocumentImport()
                 metalChecks in recoveryChecks ->
                     verifyMetalBoard(false, null, false, false, false, luma = true, interrupt =
                         MetalLossCheck(checkNotNull(metalChecks)))
@@ -228,6 +230,7 @@ class LayerReplayTest : Instrumentation() {
                 metalChecks == "video-panel" -> "Metal NV12 and P010 panel pixels passed nearest and bilinear checks"
                 metalChecks == "playback" -> "Metal six-frame AVC playback and separate overlay updates passed"
                 metalChecks == "dual-playback" -> "Metal dual AVC playback, clipping and layer removal passed"
+                metalChecks == "documents" -> "Orbit document import, replacement and persistence across iOS restart passed"
                 metalChecks in recoveryChecks -> "Metal $metalChecks cleanup, checkpoint restore and new desktop passed"
                 metalChecks == "springboard" -> "SpringBoard Metal display and save passed"
                 metalChecks == "widgets" -> "SpringBoard Weather, Calendar and save passed"

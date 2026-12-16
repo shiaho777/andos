@@ -107,13 +107,27 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         AppInventory(image.sha256, apps)
     }
 
-    internal fun exportDocuments(app: SavedApp, request: InstallRequest): DocumentExport = synchronized(runtimeLock) {
+    private fun <T> withDocuments(app: SavedApp, request: InstallRequest,
+                                  action: (File, SystemImage) -> T): T = synchronized(runtimeLock) {
         val file = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
         val image = SystemImage(file, cancelled = { request.cancelled })
         check(app.image == image.sha256) { "系统镜像已更换，请重新选择应用。" }
         val disk = QemuState.path(context.noBackupFilesDir.resolve("ios"), image.sha256)
-        SavedApps.documents(disk, app, context.cacheDir, request)
+        action(disk, image)
     }
+
+    internal fun exportDocuments(app: SavedApp, request: InstallRequest) =
+        withDocuments(app, request) { disk, _ -> SavedApps.documents(disk, app, context.cacheDir, request) }
+
+    internal fun inspectDocuments(app: SavedApp, uri: Uri, request: InstallRequest) =
+        withDocuments(app, request) { disk, _ ->
+            checkNotNull(context.contentResolver.openInputStream(uri)) { "无法读取文档 ZIP。" }.use {
+                DocumentImport.prepare(disk, app, context.cacheDir, it, request)
+            }
+        }
+
+    internal fun importDocuments(prepared: DocumentImport, request: InstallRequest) =
+        withDocuments(prepared.app, request) { disk, image -> prepared.save(disk, request, image::checkUnchanged) }
 
     private fun openImage(uri: Uri) =
         checkNotNull(context.contentResolver.openInputStream(uri)) { "无法打开系统镜像。" }

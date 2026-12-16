@@ -8,9 +8,12 @@ import android.util.Log
 import android.widget.ImageView
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
@@ -135,6 +138,76 @@ private fun Instrumentation.verifyOrbitUpdate(scratch: File, selected: IpaSelect
     checkDocument(restored)
     Log.i("HakiOSMetal", "Orbit ${old.info.versionText} -> ${restored.info.versionText}, generations " +
         "${old.generation} -> ${updated.generation} -> ${restored.generation}")
+}
+
+internal fun Instrumentation.verifyDocumentImport() {
+    val launcher = QemuLauncher(targetContext)
+    val app = checkNotNull(launcher.installedApps { false }.find("org.hakios.orbit")) {
+        "请先安装 Orbit 并保存 iOS 数据。"
+    }
+    val original = QemuState.path(targetContext.noBackupFilesDir.resolve("ios"), app.image)
+    val scratch = Files.createTempDirectory(targetContext.cacheDir.toPath(), "test-board-documents-").toFile()
+    val disk = QemuState.path(scratch, app.image)
+    val note = "Documents/Orbit.txt"
+    val nested = "Documents/归档/空文件"
+    fun checkContents(saved: SavedApp, text: String) {
+        val data = ByteArrayOutputStream()
+        SavedApps.documents(disk, saved, scratch, InstallRequest()).use { it.writeTo(data, InstallRequest()) }
+        val names = mutableSetOf<String>()
+        ZipInputStream(data.toByteArray().inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (entry.name == note || entry.name == nested) {
+                    check(names.add(entry.name))
+                    val expected = if (entry.name == note) text else ""
+                    check(zip.readBytes().contentEquals(expected.toByteArray()))
+                }
+            }
+        }
+        check(names == setOf(note, nested))
+        Log.i("HakiOSMetal", "Orbit imported documents verified generation=${saved.generation}")
+    }
+    try {
+        val head = SavedApps.documentTarget(original, app, InstallRequest()).first
+        RandomAccessFile(disk, "rw").use { output ->
+            output.setLength(QemuState.DISK_BYTES)
+            RandomAccessFile(original, "r").use { input ->
+                input.seek(head.offset - SavedApps.BLOCK)
+                output.seek(input.filePointer)
+                val bytes = ByteArray(65536)
+                var left = SavedApps.BLOCK + head.size
+                while (left > 0) {
+                    val n = minOf(left, bytes.size.toLong()).toInt()
+                    input.readFully(bytes, 0, n)
+                    output.write(bytes, 0, n)
+                    left -= n
+                }
+            }
+        }
+        fun saved() = SavedApps.read(disk, app.image) { false }.single { it.info.id == app.info.id }
+        check(saved() == app)
+        for (text in listOf("First import", "Orbit 文档更新")) {
+            val data = ByteArrayOutputStream()
+            ZipOutputStream(data).use { zip ->
+                zip.putNextEntry(ZipEntry(note))
+                zip.write(text.toByteArray())
+                zip.putNextEntry(ZipEntry(nested))
+            }
+            DocumentImport.prepare(disk, saved(), scratch, data.toByteArray().inputStream(), InstallRequest()).use {
+                check(it.count == 2 && (text == "First import" || it.replaced == 2))
+                it.save(disk, InstallRequest())
+            }
+            checkContents(saved(), text)
+        }
+        check(saved() == app.copy(generation = app.generation + 2))
+        bootBoard(false, null, scratch, app.info.id)
+        val restored = saved()
+        check(restored.generation > app.generation + 2 && restored.container == app.container)
+        checkContents(restored, "Orbit 文档更新")
+        check(SavedApps.documentTarget(original, app, InstallRequest()).first == head)
+    } finally {
+        scratch.deleteRecursively()
+    }
 }
 
 private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch: File, verify: String?, launchOrbit: Boolean = false,

@@ -25,12 +25,15 @@ internal data class SavedApp(val info: IpaInfo, val image: String, val generatio
 }
 
 internal object SavedApps {
-    private const val BLOCK = 4096L
-    private const val SLOT = 2L shl 30
+    internal const val BLOCK = 4096L
+    internal const val SLOT = 2L shl 30
     private const val UUID = "[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
     private val metadata = Regex("""(mobile/Containers/Data/Application/$UUID)/\.com\.apple\.mobile_container_manager\.metadata\.plist""")
     private val path = Regex("""containers/Bundle/Application/($UUID)/[^/]+\.app/Info\.plist""")
-    private data class Header(val offset: Long, val generation: Long, val size: Long, val entries: Long, val crc: Int)
+    internal data class Header(val offset: Long, val generation: Long, val size: Long, val entries: Long, val crc: Int)
+
+    internal data class Record(val name: String, val kind: Int, val uid: Int, val gid: Int, val flags: Int,
+                               val start: Long, val data: Long, val size: Long, val link: String?)
 
     private class Snapshot(val head: Header, val apps: List<SavedApp>, val owners: Map<String, String?>)
 
@@ -38,14 +41,19 @@ internal object SavedApps {
         snapshot(disk, image, false, cancelled)?.apps.orEmpty()
 
     fun documents(disk: File, app: SavedApp, cache: File, request: InstallRequest): DocumentExport {
+        val (head, root) = documentTarget(disk, app, request)
+        return AppDocuments.prepare(app, root, cache) { docs ->
+            scan(disk, head, app.image, { request.cancelled }, false, docs)
+        }
+    }
+
+    fun documentTarget(disk: File, app: SavedApp, request: InstallRequest): Pair<Header, String> {
         val current = checkNotNull(snapshot(disk, app.image, true) { request.cancelled }) { "没有可用的 iOS 存档。" }
         check(AppInventory(app.image, current.apps).find(app.info.id) == app) { "应用或存档已变化，请重新选择。" }
         val roots = current.owners.filterValues { it.equals(app.info.id, ignoreCase = true) }
         val root = roots.keys.singleOrNull()
-        check(root != null && roots[root] == app.info.id) { "无法唯一确认该应用的数据目录，已停止导出。" }
-        return AppDocuments.prepare(app, root, cache) { docs ->
-            scan(disk, current.head, app.image, { request.cancelled }, false, docs)
-        }
+        check(root != null && roots[root] == app.info.id) { "无法唯一确认该应用的数据目录。" }
+        return current.head to root
     }
 
     private fun snapshot(disk: File, image: String, owners: Boolean, cancelled: () -> Boolean): Snapshot? {
@@ -82,8 +90,12 @@ internal object SavedApps {
         return null
     }
 
+    fun visit(disk: File, head: Header, request: InstallRequest, visitor: (Record) -> Unit) {
+        scan(disk, head, "", { request.cancelled }, false, visitor = visitor)
+    }
+
     private fun scan(disk: File, head: Header, image: String, cancelled: () -> Boolean,
-                     identify: Boolean, docs: AppDocuments? = null): Snapshot =
+                     identify: Boolean, docs: AppDocuments? = null, visitor: ((Record) -> Unit)? = null): Snapshot =
         disk.inputStream().use { input ->
             input.channel.position(head.offset)
             val crc = CRC32()
@@ -110,16 +122,20 @@ internal object SavedApps {
             val apps = mutableListOf<SavedApp>()
             val owners = mutableMapOf<String, String?>()
             repeat(head.entries.toInt()) {
+                val start = head.size - remaining
                 read(scratch, 48)
                 val kind = entry.getInt(0)
+                val uid = entry.getInt(8)
+                val gid = entry.getInt(12)
+                val flags = entry.getInt(16)
                 val length = entry.getInt(20)
                 val attributes = entry.getInt(24)
                 val size = entry.getLong(40)
                 require(kind in 1..5 && length in 0..1023 && attributes in 0..4096)
                 read(scratch, length)
-                val name = if (kind == 2 && (docs != null || size in 1..1048576))
+                val name = if (visitor != null || (kind == 2 && (docs != null || size in 1..1048576)))
                     String(scratch, 0, length, Charsets.UTF_8) else null
-                val match = if (name != null && docs == null) path.matchEntire(name) else null
+                val match = if (name != null && docs == null && visitor == null) path.matchEntire(name) else null
                 val root = if (name != null && identify) metadata.matchEntire(name)?.groupValues?.get(1) else null
                 repeat(attributes) {
                     read(scratch, 8)
@@ -128,7 +144,18 @@ internal object SavedApps {
                     require(key >= 0 && value >= 0)
                     consume(key.toLong() + value)
                 }
-                if (root != null) {
+                if (visitor != null) {
+                    val data = head.size - remaining
+                    val link = if (kind == 4) {
+                        require(size in 1..1023)
+                        read(scratch, size.toInt())
+                        String(scratch, 0, size.toInt(), Charsets.UTF_8)
+                    } else {
+                        consume(size)
+                        null
+                    }
+                    visitor(Record(checkNotNull(name), kind, uid, gid, flags, start, data, size, link))
+                } else if (root != null) {
                     val bytes = ByteArray(size.toInt())
                     read(bytes, bytes.size)
                     val owner = try {
