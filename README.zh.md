@@ -54,7 +54,7 @@ HakiOS 在搭载高通 SoC 的 Android 手机上运行开源的 XNU 内核（xnu
 
 首次打开时，按[手机安装向导](docs/android-install.md)选择 `userland/system.apfs` 或它的 ZIP、GZIP 压缩包。应用会检查可用空间，在手机上解压并校验写入结果。
 
-在「管理 IPA 应用包」中可以[导入、替换和删除本地应用包](docs/android-install.md#管理-ipa-应用包)，也可从 Android 文件管理器分享 IPA 到 HakiOS。导入时会[检查目标平台和最低 iOS 版本](docs/android-install.md#检查-ipa-的目标平台和系统版本)。安装系统镜像后，选择「下次启动时安装」可[将应用安装到当前 iOS](docs/android-install.md#安装到-ios)。安装成功后请使用「保存并退出」保留应用。另有「仅传入临时目录」选项。
+在「管理 IPA 应用包」中可以[导入、替换和删除本地应用包](docs/android-install.md#管理-ipa-应用包)，也可从 Android 文件管理器分享 IPA 到 HakiOS。导入时会[检查主程序和内嵌依赖库的目标平台与最低 iOS 版本](docs/android-install.md#检查-ipa-的目标平台和系统版本)。安装系统镜像后，选择「下次启动时安装」可[将应用安装到当前 iOS](docs/android-install.md#安装到-ios)。安装成功后请使用「保存并退出」保留应用。另有「仅传入临时目录」选项。
 
 在「查看 iOS 已安装应用」中可以[安排打开](docs/android-install.md#打开已安装应用)或[卸载应用](docs/android-install.md#查看和卸载应用)。点「查看明细」可以[清理缓存](docs/android-install.md#清理单个应用的缓存)，也可以保留已安装的应用并[重置私有数据](docs/android-install.md#重置单个应用的私有数据)。重置和卸载都会删除应用的私有文档，请先[导出重要文档](docs/android-install.md#导出应用文档)。Android 上的 IPA 会保留。
 

@@ -17,15 +17,19 @@ import java.util.zip.ZipFile
 
 internal data class IpaInfo(val id: String, val name: String, val release: String?, val minimumOS: String?,
                            val build: String? = null, val requiresMetal: Boolean = false,
-                           val unsupportedPlatform: String? = null) {
+                           val unsupportedPlatform: String? = null, val libraryCount: Int = 0,
+                           val libraryIssue: String? = null, val minimumLibrary: String? = null) {
     val version get() = release ?: build
     val versionText get() = listOfNotNull(release?.let { "版本 $it" }, build?.let { "构建 $it" })
         .joinToString(" · ").ifEmpty { "版本未知" }
 
-    val compatibilityNote: String? get() = when {
-        unsupportedPlatform != null -> "主程序面向 $unsupportedPlatform，无法安装到 iOS。仅可传入临时目录。"
-        (compareVersions(minimumOS, "16.5") ?: 0) > 0 -> "应用至少需要 iOS $minimumOS，在 iOS 16.5 上可能无法安装或打开。"
-        else -> null
+    val compatibilityNote: String? get() {
+        if (unsupportedPlatform != null) return "主程序面向 $unsupportedPlatform，无法安装到 iOS。仅可传入临时目录。"
+        val version = if ((compareVersions(minimumOS, "16.5") ?: 0) > 0) {
+            val source = minimumLibrary?.let { "依赖库「$it」" } ?: "应用"
+            "${source}至少需要 iOS $minimumOS，在 iOS 16.5 上可能无法安装或打开。"
+        } else null
+        return listOfNotNull(libraryIssue, version).joinToString("\n").ifEmpty { null }
     }
 
     fun checkPlatform() {
@@ -277,9 +281,7 @@ internal class IpaLibrary(private val folder: File) {
             val binary = zip.getEntry(app + exe)
             require(exe.isNotBlank() && '/' !in exe && '\\' !in exe && binary != null &&
                 !binary.isDirectory && binary.size >= 32) { "找不到有效的应用主程序。" }
-            val checked = zip.getInputStream(binary).buffered().use {
-                IpaExecutable(it, binary.size, checkActive).inspect(info)
-            }
+            val checked = IpaDependencies(zip, app, checkActive).inspect(info, binary)
             if (request != null) {
                 val buffer = ByteArray(64 * 1024)
                 for (entry in zip.entries()) verify(zip, entry, buffer, request)

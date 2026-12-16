@@ -42,7 +42,7 @@ class IpaLibraryTest {
         .putInt(0xfeedfacf.toInt()).putInt(0x0100000c).putInt(0).putInt(2).array()
 
     private fun ipa(info: ByteArray = xml.toByteArray(), exe: ByteArray = arm, extra: String? = null,
-                    comment: String = "") =
+                    comment: String = "", libraries: Map<String, ByteArray> = emptyMap()) =
         ByteArrayOutputStream().apply {
             ZipOutputStream(this).use { stream ->
                 stream.setComment(comment)
@@ -55,6 +55,7 @@ class IpaLibraryTest {
                 add(app + "Orbit", exe)
                 add(app + "PlugIns/Widget.appex/Info.plist", binary)
                 if (extra != null) add(extra, byteArrayOf(1))
+                for ((name, bytes) in libraries) add(app + name, bytes)
             }
         }.toByteArray()
 
@@ -516,7 +517,7 @@ class IpaLibraryTest {
         val reader = IpaExecutable(input, bytes.size.toLong()) {
             if (bytes.size - input.available() >= 65536) throw InterruptedIOException()
         }
-        assertThrows(InterruptedIOException::class.java) { reader.inspect(IpaInfo.parse(IpaPlist.read(binary))) }
+        assertThrows(InterruptedIOException::class.java) { reader.inspect() }
         assertTrue(input.available() >= 128 * 1024)
     }
 
@@ -540,5 +541,177 @@ class IpaLibraryTest {
         stage(bytes).use { it.save() }
         assertThrows(IllegalArgumentException::class.java) { stage(ipa(exe = valid.copyOf(48))).close() }
         assertArrayEquals(bytes, store.items().single().file.readBytes())
+    }
+
+    private fun link(path: String, command: Int = 0xc, flags: Int? = null): ByteArray {
+        val name = path.toByteArray()
+        val header = when {
+            flags != null -> 28
+            command == 0x8000001c.toInt() -> 12
+            else -> 24
+        }
+        val size = (header + name.size + 8) and -8
+        val data = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(command).putInt(size).putInt(header)
+        if (flags != null) data.putInt(0x1a741800).putInt(0).putInt(0).putInt(flags)
+        data.position(header)
+        return data.put(name).array()
+    }
+
+    private fun runPath(path: String) = link(path, 0x8000001c.toInt())
+
+    private fun dylib(vararg commands: ByteArray, subtype: Int = 0) =
+        ByteBuffer.wrap(program(*commands, subtype = subtype)).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(12, 6).array()
+
+    @Test fun followsRequiredFrameworksAndInheritedPathsWhenReopeningAnIpa() {
+        val main = program(buildVersion(2, 0x100000), link("@rpath/Kit.framework/Kit"),
+            runPath("@executable_path/Frameworks"))
+        val kit = dylib(legacy(0x25, 0x100300), link("@rpath/libCore.dylib", 0x8000001f.toInt()))
+        val core = dylib(buildVersion(2, 0x110201), link("@loader_path/Kit.framework/Kit", 0x80000023.toInt()))
+        val files = mapOf("Frameworks/Kit.framework/Kit" to kit, "Frameworks/libCore.dylib" to core,
+            "Frameworks/Unused.dylib" to dylib(buildVersion(2, 0x130000)),
+            "PlugIns/Widget.appex/Frameworks/libCore.dylib" to dylib(buildVersion(7)))
+        val bytes = ipa(binary, main, libraries = files)
+        val checked = stage(bytes).use {
+            assertEquals(2, it.info.libraryCount)
+            assertEquals("17.2.1", it.info.minimumOS)
+            assertTrue(it.info.compatibilityNote!!.contains("libCore.dylib"))
+            assertNull(it.info.libraryIssue)
+            it.save()
+            it.info
+        }
+        val saved = store.items().single()
+        assertEquals(checked, saved.info)
+        assertArrayEquals(bytes, saved.file.readBytes())
+        assertTrue(store.select(saved, true) { false }.install)
+    }
+
+    @Test fun resolvesTheNearestRunPathBeforeInheritedPathsAndFallsBackPastUnusableLibraries() {
+        val main = program(buildVersion(2), runPath("@executable_path/Frameworks"),
+            link("@executable_path/Frameworks/Kit.framework/Kit"))
+        val kit = dylib(runPath("@loader_path/../Private"), link("@rpath/libCore.dylib"))
+        val privatePath = "Frameworks/Private/libCore.dylib"
+        val files = mapOf("Frameworks/Kit.framework/Kit" to kit,
+            "Frameworks/libCore.dylib" to dylib(buildVersion(2, 0x110100)))
+        for ((local, expected) in listOf(dylib(buildVersion(2)) to "16.5",
+                dylib(buildVersion(7)) to "17.1", byteArrayOf(0) to "17.1")) {
+            stage(ipa(exe = main, libraries = files + (privatePath to local))).use {
+                assertEquals(expected, it.info.minimumOS)
+                assertEquals(2, it.info.libraryCount)
+                assertNull(it.info.libraryIssue)
+            }
+        }
+    }
+
+    @Test fun reportsMissingAndIncompatibleRequiredLibrariesWithoutBlockingTransfers() {
+        val path = "Frameworks/libLight.dylib"
+        val main = program(buildVersion(2), link("@loader_path/$path"))
+        val versions = listOf(null to "未在应用包中找到", dylib(buildVersion(7)) to "iOS 模拟器",
+            dylib(legacy(0x24, 0x100000)) to "macOS", arm to "ARM64", byteArrayOf(1) to "ARM64",
+            ByteBuffer.wrap(dylib()).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 0x01000007).array() to "ARM64")
+        for ((lib, reason) in versions) {
+            val files = if (lib == null) emptyMap() else mapOf(path to lib)
+            stage(ipa(exe = main, libraries = files)).use {
+                val note = it.info.compatibilityNote.orEmpty()
+                assertTrue(note, reason in note && "libLight.dylib" in note)
+                assertNull(it.info.unsupportedPlatform)
+                assertEquals(0, it.info.libraryCount)
+                assertEquals(InstallKind.INSTALL, AppInventory("disk", emptyList()).plan(it.info).kind)
+                it.save()
+            }
+            assertFalse(store.select(store.items().single()) { false }.install)
+        }
+    }
+
+    @Test fun ignoresWeakAndSystemDependenciesAndUnreferencedFiles() {
+        val main = program(buildVersion(2), runPath("@executable_path/Frameworks"),
+            link("/System/Library/Frameworks/UIKit.framework/UIKit"), link("/usr/lib/libSystem.B.dylib"),
+            link("@rpath/libswiftCore.dylib"), link("@rpath/Weak", 0x80000018.toInt()),
+            link("@rpath/Optional", flags = 1), link("@rpath/Lazy", 0x20), link("@rpath/Id", 0xd))
+        val files = mapOf("Frameworks/Weak" to dylib(buildVersion(7)), "Frameworks/Optional" to dylib(buildVersion(1)),
+            "Frameworks/Other" to dylib(buildVersion(2, 0x120000)))
+        stage(ipa(exe = main, libraries = files)).use {
+            assertEquals(0, it.info.libraryCount)
+            assertNull(it.info.compatibilityNote)
+        }
+    }
+
+    @Test fun skipsOtherPlatformsAndUsesOneCopyOfEachReachableLibrary() {
+        for (wide in listOf(false, true)) {
+            val main = universal(wide, program(buildVersion(7), link("@executable_path/SimulatorOnly")),
+                program(buildVersion(2), link("@executable_path/Shared"),
+                    link("@loader_path/Folder/../Shared", flags = 2), subtype = 2))
+            val lib = universal(wide, dylib(buildVersion(7), link("@loader_path/SimulatorOnly")),
+                dylib(buildVersion(2, 0x100501), subtype = 2))
+            stage(ipa(exe = main, libraries = mapOf("Shared" to lib))).use {
+                assertNull(it.info.libraryIssue)
+                assertEquals(1, it.info.libraryCount)
+                assertEquals("16.5.1", it.info.minimumOS)
+                assertEquals("Shared", it.info.minimumLibrary)
+            }
+        }
+    }
+
+    @Test fun doesNotFollowLibraryPathsOutOfTheMainBundle() {
+        val main = program(buildVersion(2), runPath("@executable_path/../Other"), link("@rpath/Outside"),
+            link("@loader_path/../../Outside"), link("@executable_path/../../../Payload/Orbit.app/Inside"))
+        stage(ipa(exe = main, libraries = mapOf("Inside" to dylib(buildVersion(1))))).use {
+            assertNull(it.info.compatibilityNote)
+            assertEquals(0, it.info.libraryCount)
+        }
+    }
+
+    @Test fun malformedLoadCommandNamesStayWithinTheirOwnCommand() {
+        for (command in listOf(0xc, 0x8000001c.toInt())) {
+            val name = link("@loader_path/Lib", command)
+            for (offset in listOf(0, 8, name.size, Int.MAX_VALUE)) {
+                val bad = ByteBuffer.wrap(name.copyOf()).order(ByteOrder.LITTLE_ENDIAN).putInt(8, offset).array()
+                reject(ipa(exe = program(bad, buildVersion(2))))
+            }
+            val unterminated = name.copyOf()
+            unterminated.fill(97, if (command == 0xc) 24 else 12)
+            reject(ipa(exe = program(unterminated, buildVersion(2))))
+        }
+    }
+
+    @Test fun stopsLongDependencyChainsAndPreservesTheManifestMinimum() {
+        val path = "@executable_path/Lib"
+        val files = (0..512).associate { "Lib$it" to dylib(buildVersion(2, 0xe0000), link("$path${it + 1}")) }
+        stage(ipa(binary, program(link("${path}0")), libraries = files)).use {
+            assertEquals("16.0", it.info.minimumOS)
+            assertEquals(512, it.info.libraryCount)
+            assertTrue(it.info.libraryIssue!!.contains("未能检查全部"))
+            assertNull(it.info.minimumLibrary)
+        }
+    }
+
+    @Test fun cancelsBeforeTransferringAnAppWithALargeUniversalDependency() {
+        val first = dylib(buildVersion(7)) + ByteArray(4 * 1024 * 1024)
+        val lib = universal(true, first, dylib(buildVersion(2), subtype = 2))
+        val bytes = ipa(exe = program(link("@loader_path/Kit")), libraries = mapOf("Kit" to lib))
+        stage(bytes).use { it.save() }
+        val item = store.items().single()
+        assertEquals(1, item.info!!.libraryCount)
+        val selection = store.select(item, true) { false }
+        val disk = folder.newFile("state").apply { writeBytes(ByteArray(4096)) }
+        var checks = 0
+        assertThrows(InterruptedIOException::class.java) {
+            store.serve(selection, disk) { ++checks >= 40 }.close()
+        }
+        assertArrayEquals(ByteArray(4096), disk.readBytes())
+        assertArrayEquals(bytes, item.file.readBytes())
+    }
+
+    @Test fun limitsPathCountAndStorageWithoutLosingTheMainDeploymentTarget() {
+        val repeated = runPath("@loader_path/Frameworks")
+        val long = runPath("@executable_path/" + "x".repeat(1000))
+        for (paths in listOf(Array(4097) { repeated }, Array(1050) { long })) {
+            stage(ipa(exe = program(*paths, buildVersion(2, 0x110200)))).use {
+                assertTrue(it.info.libraryIssue!!.contains("未能检查全部"))
+                assertTrue(it.info.compatibilityNote!!.contains("17.2"))
+                assertEquals(0, it.info.libraryCount)
+            }
+        }
     }
 }

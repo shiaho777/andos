@@ -8,8 +8,12 @@ internal class IpaExecutable(source: InputStream, private val length: Long, priv
     private var position = 0L
     private data class Slice(val offset: Long, val size: Long, val subtype: Int?)
     private data class Target(val platform: Int, val minimum: Long)
+    data class Image(val minimum: String?, val unsupportedPlatform: String?,
+                     val libraries: List<String>, val runPaths: List<String>, val truncated: Boolean = false)
+    private var pathBytes = 0
+    private var references = 0
 
-    fun inspect(info: IpaInfo): IpaInfo {
+    fun inspect(library: Boolean = false): Image {
         checkActive()
         require(length >= 32) { ARCH_ERROR }
         val magic = input.readInt()
@@ -25,18 +29,22 @@ internal class IpaExecutable(source: InputStream, private val length: Long, priv
                 require(input.readInt() == MACH64) { ARCH_ERROR }
                 position += 4
             } else require(magic == MACH64) { ARCH_ERROR }
-            target(slice)
+            val libraries = mutableListOf<String>()
+            val paths = mutableListOf<String>()
+            val target = target(slice, if (library) MH_DYLIB else MH_EXECUTE, libraries, paths)
+            target to Image(version(target.minimum), null, libraries, paths, truncated())
         }
-        val ios = targets.filter { it.platform == IOS }
-        if (ios.isEmpty()) {
-            if (targets.any { it.platform == 0 }) return info
-            return info.copy(unsupportedPlatform = targets.map { platformName(it.platform) }.distinct().joinToString("、"))
-        }
-        val version = ios.minOf { it.minimum }
-        if (version == 0L) return info
-        val patch = version and 255
-        val minimum = "${version shr 16}.${(version shr 8) and 255}" + if (patch == 0L) "" else ".$patch"
-        return if ((compareVersions(info.minimumOS, minimum) ?: -1) < 0) info.copy(minimumOS = minimum) else info
+        val selected = targets.filter { it.first.platform == IOS }.minByOrNull { it.first.minimum }
+            ?: targets.firstOrNull { it.first.platform == 0 }
+        if (selected != null) return selected.second
+        val platforms = targets.map { platformName(it.first.platform) }.distinct().joinToString("、")
+        return Image(null, platforms, emptyList(), emptyList())
+    }
+
+    private fun version(value: Long): String? {
+        if (value == 0L) return null
+        val patch = value and 255
+        return "${value shr 16}.${(value shr 8) and 255}" + if (patch == 0L) "" else ".$patch"
     }
 
     private fun architectures(wide: Boolean): List<Slice> {
@@ -76,11 +84,39 @@ internal class IpaExecutable(source: InputStream, private val length: Long, priv
         return Integer.reverseBytes(input.readInt())
     }
 
-    private fun target(slice: Slice): Target {
+    private fun truncated() = references > 4096 || pathBytes > 1024 * 1024
+
+    private fun path(start: Long, span: Int, runPath: Boolean): String? {
+        val header = if (runPath) 12 else 24
+        require(span > header) { COMMAND_ERROR }
+        val offset = word()
+        require(offset in header until span) { COMMAND_ERROR }
+        if (!runPath && offset == 28 && word() == DYLIB_USE_MARKER) {
+            advance(start + 24)
+            if (word() and DYLIB_USE_WEAK_LINK != 0) return null
+        }
+        references++
+        if (truncated()) return null
+        advance(start + offset)
+        val bytes = ByteArray(minOf(span - offset, 4096))
+        for (i in bytes.indices) {
+            val byte = input.readByte()
+            position++
+            if (byte.toInt() == 0) {
+                require(i > 0) { COMMAND_ERROR }
+                pathBytes += i
+                return bytes.decodeToString(0, i)
+            }
+            bytes[i] = byte
+        }
+        throw IllegalArgumentException(COMMAND_ERROR)
+    }
+
+    private fun target(slice: Slice, type: Int, libraries: MutableList<String>, paths: MutableList<String>): Target {
         require(word() == ARM64) { ARCH_ERROR }
         val subtype = word()
         require(slice.subtype == null || slice.subtype == subtype) { ARCH_ERROR }
-        require(word() == MH_EXECUTE) { ARCH_ERROR }
+        require(word() == type) { ARCH_ERROR }
         val count = word()
         val size = word()
         word()
@@ -96,6 +132,15 @@ internal class IpaExecutable(source: InputStream, private val length: Long, priv
             val span = word()
             require(span >= 8 && span % 8 == 0 && span <= end - start) { COMMAND_ERROR }
             val next = when (cmd) {
+                LC_LOAD_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB -> {
+                    val name = path(start, span, false)
+                    if (name != null && name.startsWith('@')) libraries.add(name)
+                    null
+                }
+                LC_RPATH -> {
+                    path(start, span, true)?.let(paths::add)
+                    null
+                }
                 LC_BUILD_VERSION -> {
                     require(span >= 24) { COMMAND_ERROR }
                     val platform = word()
@@ -147,6 +192,13 @@ internal class IpaExecutable(source: InputStream, private val length: Long, priv
         const val MACH64 = 0xcffaedfe.toInt()
         const val ARM64 = 0x0100000c
         const val MH_EXECUTE = 2
+        const val MH_DYLIB = 6
+        const val DYLIB_USE_MARKER = 0x1a741800
+        const val DYLIB_USE_WEAK_LINK = 1
+        const val LC_LOAD_DYLIB = 0xc
+        const val LC_RPATH = 0x8000001c.toInt()
+        const val LC_REEXPORT_DYLIB = 0x8000001f.toInt()
+        const val LC_LOAD_UPWARD_DYLIB = 0x80000023.toInt()
         const val LC_BUILD_VERSION = 0x32
         const val LC_VERSION_MIN_MACOSX = 0x24
         const val LC_VERSION_MIN_IPHONEOS = 0x25

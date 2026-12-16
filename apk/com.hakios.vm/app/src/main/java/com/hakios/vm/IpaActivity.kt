@@ -619,6 +619,7 @@ class IpaActivity : Activity() {
 
     private fun description(info: IpaInfo?, bytes: Long) = listOfNotNull(
         info?.versionText, info?.minimumOS?.takeIf { info.unsupportedPlatform == null }?.let { "iOS $it+" }, size(bytes),
+        info?.libraryCount?.takeIf { it > 0 }?.let { "已检查 $it 个依赖库" },
         "需要 Metal".takeIf { info?.requiresMetal == true }).joinToString("  ·  ")
 
     private fun size(bytes: Long) = Formatter.formatFileSize(this, bytes)
