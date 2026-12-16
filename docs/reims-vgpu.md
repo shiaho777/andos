@@ -252,7 +252,7 @@ reims: child video-full exited
 reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes
 reims: IOSurface partial blits, peer pixels and padding verified
 reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes
-reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear and 73728 mixed samples
+reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed and 73728 anisotropic samples
 reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels
 reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709
 reims: IOSurface VideoToolbox verified 6 retained frames, 2 synchronous handlers and suppressed output
@@ -358,13 +358,13 @@ GPU 等待共享事件期间，两个只使用 CPU 的子进程通过 Mach 端�
 
 [sRGB 补丁](../tools/reims/video-plane-srgb.patch)为每个像素保留颜色矩阵运算的整数和。加 512 后右移 10 位，再限制到 0 至 8,192，得到各通道的编码值。着色器使用 metal2vulkan 已有的 513 个 sRGB 曲线节点，每 16 个编码值对应一个区间。每个区间的起始值和增量打包在一个 32 位字中，插值后按最接近的整数舍入，恰好在中间时取偶数。最大编码值使用最后一个区间的右端点。这样可以在过滤前对每个像素独立解码。
 
-这里的双平面 IOSurface 纹理只有一个 mip 层级。对各向同性采样器，[过滤补丁](../tools/reims/video-plane-linear.patch)按放大过滤器（`magFilter`）选择最近邻或双线性采样。即使缩小过滤器（`minFilter`）使用另一种算法，或者采样器启用了 mip 过滤，选择也相同。编译期和运行时采样器使用同一组判断条件。各向异性采样保留原有处理方式。
+这里的双平面 IOSurface 纹理只有一个 mip 层级。[过滤补丁](../tools/reims/video-plane-linear.patch)按放大过滤器（`magFilter`）选择最近邻或双线性采样。即使缩小过滤器（`minFilter`）使用另一种算法，或者采样器启用了 mip 过滤，选择也相同。编译期和运行时采样器均只检查 `MAG_LINEAR`。启用各向异性时也先还原完整像素，避免 Vulkan 分别过滤亮度和色度后再做颜色转换。普通纹理沿用设备采样器。
 
 双线性采样的坐标按亮度平面大小换算到像素坐标，每轴的小数权重四舍五入到 1/256。转换器先重建四个相邻像素各自的色度并执行颜色转换，再混合四个结果。这能保留单个像素的颜色截断效果。如果两次取样落到同一边缘像素，该轴只保留一次取样的权重。
 
 每个像素的二维整数权重为两个方向的权重之积，四项合计 65,536。普通 RGB 视图以 2,048 为满量程，sRGB 视图以 8,192 为满量程。两者的每项乘积均右移 7 位后求和，再四舍五入除以 512。8 位和 10 位原始分量视图分别以 4,080 和 4,092 为满量程，每项乘积右移 4 位后求和，再四舍五入除以 4,096。最后将结果归一化。最近邻采样直接读取目标像素。
 
-[颜色自检](../tools/reims/video_color_test.h)用 12 种 IOSurface 像素格式和 4 种矩阵设置生成 48 张 16 × 8 图像。每张图像依次绑定三种视图，对所有像素执行一次整数坐标读取、一次最近邻采样、两次线性采样和四次混合过滤采样，共 147,456 个四通道结果。[着色器](../tools/reims/video.metal)使用小数坐标覆盖半步舍入和图像边界。编译期采样器使用边缘钳位，运行时采样器使用零边界，线性采样时加上 (1, −1) 像素偏移。混合测试在两类采样器中分别交换放大与缩小过滤器，并显式指定 `level(-1)` 和 `level(3)`。原始分量视图在零边界模式仍钳位到边缘。两种 RGB 结果均精确比较，原始分量允许的绝对误差为 0.000002。
+[颜色自检](../tools/reims/video_color_test.h)用 12 种 IOSurface 像素格式和 4 种矩阵设置生成 48 张 16 × 8 图像。每张图像依次绑定三种视图，对所有像素执行一次整数坐标读取、一次最近邻采样、两次线性采样、四次混合过滤采样和四次启用各向异性的采样，共 221,184 个四通道结果。[着色器](../tools/reims/video.metal)使用小数坐标覆盖半步舍入和图像边界。编译期采样器使用边缘钳位，运行时采样器使用零边界，线性采样时加上 (1, −1) 像素偏移。混合测试在两类采样器中分别交换放大与缩小过滤器，并显式指定 `level(-1)` 和 `level(3)`。各向异性测试用编译期采样器指定 2 倍和 8 倍上限，用运行时采样器指定 4 倍和 16 倍上限。两类采样器都覆盖显式层级以及横向跨 4 个像素、纵向跨 1 个像素的梯度。原始分量视图在零边界模式仍钳位到边缘。两种 RGB 结果均精确比较，原始分量允许的绝对误差为 0.000002。
 
 在 Apple Silicon 上可以从仓库根目录运行[原生 Metal 对照](../tools/reims/video_native.m)。原生程序和 iOS 自检使用相同的着色器和 CPU 计算公式。macOS 显式提供两个平面的行跨度和偏移，iOS 由内核根据像素格式推导布局。
 
@@ -377,7 +377,9 @@ xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Me
 
 10 位分量存放在 16 位字的高 10 位。Apple M4 Pro 上另测了 24 种运行时采样组合。两个方向的混合过滤分别搭配三种 mip 模式（关闭、最近邻、线性）和四个显式层级（−1、0、1、3），结果均符合放大过滤器的计算值。
 
-用相同的着色器和客体镜像测试旧版转换器时，`420v` 的 RGB 视图在第一个像素就出现偏差。缩小用最近邻、放大用线性且指定 `level(3)` 时，绿色通道为 0.08076572，原生值为 0.08056641。修正后，Apple M4 Pro 原生 Metal 和 API 35 ARM64 Android 模拟器上的两次 TCG 客体自检均通过。每轮包含 49,152 个 sRGB 结果。第二次启动时，宿主从缓存读取 9 份着色器记录，无需重新翻译。验证范围限于计算着色器的直接纹理绑定，不含打包的 10 位格式、sRGB 渲染目标、各向异性过滤或实际含多个 mip 层级的纹理。
+在 M4 Pro 上将最大各向异性分别设为 1、2、4、8、16，测试显式层级 −1、0、3 和三个以像素为单位的梯度组合（0.5 × 0.5、4 × 1、4 × 4）。对边缘与零边界采样器分别使用默认和线性 mip 过滤，共 60 组，均通过。
+
+用相同的着色器和客体镜像对比 `ddf7092` 的两个图形库时，旧版在 `420v` 的 RGB 视图第一个像素就出现偏差。8 倍各向异性上限、4 × 1 梯度下，红色通道为 0.28991392，原生值为 0。修正后，Apple M4 Pro 原生 Metal 和 API 35 ARM64 Android 模拟器上的两次 TCG 客体自检均通过。每轮包含 73,728 个 sRGB 结果。第二次启动时，宿主从缓存读取 9 份着色器记录，无需重新翻译。验证范围限于计算着色器的直接纹理绑定，不含打包的 10 位格式、sRGB 渲染目标或实际含多个 mip 层级的纹理。
 
 ### AVC 解码与 Metal 回读
 

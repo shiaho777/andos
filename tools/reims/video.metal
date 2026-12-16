@@ -5,13 +5,15 @@ kernel void hakios_video(texture2d<float> image [[texture(0)]],
                          sampler border [[sampler(0)]],
                          sampler magnifyLinear [[sampler(1)]],
                          sampler magnifyNearest [[sampler(2)]],
+                         sampler wideLinear [[sampler(3)]],
+                         sampler wideNearest [[sampler(4)]],
                          device float4 *pixels [[buffer(0)]],
                          uint2 position [[thread_position_in_grid]])
 {
     constexpr sampler nearest(coord::normalized, address::clamp_to_edge, filter::nearest);
     constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
     uint2 size = uint2(image.get_width(), image.get_height());
-    uint index = 8 * (position.y * size.x + position.x);
+    uint index = 12 * (position.y * size.x + position.x);
     pixels[index] = image.read(position);
     pixels[index + 1] = image.sample(nearest, (float2(position) + 0.5f) / float2(size), level(0));
     int2 grid = int2(position.x * 293 + position.y * 31, position.y * 307 + position.x * 13) - int2(321, 241);
@@ -27,6 +29,16 @@ kernel void hakios_video(texture2d<float> image [[texture(0)]],
     pixels[index + 5] = image.sample(point, quarter, level(-1));
     pixels[index + 6] = image.sample(magnifyLinear, uv, level(-1), int2(1, -1));
     pixels[index + 7] = image.sample(magnifyNearest, quarter, level(3));
+    constexpr sampler wide(coord::normalized, address::clamp_to_edge, filter::linear,
+                           mip_filter::linear, max_anisotropy(8));
+    constexpr sampler narrow(coord::normalized, address::clamp_to_edge, min_filter::linear,
+                             mag_filter::nearest, mip_filter::nearest, max_anisotropy(2));
+    float2 dx = float2(4, 0) / float2(size);
+    float2 dy = float2(0, 1) / float2(size);
+    pixels[index + 8] = image.sample(wide, uv, gradient2d(dx, dy));
+    pixels[index + 9] = image.sample(narrow, quarter, level(3));
+    pixels[index + 10] = image.sample(wideLinear, uv, level(0), int2(1, -1));
+    pixels[index + 11] = image.sample(wideNearest, quarter, gradient2d(dx, dy));
 }
 
 kernel void hakios_avc(texture2d<float> image [[texture(0)]],

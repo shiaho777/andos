@@ -2,7 +2,7 @@
 
 enum { ColorRGB, ColorCodes, ColorSRGB, ColorViews };
 
-enum { ColorWidth = 16, ColorHeight = 8, ColorStride = ColorWidth * ColorHeight * 32 };
+enum { ColorWidth = 16, ColorHeight = 8, ColorStride = ColorWidth * ColorHeight * 48 };
 
 typedef struct {
     uint32_t surface[2];
@@ -161,7 +161,7 @@ static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, 
         for (int x = 0; x < ColorWidth; ++x) {
             int rgb[3];
             colorTexel(layout, full, matrix, view, x, y, rgb);
-            float expected[32];
+            float expected[48];
             for (int i = 0; i < 8; ++i) expected[i] = i % 4 == 3 ? 1 : (float)rgb[i % 4] / scale;
             colorLinear(layout, full, matrix, view, x, y, NO, expected + 8);
             colorLinear(layout, full, matrix, view, x, y, YES, expected + 12);
@@ -171,7 +171,8 @@ static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, 
                 expected[24 + i] = expected[12 + i];
                 expected[28 + i] = expected[i];
             }
-            for (int i = 0; i < 32; ++i) {
+            for (int i = 0; i < 16; ++i) expected[32 + i] = expected[16 + i];
+            for (int i = 0; i < 48; ++i) {
                 if (!(fabsf(*pixels - expected[i]) <= (view == ColorCodes ? 0.000002f : 0.0f))) {
                     printf("reims: IOSurface %08x view %u matrix %u at %d,%d component %d expected %.8f got %.8f\n",
                            layout.surface[full], layout.formats[view], matrix, x, y, i, expected[i], *pixels);
@@ -208,7 +209,13 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     sampler.magFilter = MTLSamplerMinMagFilterNearest;
     sampler.mipFilter = MTLSamplerMipFilterNotMipmapped;
     id<MTLSamplerState> point = [queue.device newSamplerStateWithDescriptor:sampler];
-    if (!pipeline || !output.contents || !border || !smooth || !point) {
+    sampler.mipFilter = MTLSamplerMipFilterLinear;
+    sampler.maxAnisotropy = 4;
+    id<MTLSamplerState> wideNearest = [queue.device newSamplerStateWithDescriptor:sampler];
+    sampler.magFilter = MTLSamplerMinMagFilterLinear;
+    sampler.maxAnisotropy = 16;
+    id<MTLSamplerState> wideLinear = [queue.device newSamplerStateWithDescriptor:sampler];
+    if (!pipeline || !output.contents || !border || !smooth || !point || !wideNearest || !wideLinear) {
         printf("reims: video pipeline failed %s\n", error.description.UTF8String ?: "unknown");
         return NO;
     }
@@ -219,6 +226,8 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     [encoder setSamplerState:border atIndex:0];
     [encoder setSamplerState:smooth atIndex:1];
     [encoder setSamplerState:point atIndex:2];
+    [encoder setSamplerState:wideLinear atIndex:3];
+    [encoder setSamplerState:wideNearest atIndex:4];
     for (unsigned slot = 0; slot < Views; slot += ColorViews) {
         ColorLayout layout = colorLayouts[slot / (8 * ColorViews)];
         unsigned full = (slot / (4 * ColorViews)) % 2, matrix = (slot / ColorViews) % 4;
@@ -270,7 +279,7 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
                          (slot / (4 * ColorViews)) % 2, (slot / ColorViews) % 4, slot % ColorViews)) return NO;
     }
     unsigned count = Views * ColorWidth * ColorHeight;
-    printf("reims: IOSurface %u YCbCr, code and sRGB textures verified across %u reads, %u nearest, %u linear and %u mixed samples\n",
-           Views, count, count, count * 2, count * 4);
+    printf("reims: IOSurface %u YCbCr, code and sRGB textures verified across %u reads, %u nearest, %u linear, %u mixed and %u anisotropic samples\n",
+           Views, count, count, count * 2, count * 4, count * 4);
     return YES;
 }

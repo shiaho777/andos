@@ -281,7 +281,7 @@ internal class MetalHost private constructor(
             check(BuildConfig.METAL_HOST) { "此构建未包含 Metal 宿主。" }
             val directory = Files.createTempDirectory(context.cacheDir.toPath(), "metal-").toFile()
             try {
-                val cache = context.codeCacheDir.resolve("hakios-metal-v5")
+                val cache = context.codeCacheDir.resolve("hakios-metal-v6")
                 val libraries = File(context.applicationInfo.nativeLibraryDir)
                 val session = MetalHost(directory, libraries, nativeVm, cache)
                 try {

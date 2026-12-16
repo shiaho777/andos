@@ -8,9 +8,9 @@
 
 ## 复用着色器和 Vulkan 管线缓存
 
-[MetalHost](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/MetalHost.kt) 只给图形宿主设置 `HAKIOS_REIMS_CACHE`，指向应用私有的 `code_cache/hakios-metal-v5`。自检和常规启动共用该目录。套接字、GPU 共享文件、日志及临时文件仍在每次运行单独创建的工作目录中，退出后清理。持久目录不可用时，图形宿主仍可使用临时目录。清除应用缓存后，首次启动需要重新编译。
+[MetalHost](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/MetalHost.kt) 只给图形宿主设置 `HAKIOS_REIMS_CACHE`，指向应用私有的 `code_cache/hakios-metal-v6`。自检和常规启动共用该目录。套接字、GPU 共享文件、日志及临时文件仍在每次运行单独创建的工作目录中，退出后清理。持久目录不可用时，图形宿主仍可使用临时目录。清除应用缓存后，首次启动需要重新编译。
 
-[Android 后端](../tools/reims/android-shader-cache.patch)为翻译结果和渲染描述符记录设置了 256 MiB 的两代缓存。运行时按着色器内容、特化参数、设备配置和翻译器版本查找记录。修改翻译语义且上游版本号未变时，需一并更新 `hakios-metal-v5` 的目录版本。[Vulkan 管线缓存](../tools/reims/android-pipeline-cache.patch)另保留至多两个驱动版本的数据文件，单份数据上限为 64 MiB。运行时按驱动返回的缓存头区分文件，校验失败时重新编译。这些阈值用于运行时回收，临时写入和待清理的文件可能额外占用空间。
+[Android 后端](../tools/reims/android-shader-cache.patch)为翻译结果和渲染描述符记录设置了 256 MiB 的两代缓存。运行时按着色器内容、特化参数、设备配置和翻译器版本查找记录。修改翻译语义且上游版本号未变时，需一并更新 `hakios-metal-v6` 的目录版本。[Vulkan 管线缓存](../tools/reims/android-pipeline-cache.patch)另保留至多两个驱动版本的数据文件，单份数据上限为 64 MiB。运行时按驱动返回的缓存头区分文件，校验失败时重新编译。这些阈值用于运行时回收，临时写入和待清理的文件可能额外占用空间。
 
 在装好同一构建的主 APK 和测试 APK 后，可单独运行[缓存自检](../apk/com.hakios.vm/app/src/androidTest/java/com/hakios/vm/MetalCacheChecks.kt)。测试在隔离目录中连续执行冷启动、复用、缓存损坏后重建、再次复用和目录不可用五次绘制，同时核对计算结果、像素和会话清理。该测试不会改写常规启动的缓存。
 
@@ -89,7 +89,7 @@ cd apk/com.hakios.vm
 
 跨队列等待期间，另一个只使用 CPU 的子进程会改写第二张 IOSurface。Android 依次核对等待、子进程退出、CPU 图案、队列恢复和[局部写回](reims-vgpu.md#等待期间的局部写回)。成功时日志包含 `reims: IOSurface partial blits, peer pixels and padding verified`。另两个子进程更新[四张双平面视频图像](reims-vgpu.md#nv12-和-p010-双平面写回)。自检还要验证亮度和色度分别作为渲染附件时不会覆盖另一平面，检查 CPU 局部更新，并用 GPU 回读全部八个平面。成功日志须包含 `reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes`。
 
-随后执行[双平面视频采样](reims-vgpu.md#双平面视频采样)，检查 8 位和 10 位的 4:2:0、4:2:2、4:4:4 纹理在 RGB、原始分量和 sRGB 三种视图中的直接读取、最近邻、双线性和混合过滤采样。成功日志须包含 `reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear and 73728 mixed samples`。
+随后执行[双平面视频采样](reims-vgpu.md#双平面视频采样)，检查 8 位和 10 位的 4:2:0、4:2:2、4:4:4 纹理在 RGB、原始分量和 sRGB 三种视图中的直接读取、最近邻、双线性、混合过滤和各向异性采样。各向异性测试需要 Vulkan 设备支持 `samplerAnisotropy`，本次模拟器报告的上限为 16。成功日志须包含 `reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed and 73728 anisotropic samples`。
 
 最后运行 [AVC 解码与 Metal 回读](reims-vgpu.md#avc-解码与-metal-回读)。Android 端须提供能向 AImageReader 输出可读 YUV 420 888 的 H.264 解码器。这项单路自检与[双路 VideoToolbox 测试](reims-vgpu.md#通过系统媒体服务解码)分开运行。宿主依次打开和关闭四个会话，分别解码 6、6、6、2 帧，每帧 25,344 字节。第一组使用微秒时间戳，后三组使用帧编号，由客体恢复 [Core Media 样本](reims-vgpu.md#core-media-样本)的原始时间。最后两组验证[进程内 VideoToolbox 会话](reims-vgpu.md#进程内-videotoolbox-会话)的回调与图像生命周期。请同步更新 APK、客体驱动、`video.metallib` 和 `guest.bin`。成功时客体依次输出以下三行。
 
