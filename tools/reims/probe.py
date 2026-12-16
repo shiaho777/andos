@@ -1093,6 +1093,7 @@ def verify_android(out, pipelines=False, draw_error=False):
             "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes",
             "reims: 2048 RGBA8 and BGRA8 sRGB bicubic samples verified against linear-light reference",
             "reims: 38912 argument buffer bicubic samples matched 152 direct textures",
+            "reims: 77824 argument buffer bicubic gathers matched 152 direct textures",
             "reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed, 73728 anisotropic, 36864 bicubic samples and 73728 gathers",
             "reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels",
             "reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709",

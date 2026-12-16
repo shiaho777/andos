@@ -254,6 +254,7 @@ reims: IOSurface partial blits, peer pixels and padding verified
 reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes
 reims: 2048 RGBA8 and BGRA8 sRGB bicubic samples verified against linear-light reference
 reims: 38912 argument buffer bicubic samples matched 152 direct textures
+reims: 77824 argument buffer bicubic gathers matched 152 direct textures
 reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed, 73728 anisotropic, 36864 bicubic samples and 73728 gathers
 reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels
 reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709
@@ -417,7 +418,15 @@ Metal 的 `texture2d.gather` 从相邻的 2 × 2 个像素提取同一个通道�
 
 Android 15 ARM64 模拟器中，同一客体镜像配合 `d15c254` 的图形库在创建 `hakios_indirect` 管线时报告 `SamplerBicubicFilter`。更新两个图形库后，M4 Pro 原生 Metal 和 Android 两次 TCG 启动都通过了对照。第二次启动从缓存读入 11 份记录，新转译数为零。
 
-支持范围限于在同一基本块中从参数缓冲区加载后采样的二维纹理。跨块传递、条件选择后的纹理和使用双三次采样器的间接 `gather` 仍会被拒绝。尚未覆盖依赖父纹理尺寸的小 mip 视图或 Android 真机。
+支持范围限于在同一基本块中从参数缓冲区加载后采样的二维纹理。双三次过滤仍会拒绝跨块传递和条件选择后的纹理。尚未覆盖依赖父纹理尺寸的小 mip 视图或 Android 真机。
+
+#### 参数缓冲区中的四点读取
+
+[转译器补丁](../tools/reims/argument-bicubic.patch)允许参数缓冲区中的二维浮点纹理通过编译期 `filter::bicubic` 采样器执行 `gather`。Metal 的 `sample` 会加权求和，`gather` 则保留四个相邻像素的独立值。后者沿用已有的四点读取路径，包括双平面视频的逐点解码和普通纹理的通道顺序。双三次采样器的深度及整数纹理、镜像重复寻址的四点读取和 LOD 查询仍会被拒绝。
+
+[测试着色器](../tools/reims/video.metal)通过参数缓冲区对每张纹理的 128 个位置分别读取红、绿、蓝和透明度。坐标、常量偏移及边界条件与[直接绑定的四点读取](#四点读取)一致。152 张纹理每轮共执行 77,824 次间接四点读取，比较 311,296 个通道值，绝对误差上限为 1/2048。144 个视频视图的直接读取结果另有 CPU 参考值。对其余 8 张普通纹理，[自检](../tools/reims/video_color_test.h)根据位置与边界模式从逐像素读取结果中独立选取四个值，核对顺序和缺失的透明度通道。
+
+在 Apple M4 Pro 上，调换四个值的顺序、改动偏移、读错通道均能触发错误。给两条路径写入相同的错误值，也会在普通纹理的首个像素报错。在 Android 15 ARM64 模拟器上，用 `a85383c` 的图形库创建 `hakios_indirect` 管线时报告 `SamplerBicubicFilter`。换用新库后，相同的客体镜像连续两次通过 TCG + Vulkan 检查，第二次加载 11 份缓存记录。测试覆盖单层二维纹理和计算着色器，尚未在 Android 真机上复测。
 
 #### RGBA8 和 BGRA8 的 sRGB 双三次采样
 

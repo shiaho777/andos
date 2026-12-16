@@ -2,7 +2,7 @@
 
 enum { ColorRGB, ColorCodes, ColorSRGB, ColorViews };
 
-enum { ColorWidth = 16, ColorHeight = 8, ColorStride = ColorWidth * ColorHeight * 72 };
+enum { ColorWidth = 16, ColorHeight = 8, ColorStride = ColorWidth * ColorHeight * 72, IndirectLanes = 24 };
 
 typedef struct {
     uint32_t surface[2];
@@ -299,7 +299,34 @@ static BOOL verifySrgbCubic(const float *direct, const float *indirect, MTLPixel
             }
         }
         direct += 72;
-        indirect += 8;
+        indirect += IndirectLanes;
+    }
+    return YES;
+}
+
+static BOOL verifyGather(const float *reads, const float *indirect, MTLPixelFormat format)
+{
+    const int dx[] = {0, 1, 1, 0}, dy[] = {1, 1, 0, 0};
+    const int ox[] = {0, 1, -1, -1}, oy[] = {0, -1, 1, -1};
+    BOOL hasAlpha = format == MTLPixelFormatRGBA8Unorm || format == MTLPixelFormatRGBA8Unorm_sRGB ||
+                    format == MTLPixelFormatBGRA8Unorm_sRGB;
+    for (int y = 0; y < ColorHeight; ++y) for (int x = 0; x < ColorWidth; ++x) {
+        for (int channel = 0; channel < 4; ++channel) for (int tap = 0; tap < 4; ++tap) {
+            int u = x - ((x & 3) == 0) + dx[tap] + ox[channel];
+            int v = y - ((y & 3) == 0) + dy[tap] + oy[channel];
+            if (channel == 2) u = (u + ColorWidth) % ColorWidth;
+            BOOL outside = channel && (u < 0 || u >= ColorWidth || v < 0 || v >= ColorHeight);
+            u = MAX(0, MIN(ColorWidth - 1, u));
+            v = MAX(0, MIN(ColorHeight - 1, v));
+            float expected = outside ? (channel == 3 && !hasAlpha) : reads[(v * ColorWidth + u) * 72 + channel];
+            float actual = indirect[8 + 4 * channel + tap];
+            if (!(fabsf(actual - expected) <= 1.0f / 2048)) {
+                printf("reims: gather %u pixel %d,%d channel %d tap %d got %.8g expected %.8g\n",
+                       (unsigned)format, x, y, channel, tap, actual, expected);
+                return NO;
+            }
+        }
+        indirect += IndirectLanes;
     }
     return YES;
 }
@@ -312,7 +339,7 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
                                       MTLPixelFormatRG8Snorm, MTLPixelFormatR16Unorm,
                                       MTLPixelFormatRGBA8Unorm_sRGB, MTLPixelFormatRGBA8Unorm_sRGB,
                                       MTLPixelFormatBGRA8Unorm_sRGB, MTLPixelFormatBGRA8Unorm_sRGB};
-    enum { Textures = Views + sizeof(formats) / sizeof(formats[0]), IndirectStride = ColorWidth * ColorHeight * 8 };
+    enum { Textures = Views + sizeof(formats) / sizeof(formats[0]), IndirectStride = ColorWidth * ColorHeight * IndirectLanes };
     enum { SrgbStart = Textures - 4 };
     NSError *error = nil;
     id<MTLFunction> function = [library newFunctionWithName:@"hakios_video"];
@@ -454,12 +481,14 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     for (unsigned slot = 0; slot < Textures; ++slot) {
         const float *direct = (const float *)output.contents + slot * ColorStride;
         const float *actual = (const float *)output.contents + Textures * ColorStride + slot * IndirectStride;
+        if (slot >= Views && !verifyGather(direct, actual, formats[slot - Views])) return NO;
         if (slot >= SrgbStart && !verifySrgbCubic(direct, actual, formats[slot - Views], (slot - SrgbStart) % 2)) return NO;
         for (unsigned i = 0; i < IndirectStride; ++i) {
-            float expected = direct[(i / 8) * 72 + 48 + i % 8];
+            unsigned pixel = i / IndirectLanes, lane = i % IndirectLanes;
+            float expected = direct[pixel * 72 + 48 + lane];
             if (!(fabsf(actual[i] - expected) <= 1.0f / 2048)) {
                 printf("reims: indirect texture %u pixel %u lane %u got %.8g expected %.8g\n",
-                       slot, i / 8, i % 8, actual[i], expected);
+                       slot, pixel, lane, actual[i], expected);
                 return NO;
             }
         }
@@ -468,6 +497,8 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
            (unsigned)((Textures - SrgbStart) * ColorWidth * ColorHeight * 2 * 2));
     printf("reims: %u argument buffer bicubic samples matched %u direct textures\n",
            (unsigned)(Textures * ColorWidth * ColorHeight * 2), (unsigned)Textures);
+    printf("reims: %u argument buffer bicubic gathers matched %u direct textures\n",
+           (unsigned)(Textures * ColorWidth * ColorHeight * 4), (unsigned)Textures);
     unsigned count = Views * ColorWidth * ColorHeight;
     printf("reims: IOSurface %u YCbCr, code and sRGB textures verified across %u reads, %u nearest, %u linear, %u mixed, %u anisotropic, %u bicubic samples and %u gathers\n",
            Views, count, count, count * 2, count * 4, count * 4, count * 2, count * 4);

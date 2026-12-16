@@ -69,11 +69,18 @@ kernel void hakios_indirect(constant HkVideoArguments &args [[buffer(1)]],
 {
     auto image = args.image;
     uint2 size = uint2(image.get_width(), image.get_height());
-    uint index = 2 * (position.y * size.x + position.x);
+    uint index = 6 * (position.y * size.x + position.x);
     int2 grid = int2(position.x * 293 + position.y * 31, position.y * 307 + position.x * 13) - int2(321, 241);
     float2 uv = (float2(grid) + float2(127.5f, 128.25f)) / (256.0f * float2(size));
     constexpr sampler cubic(coord::normalized, address::clamp_to_edge, filter::bicubic);
     constexpr sampler tiled(coord::normalized, s_address::repeat, t_address::clamp_to_zero, filter::bicubic);
     pixels[index] = image.sample(cubic, uv, level(0));
     pixels[index + 1] = image.sample(tiled, uv, level(2), int2(1, -1));
+    constexpr sampler border(coord::normalized, address::clamp_to_zero, filter::bicubic);
+    float2 phase = float2(position & 3u) + 1019.0f;
+    float2 at = (float2(position) + phase / 2048.0f) / float2(size);
+    pixels[index + 2] = image.gather(cubic, at, int2(0), component::x);
+    pixels[index + 3] = image.gather(border, at, int2(1, -1), component::y);
+    pixels[index + 4] = image.gather(tiled, at, int2(-1, 1), component::z);
+    pixels[index + 5] = image.gather(border, at, int2(-1, -1), component::w);
 }
