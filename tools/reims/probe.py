@@ -111,13 +111,15 @@ def build_guest(idroid, reims, sdk16, bootstrap, work, pipelines=False):
         run(*flags, *(objc if path.suffix == ".mm" else []), "-c", path, "-o", obj)
         return obj
 
-    files = sorted(source.glob("*.cpp")) + sorted(source.glob("*.mm")) + [HERE / "pipeline_library.mm", HERE / "avc_guest.mm"]
+    files = sorted(source.glob("*.cpp")) + sorted(source.glob("*.mm")) + [
+        HERE / "pipeline_library.mm", HERE / "avc_guest.mm", HERE / "avc_samples.mm"]
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         objects = list(pool.map(compile_source, files))
     bundle = bootstrap / "redwood/lib/Extensions" / BUNDLE
     bundle.mkdir(parents=True)
     binary = bundle / "reims-graphics"
-    frameworks = ["-framework", "Foundation", "-framework", "Metal", "-framework", "IOKit", "-framework", "IOSurface"]
+    frameworks = ["-framework", "Foundation", "-framework", "Metal", "-framework", "IOKit", "-framework", "IOSurface",
+                  "-framework", "CoreMedia", "-framework", "CoreVideo"]
     run("xcrun", "clang++", *TARGET, "-isysroot", sdk16, "-bundle", *frameworks,
         "-F", sdk16 / "System/Library/PrivateFrameworks",
         "-framework", "IOGPU", *objects, "-o", binary)
@@ -471,16 +473,24 @@ def verify_deferred_close(host, abrupt, normal):
 
 def verify_avc(host, log):
     records = [line for line in host.splitlines() if line.startswith(("reims AVC ", "reims host completed "))]
-    video = records[-14:]
-    if len(video) != 14 or not re.fullmatch(r"reims AVC decoder=\S+ size=176x96", video[0]):
-        raise RuntimeError(f"Missing AVC decoder, see {log}")
-    if any(line.startswith("reims AVC ") for line in records[:-14]) or records[-1] != "reims AVC closed":
+    sessions = [[1234 + i * 40000 for i in range(6)], range(1, 7)]
+    length = sum(2 + 2 * len(tags) for tags in sessions)
+    if len(records) < length or any(line.startswith("reims AVC ") for line in records[:-length]):
         raise RuntimeError(f"Unexpected AVC session lifetime, see {log}")
-    for index in range(6):
-        frame, completion = video[1 + index * 2:3 + index * 2]
-        if (frame != f"reims AVC frame pts={1234 + index * 40000} bytes=25344" or
-                not completion.startswith("reims host completed ")):
-            raise RuntimeError(f"Unexpected AVC frame {index}, see {log}")
+    offset = len(records) - length
+    for tags in sessions:
+        if not re.fullmatch(r"reims AVC decoder=\S+ size=176x96", records[offset]):
+            raise RuntimeError(f"Missing AVC decoder, see {log}")
+        offset += 1
+        for tag in tags:
+            frame, completion = records[offset:offset + 2]
+            if (frame != f"reims AVC frame pts={tag} bytes=25344" or
+                    not completion.startswith("reims host completed ")):
+                raise RuntimeError(f"Unexpected AVC frame for timestamp {tag}, see {log}")
+            offset += 2
+        if records[offset] != "reims AVC closed":
+            raise RuntimeError(f"Missing AVC close, see {log}")
+        offset += 1
 
 
 def verify_android(out, pipelines=False):
@@ -575,7 +585,8 @@ def verify_android(out, pipelines=False):
             "reims: IOSurface partial blits, peer pixels and padding verified",
             "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes",
             "reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples",
-            "reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels"]:
+            "reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels",
+            "reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709"]:
         raise RuntimeError(f"Unexpected IOSurface readback {frames}, see {out}")
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+) queue=([1-9]\d*)", host)
     sequences = [(0, 1), (1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3), (0, 2), (0, 3)]
@@ -590,7 +601,7 @@ def verify_android(out, pipelines=False):
     main = 21 if pipelines else 4
     producer = 4 if pipelines else 3
     start_wait = len(sequences)
-    video = [(0, main + i) for i in range(2, 10)]
+    video = [(0, main + i) for i in range(2, 16)]
     if len(actual) != start_wait + 3 + len(video) or actual[-len(video):] != video:
         raise RuntimeError(f"Missing ordered plane, color and AVC readbacks, see {log}")
     verify_avc(host, log)
@@ -616,7 +627,7 @@ def verify_android(out, pipelines=False):
                 "reims: 1024 compute results verified", "reims: 1024 pixels and 2048 guard words verified"]
     if not all(results.count(line) == 3 for line in expected) or "reims: parent buffer preserved" not in results:
         raise RuntimeError(f"Missing iOS default device or GPU readback, see {out}")
-    print(f"Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, AVC decode, deferred context close, cross-queue GPU events, three Metal clients, {len(completions)} Vulkan completions "
+    print(f"Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, AVC and Core Media decode, deferred context close, cross-queue GPU events, three Metal clients, {len(completions)} Vulkan completions "
           f"and the {capacity}-session limit")
 
 

@@ -232,16 +232,17 @@ reims: IOSurface partial blits, peer pixels and padding verified
 reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes
 reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples
 reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels
+reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709
 reims: probe finished
 reims: session limit 8 verified
 reims: session reopen and zero fill verified
 Verified RGBA scanout and BGRA overlay across both 1125x2436 frames
-Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, AVC decode, deferred context close, cross-queue GPU events, three Metal clients, 20 Vulkan completions and the 8-session limit
+Verified IOSurface sharing, NV12 and P010 planes, YCbCr sampling, AVC and Core Media decode, deferred context close, cross-queue GPU events, three Metal clients, 26 Vulkan completions and the 8-session limit
 ```
 
 父进程完成填充后保留队列和缓冲区，依次启动两个子进程。每个子进程独立创建默认 Metal 设备，完成填充、计算和离屏绘制。第一个在队列有命令等待另一进程发出信号时调用 `_exit`，第二个正常退出。脚本检查第一个子进程的宿主上下文退出时仍有计算绘制队列和事件监听队列待回收，第二个子进程复用同一槽位并获得新客户端 ID。父进程检查原有缓冲区，随后在原队列上完成计算和绘制。
 
-三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。默认测试检查 20 条成功完成记录，核对三个 Metal 客户端的回读结果、父进程的跨队列等待，以及最后八次提交的视频平面回读、颜色采样和六次 AVC 解码帧读取。启用 `--pipelines` 时，父进程额外提交两次 RGB444 绘制、一次五输入附件绘制，以及三种 XR sRGB 格式各自的绘制、跨命令缓冲区读取、跨 mip 层采样和着色器写入。553 和 555 各增加一次传输测试，其中两次上传和两次 CPU 回读通过独立的传输队列完成。脚本按队列 ID 分别核对父进程主队列的 30 条记录、传输队列的 8 条记录、发信号队列的 1 条记录和两个子进程各 3 条记录，共检查 45 条成功完成记录。两个模式都另外检查第一个子进程在退出时留下的一条等待命令。
+三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。默认测试检查 26 条成功完成记录，核对三个 Metal 客户端的回读结果、父进程的跨队列等待，以及最后 14 次提交的视频平面回读、颜色采样和两组各六次的解码帧读取。启用 `--pipelines` 时，父进程额外提交两次 RGB444 绘制、一次五输入附件绘制，以及三种 XR sRGB 格式各自的绘制、跨命令缓冲区读取、跨 mip 层采样和着色器写入。553 和 555 各增加一次传输测试，其中两次上传和两次 CPU 回读通过独立的传输队列完成。脚本按队列 ID 分别核对父进程主队列的 36 条记录、传输队列的 8 条记录、发信号队列的 1 条记录和两个子进程各 3 条记录，共检查 51 条成功完成记录。两个模式都另外检查第一个子进程在退出时留下的一条等待命令。
 
 | 提交 | iOS 端校验 |
 | --- | --- |
@@ -334,6 +335,21 @@ xcrun clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework Me
 [传输协议](../tools/reims/avc_wire.h)复用图形提交消息，每段最多 16 KiB，按字节偏移拼接。[Android 解码器](../tools/reims/avc_host.hpp)从 AImageReader 读取 YUV 420 888 图像，按裁剪范围、行跨度和像素间距提取 Y、Cb、Cr，按 NV12 顺序送回。客体收齐一帧后才在写锁内逐行更新两个平面，保留行尾填充。这条路径有 CPU 复制，当前适用于显式调用该接口的开发程序。尚未接入系统 VideoToolbox、Safari 播放或音视频同步，也没有验证物理设备的硬件加速和持续吞吐量。
 
 [自检](../tools/reims/avc_test.h)生成 176 × 96 的[测试码流](../tools/reims/avc_clip.h)，包含一个 IDR 帧和五个只更新一个宏块的 P 帧。每帧 25,344 字节，首帧时间戳为 1,234 微秒，之后每帧增加 40,000 微秒。自检检查全部 152,064 字节及行尾填充，复用同一张 IOSurface 和格式 500 的纹理，通过 Metal 读取 101,376 个像素，逐个对照 CPU 的色度插值和 BT.601 转换结果。
+
+#### Core Media 样本
+
+加载 Metal 设备后，可通过 `NSClassFromString(@"HKAVCSampleDecoder")` 取得实现 [HKAVCSampleDecoding](../tools/reims/avc_samples.h) 的类。它和上面的 Annex B 接口共用同一个解码器名额。应用需显式调用，系统的 VideoToolbox 请求仍走原路径。
+
+1. 调用 `decoderWithFormatDescription:`，传入含 SPS 和 PPS 的 H.264 视频格式描述。当前支持固定尺寸、视频范围的 8 位 4:2:0 输入。格式变更时关闭并重建会话。
+2. 按解码顺序调用 `enqueueSampleBuffer:`。每个就绪的 `CMSampleBuffer` 只含一个压缩样本，须带有效的显示时间戳。首帧须为 IDR。[适配器](../tools/reims/avc_samples.mm)按格式描述读取 1、2 或 4 字节的大端 NAL 长度，在 IDR 前插入参数集。支持多个内存块组成的 `CMBlockBuffer`，不接受样本内更新参数集。转换前后均受 4 MiB 限制。
+3. 用 `receiveSampleBuffer:` 取出解压的样本。成功时调用方持有一个引用，用完须 `CFRelease`。从 `CMSampleBufferGetImageBuffer` 获取 `420v` 像素缓冲区，再用 `CVPixelBufferGetIOSurface` 获取共享表面。GPU 使用期间保留样本，命令完成后再释放。持有的帧在解码器关闭后仍有效。
+4. 会话最多跟踪 64 个尚未返回的时间戳，像素缓冲池最多分配 8 帧。输入返回 `HkAvcAgain` 时先接收输出，再用同一输入对象重试。输出遇到该状态时检查旧帧是否可以释放。结束时按上文顺序排空并关闭。
+
+宿主收到的微秒字段在此接口中用作帧编号。客体按编号恢复原始显示时间戳和时长，保留时间基，允许负值和重复的显示时间戳。输出没有压缩帧的解码时间戳。格式描述中的颜色矩阵、原色和传递函数会随图像传递，Metal 通过 IOSurface 读取颜色矩阵。
+
+[样本自检](../tools/reims/avc_samples_test.h)把每帧的两字节 NAL 长度拆到两个内存块中，先检查错误长度和非 IDR 起始帧被拒绝，再解码六帧。它逐帧核对时间、NV12 字节和 BT.709 采样结果，最后在关闭解码器后再次读取保留的首帧。
+
+#### Android 通道测试
 
 可在 ARM64 Android 上独立运行[通道测试](../tools/reims/avc_channel_test.cpp)，检查越界、非连续偏移、分块读写、排空和重新打开。以下命令在 Apple Silicon 上从仓库根目录执行，`ANDROID_SERIAL` 指向测试设备。
 

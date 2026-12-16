@@ -45,7 +45,7 @@ static BOOL avcPlanes(IOSurfaceRef surface, unsigned frame, BOOL initialize)
 }
 
 static BOOL avcGpu(id<MTLCommandQueue> queue, id<MTLComputePipelineState> pipeline,
-                   id<MTLTexture> texture, id<MTLBuffer> output, unsigned frame)
+                   id<MTLTexture> texture, id<MTLBuffer> output, unsigned frame, unsigned matrix)
 {
     memset(output.contents, 0xcd, output.length);
     id<MTLCommandBuffer> command = [queue commandBuffer];
@@ -61,7 +61,7 @@ static BOOL avcGpu(id<MTLCommandQueue> queue, id<MTLComputePipelineState> pipeli
     for (int y = 0; y < AvcHeight; ++y) {
         for (int x = 0; x < AvcWidth; ++x) {
             int rgb[4] = {0, 0, 0, 2048};
-            colorConvert(0, 0, 0, 0, avcPixel(frame, x, y, 0),
+            colorConvert(0, 0, matrix, 0, avcPixel(frame, x, y, 0),
                          avcChroma(frame, x, y, 1), avcChroma(frame, x, y, 2), rgb);
             for (int c = 0; c < 4; ++c) {
                 if (*data != rgb[c] / 2048.0f) {
@@ -128,7 +128,7 @@ static BOOL avcRoundTrip(id<MTLCommandQueue> queue, id<MTLLibrary> library, IOSu
             printf("reims: AVC receive %u failed %u pts=%lld\n", received, status, pts);
             return NO;
         }
-        if (!avcPlanes(surface, received, NO) || !avcGpu(queue, pipeline, texture, output, received)) return NO;
+        if (!avcPlanes(surface, received, NO) || !avcGpu(queue, pipeline, texture, output, received, 0)) return NO;
         ++received;
     }
     printf("reims: AVC timeout sent=%u received=%u\n", sent, received);

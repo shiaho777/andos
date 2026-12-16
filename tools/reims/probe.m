@@ -211,6 +211,7 @@ static IOSurfaceRef inheritedSurface(unsigned index) CF_RETURNS_RETAINED
 #include "video_planes_test.h"
 #include "video_color_test.h"
 #include "avc_test.h"
+#include "avc_samples_test.h"
 
 static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
 {
@@ -492,7 +493,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
             printf("reims: video library failed %s\n", error.description.UTF8String ?: "unknown");
             return NO;
         }
-        if (!checkVideoColor(queue, video) || !checkAvc(queue, video)) return NO;
+        if (!checkVideoColor(queue, video) || !checkAvc(queue, video) || !checkAvcSamples(queue, video)) return NO;
     }
     if (exporting) {
         id<MTLCommandBuffer> blocked = [queue commandBuffer];

@@ -240,7 +240,8 @@ internal class MetalHost private constructor(
                 lines.forEachIndexed { index, line ->
                     if (line.startsWith("reims rpc failure=") || line.startsWith("HakiOS Metal check failed:"))
                         Log.e("HakiOSMetal", line.take(512))
-                    else if (index < 48) Log.i("HakiOSMetal", line.take(512))
+                    else if (index < 48 || (verifySessions && line.startsWith("reims AVC ")))
+                        Log.i("HakiOSMetal", line.take(512))
                 }
             }
         }
