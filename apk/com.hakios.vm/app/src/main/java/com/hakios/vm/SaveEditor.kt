@@ -51,7 +51,7 @@ internal class SaveEditor private constructor(
     private fun keepUntil(offset: Long) = copy(head.offset + offset - input.filePointer, true)
 
     fun remove(old: SavedApps.Record) {
-        check(old.kind == 2)
+        check(old.kind in 1..5)
         keepUntil(old.start)
         input.seek(head.offset + aligned(old.data + old.size))
         records--

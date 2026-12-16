@@ -33,7 +33,8 @@ class SavedAppsTest {
     private fun crc(bytes: ByteArray) = CRC32().apply { update(bytes) }.value.toInt()
     private fun buffer(size: Int) = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
     private fun save(generation: Long, vararg files: Pair<String, ByteArray>, invalid: Boolean = false,
-                     kinds: Map<String, Int> = emptyMap(), flags: Map<String, Int> = emptyMap()) {
+                     kinds: Map<String, Int> = emptyMap(), flags: Map<String, Int> = emptyMap(),
+                     times: List<String> = emptyList()) {
         val slot = ((generation - 1) % 2).toInt()
         val content = ByteArrayOutputStream()
         for ((name, data) in files) {
@@ -47,9 +48,15 @@ class SavedAppsTest {
             content.write(data)
             while (content.size() % 8 != 0) content.write(0)
         }
+        for (name in times) {
+            val bytes = name.toByteArray()
+            content.write(buffer(48).putInt(5).putInt(20, bytes.size).array())
+            content.write(bytes)
+            while (content.size() % 8 != 0) content.write(0)
+        }
         val archive = content.toByteArray()
         val header = buffer(56).put("RDWVAR\u0000\u0000".toByteArray()).putInt(1).putInt(slot)
-            .putLong(generation).putLong(archive.size.toLong()).putLong(files.size.toLong())
+            .putLong(generation).putLong(archive.size.toLong()).putLong(files.size.toLong() + times.size)
             .putLong(0).putInt(if (invalid) -1 else crc(archive))
         header.putInt(crc(header.array()))
         RandomAccessFile(state.disk, "rw").use {
@@ -463,6 +470,96 @@ class SavedAppsTest {
         assertEquals(updated.head, inventory().storage!!.head)
         assertEquals(original, records(updated))
         assertFalse(folder.root.listFiles()!!.any { it.extension == "part" })
+    }
+
+    private fun resetSave(generation: Long = 1, note: Byte = 7, extra: List<Pair<String, ByteArray>> = emptyList(),
+                          kinds: Map<String, Int> = emptyMap(), flags: Map<String, Int> = emptyMap()) {
+        val dirs = generateSequence(root) { it.substringBeforeLast('/', "").ifEmpty { null } }.toList().reversed() +
+            listOf("Documents", "Documents/notes", "Library", "Library/Preferences", "Library/Caches",
+                "Library/Application Support", "SystemData", "tmp", "empty").map { "$root/$it" }
+        val files = dirs.map { it to byteArrayOf() } + listOf(
+            path to info(), owner(root), owner(other, "org.other"),
+            "$root/Documents/notes/diary" to byteArrayOf(note), "$root/Library/Preferences/settings" to byteArrayOf(6),
+            "$root/Library/Application Support/store" to ByteArray(70001), "$cache/preview" to ByteArray(512),
+            "$root/tmp/upload" to byteArrayOf(), "$root/.local" to byteArrayOf(3),
+            "$root/link" to "$other/Documents/safe".toByteArray(),
+            "$other/Documents/safe" to byteArrayOf(42), "mobile/Library/Preferences/global.plist" to byteArrayOf(1)
+        ) + extra
+        save(generation, *files.toTypedArray(), kinds = dirs.associateWith { 1 } + ("$root/link" to 3) + kinds,
+            flags = flags, times = dirs.reversed())
+    }
+
+    private fun prepareReset(request: InstallRequest = InstallRequest()): AppDataReset {
+        val current = inventory()
+        return AppDataReset.prepare(state.disk, current.apps.single(), current.storage!!, request)
+    }
+
+    @Test fun resetRemovesOnlyPrivateContentsAndKeepsMetadataDirectoryTimesAndPreviousGeneration() {
+        resetSave()
+        val before = inventory().storage!!
+        val original = records(before)
+        val reset = prepareReset()
+        assertEquals(AppDataReset.Contents(6, 3, 1, 70516), reset.contents)
+        assertEquals(before.head, inventory().storage!!.head)
+        reset.save(state.disk, InstallRequest())
+        val after = inventory()
+        val next = after.storage!!
+        val app = after.apps.single()
+        assertEquals(reset.app.copy(generation = 2), app)
+        assertEquals(original, records(before))
+        val keep = listOf("Documents", "Library", "Library/Caches", "Library/Preferences", "SystemData", "tmp").map { "$root/$it" } +
+            owner(root).first
+        assertEquals(original.filterKeys { !it.startsWith("$root/") || it in keep }, records(next))
+        assertEquals(before.head.entries - 13, next.head.entries)
+        val times = mutableSetOf<String>()
+        SavedApps.visit(state.disk, next.head, InstallRequest()) { if (it.kind == 5) times.add(it.name) }
+        assertEquals(keep.dropLast(1).toSet(), times.filter { it.startsWith("$root/") }.toSet())
+        assertEquals(AppDataSize(0, 0, owner(root).second.size.toLong()), next[app].data)
+        assertThrows(IllegalStateException::class.java) { prepareReset() }
+        assertThrows(IllegalStateException::class.java) { reset.save(state.disk, InstallRequest()) }
+        assertEquals(next.head, inventory().storage!!.head)
+    }
+
+    @Test fun resetRefusesAmbiguousOwnersAliasesAndProtectedOrUnsafePaths() {
+        fun reject() {
+            val head = inventory().storage!!.head
+            assertThrows(IllegalStateException::class.java) { prepareReset() }
+            assertEquals(head, inventory().storage!!.head)
+        }
+        resetSave(extra = listOf(owner(other)))
+        reject()
+        resetSave(kinds = mapOf("$root/Documents" to 3))
+        reject()
+        resetSave(flags = mapOf("$root/Library/Preferences/settings" to 2))
+        reject()
+        val alias = "$other/Documents/hard"
+        resetSave(extra = listOf(alias to "$root/Documents/notes/diary".lowercase().toByteArray()), kinds = mapOf(alias to 4))
+        reject()
+        for (bad in listOf("$root/documents", "$root/link/child", "$root/../outside", "$root/tmp/Upload",
+            "$root/tmp/.", "$root/tmp/invalid\u0000", "$root/hidden/missing")) {
+            resetSave(extra = listOf(bad to byteArrayOf(1)))
+            reject()
+        }
+    }
+
+    @Test fun resetRechecksArchiveIdentityAndCanCancelUntilCommit() {
+        resetSave()
+        val previous = prepareReset()
+        resetSave(note = 8)
+        val before = inventory().storage!!
+        val unchanged = records(before)
+        assertThrows(IllegalStateException::class.java) { previous.save(state.disk, InstallRequest()) }
+        val reset = prepareReset()
+        val request = InstallRequest()
+        assertThrows(InterruptedIOException::class.java) { reset.save(state.disk, request) { request.cancel() } }
+        assertThrows(InterruptedIOException::class.java) { prepareReset(InstallRequest().apply { cancel() }) }
+        assertThrows(IllegalStateException::class.java) { reset.save(state.disk, InstallRequest()) { error("image changed") } }
+        assertEquals(before.head, inventory().storage!!.head)
+        assertEquals(unchanged, records(before))
+        assertFalse(folder.root.listFiles()!!.any { it.extension == "part" })
+        resetSave(generation = 2)
+        assertThrows(IllegalStateException::class.java) { reset.save(state.disk, InstallRequest()) }
+        assertEquals(2L, inventory().storage!!.generation)
     }
 
     private fun documentSave(gen: Long = 1, extra: List<Pair<String, ByteArray>> = emptyList(),

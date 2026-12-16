@@ -358,7 +358,31 @@ class IpaActivity : Activity() {
         if (caches > 0) builder.setNeutralButton("清理缓存") { _, _ ->
             confirmCacheClear(app, storage, caches)
         }
+        if (usage.data != null) builder.setNegativeButton("重置数据") { _, _ ->
+            inspectReset(app, storage)
+        }
         show(builder)
+    }
+
+    private fun inspectReset(app: SavedApp, storage: SaveStorage) {
+        runJob("正在核对应用私有数据…", true, { request ->
+            QemuLauncher(this).inspectReset(app, storage, request)
+        }) { reset ->
+            val contents = reset.contents
+            show(AlertDialog.Builder(this).setTitle("重置「${app.info.name}」的数据？")
+                .setMessage("${app.info.id} · 第 ${app.generation} 代存档\n\n" +
+                    "将删除此应用的文档、设置、缓存及其他私有数据。共 ${contents.files} 个文件（${size(contents.bytes)}）、" +
+                    "${contents.folders} 个文件夹和 ${contents.links} 个链接。请先导出重要文档。\n\n" +
+                    "保留已安装的应用、本地 IPA、共享目录和钥匙串。重置会生成新存档，已安排的应用操作需重新选择。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认重置") { _, _ ->
+                    runJob("正在重置应用数据并校验新存档…", true, { request ->
+                        QemuLauncher(this).resetData(reset, request)
+                    }) {
+                        installed("已重置「${app.info.name}」的私有数据，应用仍已安装。")
+                    }
+                })
+        }
     }
 
     private fun confirmCacheClear(app: SavedApp, storage: SaveStorage, bytes: Long) {

@@ -56,7 +56,7 @@ HakiOS 在搭载高通 SoC 的 Android 手机上运行开源的 XNU 内核（xnu
 
 在「管理 IPA 应用包」中可以[导入、替换和删除本地应用包](docs/android-install.md#管理-ipa-应用包)，也可从 Android 文件管理器分享 IPA 到 HakiOS。安装系统镜像后，选择「下次启动时安装」可[将应用安装到当前 iOS](docs/android-install.md#安装到-ios)。安装成功后请使用「保存并退出」保留应用。另有「仅传入临时目录」选项。
 
-在「查看 iOS 已安装应用」中可以选择[下次启动时打开应用](docs/android-install.md#打开已安装应用)，也可以[安排卸载](docs/android-install.md#查看和卸载应用)。卸载会移除应用及其数据，Android 上的 IPA 仍可用于重新安装。
+在「查看 iOS 已安装应用」中可以[安排打开](docs/android-install.md#打开已安装应用)或[卸载应用](docs/android-install.md#查看和卸载应用)。点「查看明细」可以[清理缓存](docs/android-install.md#清理单个应用的缓存)，也可以保留已安装的应用并[重置私有数据](docs/android-install.md#重置单个应用的私有数据)。重置和卸载都会删除应用的私有文档，请先[导出重要文档](docs/android-install.md#导出应用文档)。Android 上的 IPA 会保留。
 
 完整 iOS 桌面需要本地 APFS 系统镜像。KVM 可用时，应用默认使用通过自检的硬件 GPU，设备不支持时会自动使用 [CoreAnimation 软件渲染](docs/android-software-rendering.md)。没有 KVM 时，如果随包的 QEMU 支持 TCG，主页会提供[模拟启动 iOS](docs/android-install.md#无-kvm-时模拟启动-ios)，可用软件渲染或在配套构建中选择 Metal。模拟执行可能需要数分钟才能进入桌面。运行时按 Android 返回键可打开[会话控制面板](docs/android-gestures.md)。
 
