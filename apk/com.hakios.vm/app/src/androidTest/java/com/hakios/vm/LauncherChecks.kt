@@ -118,6 +118,18 @@ internal fun Instrumentation.verifyLauncherChecks() {
                 check(setup.start.isEnabled && "TCG" !in setup.start.text && setup.test.isEnabled)
                 check(setup.metalBoard.isEnabled == BuildConfig.METAL_BOARD)
                 val install = IpaSelection("org.hakios.luma", "a".repeat(64), 100L, true, requiresMetal = true)
+                val plan = InstallPlan("image", InstallKind.INSTALL, null, 0, null, null)
+                val luma = install.copy(openAfterInstall = false, plan = plan)
+                val orbit = IpaSelection("org.hakios.orbit", "b".repeat(64), 200L,
+                    plan = InstallPlan("image", InstallKind.UPDATE, "uuid", 7, "2.0", "2"))
+                val batch = InstallBatch(listOf(luma, orbit))
+                val encoded = batch.resultIntent()
+                val decoded = checkNotNull(encoded.installBatch())
+                check(decoded.items == batch.items && !decoded.opensMetalApp)
+                encoded.removeExtra("batch1")
+                check(encoded.installBatch() == null)
+                setup.update(tcg, true, false, null, null, false, false, decoded)
+                check(setup.cancelIpa.isEnabled && "2 个应用" in setup.cancelIpa.text && setup.start.isEnabled)
                 for (state in listOf(ready, tcg)) {
                     for (action in listOf(install, install.copy(openAfterInstall = false), install.copy(requiresMetal = false))) {
                         setup.update(state, true, false, null, null, false, false, action)

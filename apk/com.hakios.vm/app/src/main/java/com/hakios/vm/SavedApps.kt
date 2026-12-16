@@ -10,21 +10,21 @@ import java.util.zip.CRC32
 import java.util.zip.CheckedInputStream
 
 internal sealed interface AppAction {
-    val id: String
-    val requiresMetal: Boolean
-    val opensMetalApp get() = requiresMetal && when (this) {
-        is IpaSelection -> openAfterInstall
-        is SavedAppAction -> operation == AppOperation.OPEN
+    val metalAppId: String? get() = when (this) {
+        is IpaSelection -> id.takeIf { openAfterInstall && requiresMetal }
+        is SavedAppAction -> id.takeIf { operation == AppOperation.OPEN && requiresMetal }
+        is InstallBatch -> null
     }
+    val opensMetalApp get() = metalAppId != null
 }
 
 internal enum class AppOperation(val command: String, val label: String) {
     OPEN("HKOPEN01", "打开"), REMOVE("HKREMOVE", "卸载")
 }
 
-internal data class SavedAppAction(override val id: String, val image: String, val generation: Long,
+internal data class SavedAppAction(val id: String, val image: String, val generation: Long,
                                    val container: String, val operation: AppOperation,
-                                   override val requiresMetal: Boolean = false) : AppAction
+                                   val requiresMetal: Boolean = false) : AppAction
 
 internal data class SavedApp(val info: IpaInfo, val image: String, val generation: Long, val container: String) {
     fun request(operation: AppOperation) = SavedAppAction(info.id, image, generation, container, operation, info.requiresMetal)

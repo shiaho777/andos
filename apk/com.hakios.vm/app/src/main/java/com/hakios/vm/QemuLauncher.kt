@@ -374,6 +374,11 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             HostDns(route::activeNetwork).use { dns ->
                 fun launch(mapped: Boolean): String {
                     val transfer = when (action) {
+                        is InstallBatch -> {
+                            onStatus(SessionStatus("正在核对 iOS 存档和 ${action.items.size} 个应用包…"))
+                            val library = testLibrary ?: IpaLibrary(context.noBackupFilesDir.resolve("ipa"))
+                            library.serveBatch(action, state) { stopped || finishRequested }
+                        }
                         is IpaSelection -> {
                             action.plan?.let {
                                 onStatus(SessionStatus("正在核对 iOS 存档和应用版本…"))
@@ -793,7 +798,9 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         var kernelReady = false
         var shellReady = false
         var openAfter = Long.MAX_VALUE
-        var ipaPending = state?.ipa != null
+        val batch = state?.ipa?.action as? InstallBatch
+        var batchProgress = -1
+        var ipaPending = state?.ipa != null && batch == null
         val appSession = state?.app?.takeIf { it.action != null }
         var actionResult: String? = null
         var nextActionPoll = 0L
@@ -827,6 +834,18 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 if (metal != null) {
                     metal.failure()?.let { return it }
                     metal.control.poll()
+                }
+                if (batch != null && actionResult == null) {
+                    val transfer = checkNotNull(state.ipa)
+                    val finished = transfer.completed
+                    val sent = transfer.sent > finished
+                    val progress = 2 * finished + if (sent) 1 else 0
+                    if (batchProgress != progress && finished < batch.items.size) {
+                        batchProgress = progress
+                        if (progress > 0) deadline = maxOf(deadline, now + GuestCpu.IOS_START_MS)
+                        val stage = if (sent) "正在安装" else "准备传入"
+                        onStatus(SessionStatus("$stage ${finished + 1}/${batch.items.size} · ${batch.items[finished].id}"))
+                    }
                 }
                 if (ipaPending && state?.ipa?.status == IpaTransfer.Status.RECEIVED) {
                     ipaPending = false
@@ -887,6 +906,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         }
                         if (panicAt != null) continue
                         if (!shellReady && state?.ipa != null) {
+                            if ("apk-install: batch connection failed" in recent) return "iOS 无法连接批量安装服务，本批更改未保存。"
                             if ("apk-ipa: failed storage" in recent) return "iOS 临时盘可用空间不足，无法接收 IPA。"
                             if ("apk-ipa: failed " in recent) return "传入 IPA 失败，请检查应用包并重试。"
                         }
@@ -906,11 +926,11 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                             openAfter = now + accelerator.openDelayMs
                             Log.i("HakiOS", "$expected ${now - started} ms")
                             if (!ios) return expected
-                            val installing = actionResult == null && (appSession?.action as? IpaSelection)?.install == true
+                            val installing = actionResult == null && (batch != null || (appSession?.action as? IpaSelection)?.install == true)
                             val nextDeadline = accelerator.desktopDeadline(deadline, now, installing)
                             if (nextDeadline > deadline) {
                                 deadline = nextDeadline
-                                onStatus(SessionStatus("桌面已启动，正在等待 iOS 完成安装…"))
+                                if (batch == null) onStatus(SessionStatus("桌面已启动，正在等待 iOS 完成安装…"))
                             }
                             if (appSession == null && scanoutStatus.get() == null) onStatus(SessionStatus("正在等待${mode.label}首帧…"))
                         }
@@ -1000,6 +1020,10 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             stopped -> "已停止"
             panicAt != null -> "iOS 内核崩溃\n${errorTail(errors, serial)}"
             !vm.isAlive -> "虚拟机已退出\n${errorTail(errors, serial)}"
+            batch != null && actionResult == null -> {
+                val index = checkNotNull(state.ipa).completed.coerceAtMost(batch.items.lastIndex)
+                "未确认第 ${index + 1} 项 ${batch.items[index].id} 的安装结果，本批更改未保存。请检查启动镜像。"
+            }
             appSession != null && actionResult == null -> "未收到 iOS 应用操作结果，请检查启动镜像是否支持此操作。"
             shellReady && metalStartup?.ready == false -> "未确认 Metal 加速渲染器，请使用普通启动。"
             shellReady && mappingPending -> "iOS 已启动，但未收到可用的共享显示缓冲区描述\n${errorTail(errors, serial)}"

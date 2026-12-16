@@ -265,6 +265,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         cancelIpa.visibility = if (ready && ipa != null) VISIBLE else GONE
         cancelIpa.isEnabled = idle
         if (ipa != null) cancelIpa.text = when (ipa) {
+            is InstallBatch -> "待批量安装 · ${ipa.items.size} 个应用\n点此取消整批"
             is SavedAppAction -> "待${ipa.operation.label} · ${ipa.id}\n点此取消${ipa.operation.label}"
             is IpaSelection -> {
                 val verb = if (ipa.install) ipa.plan?.kind?.label ?: "安装" else "传入"

@@ -169,7 +169,7 @@ class MainActivity : Activity() {
         setup.forceSoftware.setOnCheckedChangeListener { _, _ -> updateControls() }
         setup.start.setOnClickListener {
             val state = readiness ?: return@setOnClickListener
-            val metalApp = ipaToSend?.takeIf { it.opensMetalApp }?.id
+            val metalApp = ipaToSend?.metalAppId
             if (state.useTcg || metalApp != null) {
                 val normal = state.renderMode(setup.forceSoftware.isChecked)
                 bootDialog = showBootChoice(state.useTcg, normal, metalApp) { selected, cpu ->
@@ -268,6 +268,13 @@ class MainActivity : Activity() {
         super.onActivityResult(code, result, data)
         if (result != RESULT_OK || importing || running) return
         if (code == ipaRequest) {
+            if (data?.hasExtra("batchCount") == true) {
+                val batch = data.installBatch() ?: return
+                ipaToSend = batch
+                setup.status("下次启动时将依次处理 ${batch.items.size} 个应用。全部成功后请保存并退出。")
+                updateControls()
+                return
+            }
             val id = data?.getStringExtra("ipaId") ?: return
             val requiresMetal = data.getBooleanExtra("requiresMetal", false)
             val container = data.getStringExtra("appContainer")
@@ -428,7 +435,7 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         if (!isDestroyed && running) {
                             if (ios) guest.update(status) else setup.status(status.text)
-                            if ((ipa is SavedAppAction || ipa is IpaSelection && ipa.install) && status.phase == SessionPhase.READY) {
+                            if ((ipa is SavedAppAction || ipa is InstallBatch || ipa is IpaSelection && ipa.install) && status.phase == SessionPhase.READY) {
                                 android.widget.Toast.makeText(this, status.text.substringAfterLast('\n'), android.widget.Toast.LENGTH_LONG).show()
                             }
                         }

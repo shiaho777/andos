@@ -7,8 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define INBOX "/private/var/tmp/hakios-ipa"
-#define ARCHIVE INBOX "/package.ipa"
+#include "apk_ipa.h"
 
 @interface LSApplicationWorkspace : NSObject
 + (instancetype)defaultWorkspace;

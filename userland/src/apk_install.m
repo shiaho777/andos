@@ -14,6 +14,60 @@ desktop_ready(int disk, const uint8_t *header, size_t flag)
 	return NO;
 }
 
+static int
+batch_reply(int peer, const uint8_t *entry, int32_t status, int32_t code)
+{
+	uint32_t result[] = { htonl((uint32_t)status), htonl((uint32_t)code) };
+	return send_all(peer, (const uint8_t *)result, sizeof(result)) || send_all(peer, entry + 56, 32);
+}
+
+static int
+install_batch(int peer, const uint8_t *header)
+{
+	uint8_t manifest[16][512], digest[CC_SHA256_DIGEST_LENGTH];
+	unsigned count = header[10];
+	if (count < 2 || count > 16) return 1;
+	size_t size = count * sizeof(manifest[0]);
+	if (recv(peer, manifest, size, MSG_WAITALL) != (ssize_t)size) return 1;
+	CC_SHA256(manifest, (CC_LONG)size, digest);
+	if (memcmp(digest, header + 56, sizeof(digest))) return 1;
+	for (unsigned i = 0; i < count; i++) {
+		const uint8_t *entry = manifest[i];
+		uint64_t expanded;
+		memcpy(&expanded, entry + 96, sizeof(expanded));
+		expanded = __builtin_bswap64(expanded);
+		if (memcmp(entry, "HKIPA001", 8) || memcmp(entry + 88, "INST", 4) ||
+			entry[104] == 0 || entry[304] != 0 || !expanded || expanded > (2ULL << 30)) return 1;
+		uint64_t length = ipa_length(entry);
+		int file = ipa_begin(length);
+		if (file < 0) {
+			batch_reply(peer, entry, Storage, 0);
+			return 1;
+		}
+		int failed = batch_reply(peer, entry, 0, 0) || receive_file(peer, file, length, digest) ||
+			memcmp(digest, entry + 56, sizeof(digest)) || rename(PART, ARCHIVE);
+		close(file);
+		if (failed) {
+			ipa_discard();
+			return 1;
+		}
+		int32_t code = 0;
+		enum Result result = Unavailable;
+		@autoreleasepool {
+			NSString *identifier = [NSString stringWithUTF8String:(const char *)entry + 104];
+			@try {
+				if (identifier.length) result = apply(identifier, nil, NO, expanded, &code, NULL);
+			} @catch (NSException *exception) {
+				printf("apk-install: exception %s\n", exception.name.UTF8String);
+			}
+			printf("apk-install: batch %u/%u %s result=%d\n", i + 1, count, identifier.UTF8String ?: "unknown", result);
+		}
+		ipa_discard();
+		if (batch_reply(peer, entry, result, code) || result != Installed) return 1;
+	}
+	return 0;
+}
+
 int
 main(void)
 {
@@ -24,6 +78,17 @@ main(void)
 	if (pread(disk, header, sizeof(header), 1536) != sizeof(header)) {
 		close(disk);
 		return 0;
+	}
+	if (!memcmp(header, "HKIBAT01", 8)) {
+		close(disk);
+		int peer = ipa_connect(header);
+		if (peer < 0) {
+			printf("apk-install: batch connection failed\n");
+			return 1;
+		}
+		int failed = install_batch(peer, header);
+		close(peer);
+		return failed;
 	}
 	header[304] = 0;
 	if (!memcmp(header, "HKICHECK", 8)) {

@@ -45,6 +45,28 @@ internal fun Intent.installPlan(): InstallPlan? {
         getStringExtra("installRelease"), getStringExtra("installBuild"))
 }
 
+internal fun InstallBatch.resultIntent() = Intent().apply {
+    putExtra("batchCount", items.size)
+    items.forEachIndexed { index, item ->
+        val data = Intent().putInstallPlan(checkNotNull(item.plan))
+            .putExtra("ipaId", item.id).putExtra("ipaDigest", item.sha256)
+            .putExtra("installBytes", checkNotNull(item.installBytes)).putExtra("requiresMetal", item.requiresMetal)
+        putExtra("batch$index", data.extras)
+    }
+}
+
+internal fun Intent.installBatch(): InstallBatch? {
+    val count = getIntExtra("batchCount", 0)
+    if (count !in 2..InstallBatch.LIMIT) return null
+    val items = (0 until count).map { index ->
+        val data = Intent().putExtras(getBundleExtra("batch$index") ?: return null)
+        IpaSelection(data.getStringExtra("ipaId") ?: return null, data.getStringExtra("ipaDigest") ?: return null,
+            data.getLongExtra("installBytes", 0).takeIf { it > 0 } ?: return null,
+            plan = data.installPlan() ?: return null, requiresMetal = data.getBooleanExtra("requiresMetal", false))
+    }
+    return runCatching { InstallBatch(items) }.getOrNull()
+}
+
 class IpaActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val store by lazy { IpaLibrary(File(noBackupFilesDir, "ipa")) }
@@ -219,16 +241,9 @@ class IpaActivity : Activity() {
         }
     }
 
-    private fun confirmInstall(file: IpaLibrary.Item, inventory: AppInventory) {
-        val local = checkNotNull(file.info)
-        val plan = try {
-            inventory.plan(local)
-        } catch (error: IllegalStateException) {
-            message(error.message.orEmpty(), true)
-            return
-        }
+    private fun installDetails(local: IpaInfo, inventory: AppInventory, plan: InstallPlan): String {
         val kind = plan.kind
-        val details = buildString {
+        return buildString {
             append("${local.name}\n${local.id}\n\n")
             inventory.find(local.id)?.let { append("已安装  ${it.info.versionText}\n") }
             append("本地包  ${local.versionText}\n\n")
@@ -242,8 +257,67 @@ class IpaActivity : Activity() {
                 InstallKind.OLDER -> "本地版本较旧，可能无法读取新版保存的数据。请先备份重要数据。"
                 InstallKind.REPLACE -> "无法判断新旧版本，继续会替换已安装应用。请先核对来源。"
             })
-            append("完成后请保存并退出。")
         }
+    }
+
+    private fun chooseBatch(files: List<IpaLibrary.Item>) {
+        val labels = files.map { file ->
+            val info = checkNotNull(file.info)
+            "${info.name} · ${info.versionText}\n${info.id}"
+        }
+        val checked = BooleanArray(files.size)
+        fun update(button: Button) {
+            val count = checked.count { it }
+            button.text = "核对所选（$count）"
+            button.isEnabled = count in 2..InstallBatch.LIMIT
+        }
+        show(AlertDialog.Builder(this).setTitle("批量安装 · 选择 2 至 ${InstallBatch.LIMIT} 个应用")
+            .setMultiChoiceItems(labels.toTypedArray(), checked) { d, index, value ->
+                checked[index] = value
+                update((d as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE))
+            }
+            .setNegativeButton("取消", null)
+            .setPositiveButton("核对所选") { _, _ ->
+                reviewBatch(files.filterIndexed { index, _ -> checked[index] })
+            })
+        update(checkNotNull(dialog).getButton(AlertDialog.BUTTON_POSITIVE))
+    }
+
+    private fun reviewBatch(files: List<IpaLibrary.Item>) {
+        runJob("正在核对存档和 ${files.size} 个应用的版本…", true, { request ->
+            val inventory = QemuLauncher(this).installedApps { request.cancelled }
+            inventory to files.map { inventory.plan(checkNotNull(it.info)) }
+        }) { (inventory, plans) ->
+            val details = files.indices.joinToString("\n\n") { index ->
+                val plan = plans[index]
+                "${index + 1}. ${plan.kind.label} · " + installDetails(checkNotNull(files[index].info), inventory, plan)
+            }
+            show(AlertDialog.Builder(this).setTitle("确认批量安装 ${files.size} 个应用？")
+                .setMessage("$details\n\n按以上顺序安装，不会自动打开。任一项失败将结束本次启动，整批更改均不保存。全部成功后请保存并退出。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("安排批量安装") { _, _ ->
+                    runJob("正在校验所选 IPA…", true, { request ->
+                        InstallBatch(files.mapIndexed { index, file ->
+                            store.select(file, true) { request.cancelled }.copy(plan = plans[index])
+                        })
+                    }) { batch ->
+                        setResult(RESULT_OK, batch.resultIntent())
+                        finish()
+                    }
+                })
+        }
+    }
+
+    private fun confirmInstall(file: IpaLibrary.Item, inventory: AppInventory) {
+        val local = checkNotNull(file.info)
+        val plan = try {
+            inventory.plan(local)
+        } catch (error: IllegalStateException) {
+            message(error.message.orEmpty(), true)
+            return
+        }
+        val kind = plan.kind
+        val details = installDetails(local, inventory, plan) + "完成后请保存并退出。"
         val open = CheckBox(this).apply { text = "安装成功后自动打开" }
         show(AlertDialog.Builder(this).setTitle(if (kind == InstallKind.INSTALL) "安装到当前 iOS？" else "${kind.label}？")
             .setView(column().apply {
@@ -512,6 +586,12 @@ class IpaActivity : Activity() {
             choose.visibility = View.VISIBLE
             title.text = "已导入 · ${files.size}"
             items.removeAllViews()
+            if (allowTransfer) {
+                val candidates = files.filter { file ->
+                    file.info?.let { it.unsupportedPlatform == null && !it.id.startsWith("com.apple.", true) } == true
+                }
+                if (candidates.size >= 2) items.addView(action("批量安装或更新") { chooseBatch(candidates) }, row(10))
+            }
             if (files.isEmpty()) items.addView(label("还没有应用包。也可以从文件管理器分享 IPA 到 HakiOS。"), row(12))
             for (file in files) {
                 val info = file.info

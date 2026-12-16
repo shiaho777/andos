@@ -66,6 +66,34 @@ class IpaLibraryTest {
         return store.select(store.items().single()) { false }
     }
 
+    @Test fun batchPreflightRejectsAChangedPackageOrStalePlanBeforeListening() {
+        val state = QemuState(folder.root, SystemImage(folder.newFile("batch.apfs").apply { writeBytes(ByteArray(4096)) }))
+        val inventory = AppInventory(state.image.sha256, emptyList())
+        stage(ipa()).use { it.save() }
+        stage(ipa(xml.replace("org.hakios.orbit", "org.hakios.luma").toByteArray())).use { it.save() }
+        val files = store.items().sortedBy { it.info!!.id }
+        val items = files.map { file -> store.select(file, true) { false }.copy(plan = inventory.plan(file.info!!)) }
+        fun rejected(list: List<IpaSelection>, id: String) {
+            val failure = assertThrows(IllegalStateException::class.java) { store.serveBatch(InstallBatch(list), state) { false } }
+            assertTrue(failure.message.orEmpty().contains(id))
+            java.io.RandomAccessFile(state.disk, "r").use {
+                it.seek(1536)
+                assertArrayEquals(ByteArray(1024), ByteArray(1024).also(it::readFully))
+            }
+        }
+        val batch = InstallBatch(items)
+        store.serveBatch(batch, state) { false }.use { assertNull(it.actionResult()) }
+        val stale = InstallPlan(state.image.sha256, InstallKind.UPDATE, "old", 3, "2", "1")
+        rejected(listOf(items.first(), items.last().copy(plan = stale)), items.last().id)
+        rejected(items.map { it.copy(plan = it.plan!!.copy(image = "other")) }, items.first().id)
+        stage(ipa(xml.replace("<string>2</string>", "<string>3</string>").toByteArray())).use { it.save() }
+        rejected(items, items.last().id)
+        files.last().file.writeText("invalid")
+        rejected(items, items.last().id)
+        store.remove(files.first())
+        rejected(items, items.first().id)
+    }
+
     @Test fun onlyExplicitTopLevelMetalRequirementsAffectOpening() {
         val key = "<key>UIRequiredDeviceCapabilities</key>"
         fun packageWith(value: String) = ipa(xml.replace("<key>Other</key>", "$key$value<key>Other</key>").toByteArray())

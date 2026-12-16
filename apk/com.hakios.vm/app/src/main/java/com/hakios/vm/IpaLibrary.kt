@@ -2,6 +2,7 @@ package com.hakios.vm
 
 import java.io.DataInputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
 import java.io.RandomAccessFile
@@ -174,7 +175,7 @@ internal class IpaLibrary(private val folder: File) {
         }
     }
 
-    fun serve(selection: IpaSelection, disk: File, cancelled: () -> Boolean): IpaTransfer {
+    private fun checkedFile(selection: IpaSelection, cancelled: () -> Boolean): File {
         val file = target(selection.id)
         check(file.parentFile == folder && file.isFile) { "所选 IPA 已删除，请重新选择。" }
         if (selection.install) {
@@ -184,7 +185,31 @@ internal class IpaLibrary(private val folder: File) {
             check(info.id == selection.id) { "所选 IPA 已变更，请重新选择。" }
             info.checkPlatform()
         }
-        return IpaTransfer.open(disk, file, selection.sha256, selection.takeIf { it.install }, cancelled)
+        return file
+    }
+
+    fun serve(selection: IpaSelection, disk: File, cancelled: () -> Boolean): IpaTransfer =
+        IpaTransfer.open(disk, checkedFile(selection, cancelled), selection.sha256, selection.takeIf { it.install }, cancelled)
+
+    fun serveBatch(batch: InstallBatch, state: QemuState, cancelled: () -> Boolean): IpaTransfer {
+        val image = state.image.sha256
+        val inventory = AppInventory(image, SavedApps.read(state.disk, image, cancelled))
+        val files = batch.items.map { selection ->
+            try {
+                checkNotNull(selection.plan).verify(inventory, selection.id)
+                checkedFile(selection, cancelled)
+            } catch (e: InterruptedIOException) {
+                throw e
+            } catch (e: IOException) {
+                throw IllegalStateException("${selection.id} · 无法读取 IPA，请重新导入。", e)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalStateException("${selection.id} · ${e.message}", e)
+            } catch (e: IllegalStateException) {
+                throw IllegalStateException("${selection.id} · ${e.message}", e)
+            }
+        }
+        state.image.checkUnchanged()
+        return IpaTransfer.openBatch(state.disk, files, batch, cancelled)
     }
 
     private fun stageSelected(store: IpaLibrary, selected: IpaSelection): Pending {

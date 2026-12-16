@@ -44,12 +44,17 @@ internal data class InstallPlan(val image: String, val kind: InstallKind, val co
     fun verify(state: QemuState, id: String, cancelled: () -> Boolean) {
         check(image == state.image.sha256) { "系统镜像已更换，请重新选择应用。" }
         val apps = SavedApps.read(state.disk, image, cancelled)
-        val current = AppInventory(image, apps).find(id)
+        verify(AppInventory(image, apps), id)
+        state.image.checkUnchanged()
+    }
+
+    fun verify(inventory: AppInventory, id: String) {
+        check(inventory.image == image) { "系统镜像已更换，请重新选择应用。" }
+        val current = inventory.find(id)
         check(current?.container == container && (current == null ||
             current.generation == generation && current.info.release == release && current.info.build == build)) {
             "iOS 存档或已安装应用已变更，请重新核对版本。"
         }
-        state.image.checkUnchanged()
     }
 }
 
@@ -67,5 +72,21 @@ internal class AppInventory(val image: String, val apps: List<SavedApp>, val sto
         val saved = find(local.id)
         return InstallPlan(image, InstallKind.forPackage(local, saved?.info), saved?.container,
             saved?.generation ?: 0, saved?.info?.release, saved?.info?.build)
+    }
+}
+
+internal class InstallBatch(selected: List<IpaSelection>) : AppAction {
+    val items = selected.toList()
+
+    init {
+        require(items.size in 2..LIMIT) { "一次可批量安装 2 到 $LIMIT 个应用。" }
+        require(items.map { it.id.lowercase() }.distinct().size == items.size) { "应用标识符重复。" }
+        require(items.all { it.install && !it.openAfterInstall && it.plan != null &&
+            !it.id.startsWith("com.apple.", ignoreCase = true) }) { "批量安装只接受已确认的用户应用。" }
+        require(items.all { it.plan?.image == items.first().plan?.image }) { "所选应用的系统镜像不同。" }
+    }
+
+    companion object {
+        const val LIMIT = 16
     }
 }
