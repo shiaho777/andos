@@ -22,9 +22,30 @@ internal fun verifyBoardPipelines(lines: Sequence<String>) {
 }
 
 internal class MetalBoardTest(val kvm: Boolean, widgets: Boolean, val luma: File? = null,
-                              val onPauseChanged: ((Boolean, Process, MetalVm) -> Unit)? = null) {
+                              val onPauseChanged: ((Boolean, Process, MetalVm) -> Unit)? = null,
+                              processors: Int = Runtime.getRuntime().availableProcessors(),
+                              cap: Int = BuildConfig.GUEST_CPU_CAP) {
     val slowClock = (widgets || luma != null) && !kvm
+    val tcgMetalCpus = when {
+        kvm -> null
+        !slowClock && minOf(processors, cap) >= 4 -> 4
+        else -> 2
+    }
     val arguments = if (slowClock) listOf("-fw_cfg", "name=opt/hakios/tcg-widget-clock,string=1") else emptyList()
+
+    fun verifyTcgBoot(lines: Sequence<String>): String {
+        val cpus = checkNotNull(tcgMetalCpus)
+        var running = false
+        var registered = 0
+        var timeouts = 0
+        for (line in lines) {
+            if ("GenericARMPE: $cpus of $cpus processors are running" in line) running = true
+            if ("]) <Notice>: extension checked in as alive" in line) registered++
+            if ("]) <Notice>: killing extension hanging on launch" in line) timeouts++
+        }
+        check(running) { "XNU 未确认启动全部 $cpus 个 TCG 虚拟 CPU，请检查 guest.log。" }
+        return "TCG desktop cpus=$cpus extensionCheckIns=$registered extensionTimeouts=$timeouts"
+    }
 }
 
 internal class MetalStartup(private val test: MetalBoardTest? = null) {

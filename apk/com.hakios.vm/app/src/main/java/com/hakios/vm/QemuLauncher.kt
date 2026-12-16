@@ -298,7 +298,12 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 scratch.resolve("luma.bin").also { require(it.isFile) }
             } else null
             val test = MetalBoardTest(kvmStatus() == null, widgets, fixture, onPauseChanged)
-            runIos(state, mode, 60f, onStatus, {}, onScanout, action, boardTest = test)
+            val result = runIos(state, mode, 60f, onStatus, {}, onScanout, action, boardTest = test)
+            if (!test.kvm && mode == RenderMode.METAL && result == "已保存 iOS 数据") {
+                val serial = context.cacheDir.resolve("qemu/guest.log")
+                Log.i("HakiOSMetal", serial.useLines { test.verifyTcgBoot(it) })
+            }
+            result
         }
 
     private fun runIos(state: QemuState, mode: RenderMode, refreshRate: Float?, onStatus: (SessionStatus) -> Unit,
@@ -403,7 +408,12 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         val mappedDiskBytes = systemDiskMappingBytes(systemImageBytes, Os.sysconf(OsConstants._SC_PAGESIZE))
         val mappedDisk = mapSystemDisk && mappedDiskBytes > 0
         val cpuCap = if (metal != null) minOf(4, BuildConfig.GUEST_CPU_CAP) else BuildConfig.GUEST_CPU_CAP
-        val cpus = if (!ios) 1 else if (kvm) Runtime.getRuntime().availableProcessors().coerceIn(2, cpuCap) else 2
+        val cpus = when {
+            !ios -> 1
+            kvm -> Runtime.getRuntime().availableProcessors().coerceIn(2, cpuCap)
+            metal != null -> checkNotNull(boardTest?.tcgMetalCpus)
+            else -> 2
+        }
         val machine = if (mappedDisk || metal != null) "virt,gic-version=3,nvdimm=on" else "virt,gic-version=3"
         val memory = when {
             metal != null -> "${RAM_MIB}M,slots=${if (mappedDisk) 3 else 2},maxmem=12288M"

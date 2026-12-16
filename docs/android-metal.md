@@ -430,6 +430,29 @@ Metal 桌面启动镜像为 `backboardd` 设置 `CA_DISABLE_DIRTY_REGIONS=1`，�
 
 在 Apple M4 Pro 的 API 35 ARM64 Android 模拟器上，双核 TCG 运行 iOS 16.5 约 215 秒后进入桌面。`springboard` 测试收到 35 帧，临时数据盘保存了 11,092 个条目，客体返回 `apk-state: saved`。测试未重新挂载数据盘验证恢复。
 
+### 常速 TCG 下的扩展启动
+
+[Android 桌面测试](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/MetalStartup.kt)在没有 KVM 时使用 TCG。常速 Metal 测试在 Android 报告至少 4 个可用处理器、构建参数 `hakiosGuestCpuCap` 至少为 4 时使用 4 个虚拟 CPU，其他情况使用 2 个。要在同一设备上复测双核，可以给 Gradle 构建命令加上 `-PhakiosGuestCpuCap=2`。这个参数也会限制该构建的 KVM 核数。慢速时钟测试和软件渲染恢复测试继续使用双核 TCG。日常启动仍要求 KVM，CPU 选择规则不变。
+
+TCG 的 Metal 桌面测试成功保存后，会在串口日志中核对 XNU 的 `GenericARMPE` 记录，确认所有请求的 CPU 均已运行。运行[安装并打开 Orbit](android-install.md#安装到-ios)后，用下面的命令查看首次启动和重启的结果。
+
+```sh
+adb logcat -d -s HakiOSMetal:I | grep 'TCG desktop cpus=' | tail -2
+```
+
+`extensionCheckIns` 和 `extensionTimeouts` 分别统计 launchd 记录的注册成功和启动超时次数。每次启动独立计数，同一个扩展重试时可能产生多条记录。扩展超时后可以重新注册，测试退出时也可能有扩展仍在启动。要判断天气和日历是否实际显示内容，请运行下方的 `widgets` 像素测试。
+
+在 Apple M4 Pro 的 API 35 ARM64 模拟器上，用同一份 iOS 16.5 系统盘、SpringBoard 启动镜像、QEMU 和 Vulkan 库测试 Orbit 2.1。每轮从新数据盘开始。下表按首次启动到保存期间的串口记录统计，桌面启动耗时取 Android 端的 `systemShellDidFinishLaunching`。
+
+| 虚拟 CPU | 桌面启动耗时 | 注册成功次数 | 超时次数 | 天气首次注册前超时 | 日历首次注册前超时 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 双核基线 | 173.9 秒 | 33 | 12 | 2 | 1 |
+| 四核第一轮 | 196.8 秒 | 34 | 2 | 0 | 0 |
+| 四核第二轮 | 197.2 秒 | 35 | 3 | 0 | 0 |
+| 四核第三轮 | 198.5 秒 | 35 | 2 | 0 | 0 |
+
+这三轮四核测试中，桌面启动慢了约 23 至 25 秒，扩展超时次数减少。首次启动时图书和新闻扩展仍会超时，后来都重新注册成功。三轮均通过安装、打开、触控、保存和重启后的注册检查。重启期间分别记录到 2、0、5 次超时，双核基线为 5 次。重启测试确认应用注册和桌面后就退出，未等所有扩展完成。样本中的扩展启动顺序和总次数不同，不能据此推算其他设备的超时率或 KVM 性能。
+
 ### 无 KVM 时的桌面测试时钟
 
 双核 TCG 同时启动多个扩展时，iOS 的 launchd 可能在约 5 秒后终止尚未完成注册的扩展，日志中会出现 `killing extension hanging on launch`。Android 的 `-e metal widgets` 和 `-e metal luma` 测试在没有 KVM 时使用慢速客体时钟，给扩展和前台应用留出足够的模拟执行时间。[安装并打开 Orbit 的测试](android-install.md#安装到-ios)和重启核对注册均使用常速时钟。超时和保存检查仍按 Android 时钟执行。普通启动、默认的 `springboard` 测试、计算自检、KVM 和 HVF 均保持原来的时钟。

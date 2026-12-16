@@ -95,13 +95,36 @@ class MetalMemoryTest {
         assertEquals(1, args.count { it == "name=opt/hakios/reims,string=2" })
     }
 
+    @Test fun normalClockTcgDesktopUsesFourCpusWhenAvailable() {
+        for (processors in listOf(1, 2, 3, 4, 8)) for (cap in listOf(2, 3, 4, 8)) {
+            val test = MetalBoardTest(false, false, processors = processors, cap = cap)
+            assertEquals(if (processors >= 4 && cap >= 4) 4 else 2, test.tcgMetalCpus)
+            assertTrue(test.arguments.isEmpty())
+        }
+        assertNull(MetalBoardTest(true, false, processors = 8, cap = 8).tcgMetalCpus)
+    }
+
+    @Test fun tcgBootConfirmsRunningCoresAndCountsLaunchdEvents() {
+        val test = MetalBoardTest(false, false, processors = 4, cap = 4)
+        val boot = "GenericARMPE: 4 of 4 processors are running"
+        val registered = "com.apple.xpc.launchd|time (pid/26/calendar [42]) <Notice>: extension checked in as alive"
+        val expired = "com.apple.xpc.launchd|time (pid/26/news [43]) <Notice>: killing extension hanging on launch"
+        val lines = sequenceOf("other message$boot", registered, expired, "com.apple.xpc.launchd|time (pid/26/other output",
+            "calendar [45]) <Notice>: extension checked in as alive", "killing extension hanging on launch")
+        assertEquals("TCG desktop cpus=4 extensionCheckIns=2 extensionTimeouts=1", test.verifyTcgBoot(lines))
+        for (line in listOf("", boot.replace("4 of 4", "3 of 4"), boot.replace("4 of 4", "2 of 2"))) {
+            assertThrows(IllegalStateException::class.java) { test.verifyTcgBoot(sequenceOf(line)) }
+        }
+    }
+
     @Test fun tcgWidgetAndLumaTestsRequestASlowerClock() {
         val boot = "cmdline: rd=md0 apk_boot=1 hk_reims=2\r\n"
         val clock = "TCG widget clock: timebase 625000000 Hz\r\n"
         for (kvm in listOf(true, false)) {
             for ((widgets, luma) in listOf(true to null, false to null, false to java.io.File("luma.bin"))) {
-                val test = MetalBoardTest(kvm, widgets, luma)
+                val test = MetalBoardTest(kvm, widgets, luma, processors = 8, cap = 8)
                 val scaled = (widgets || luma != null) && !kvm
+                if (scaled) assertEquals(2, test.tcgMetalCpus)
                 val flags = listOf("-fw_cfg", "name=opt/hakios/tcg-widget-clock,string=1")
                 assertEquals(if (scaled) flags else emptyList(), test.arguments)
                 val startup = MetalStartup(test)
