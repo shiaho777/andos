@@ -166,6 +166,15 @@ class IpaActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (AppShortcut.peek() != null) {
+            if (allowTransfer && job == null && dialog == null && export == null && documentTarget == null) {
+                finish()
+                return
+            }
+            AppShortcut.take()
+            message("请先完成当前操作，再点击桌面快捷方式。", true)
+            return
+        }
         if (job != null || dialog != null || export != null) return
         if (showingInstalled) return installed()
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return refresh()
@@ -734,6 +743,11 @@ class IpaActivity : Activity() {
                 }, row(4))
             }
             card.addView(action("下次启动时打开", true) { selectApp(AppOperation.OPEN) }, row(10))
+            card.addView(action("添加到 Android 桌面") {
+                runCatching { AppShortcut.pin(this, app) }
+                    .onSuccess { message(it) }
+                    .onFailure { message(it.message ?: "无法添加快捷方式，请检查桌面设置。", true) }
+            }, row(6))
             card.addView(action("导出文档") { exportDocuments(app) }, row(6))
             card.addView(action("导入文档") { chooseDocuments(app) }, row(6))
             if (storage?.get(app)?.data != null) {

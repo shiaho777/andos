@@ -184,6 +184,27 @@ internal fun Instrumentation.verifyLauncherChecks() {
                 simulate(AlertDialog.BUTTON_NEUTRAL, RenderMode.METAL, true, GuestCpu.TCG_WIDGETS)
                 simulate(AlertDialog.BUTTON_NEUTRAL, RenderMode.METAL)
             }
+            val shortcutApp = SavedApp(IpaInfo("org.hakios.sample", "样例", "2.4", "16.0", "6"),
+                "b".repeat(64), 3, "container")
+            val shortcutChoices = mutableListOf<Pair<RenderMode, GuestCpu>>()
+            runOnMainSync {
+                val shortcut = AppShortcut.describe(activity, shortcutApp, 128)
+                check(shortcut.shortLabel == "样例" && shortcut.id == AppShortcut.key(shortcutApp))
+                val tap = checkNotNull(shortcut.intent)
+                check(tap.component?.className == AppShortcutActivity::class.java.name && tap.action == Intent.ACTION_VIEW)
+                check(tap.getStringExtra(Intent.EXTRA_SHORTCUT_ID) == shortcut.id && tap.extras?.size() == 1)
+                check(!activity.packageManager.getActivityInfo(checkNotNull(tap.component), 0).exported)
+                AppShortcut.enqueue(shortcut.id)
+                check(AppShortcut.peek() == shortcut.id && AppShortcut.take() == shortcut.id && AppShortcut.take() == null)
+                val dialog = activity.showBootChoice(false, RenderMode.GPU, null, shortcutApp.info) { mode, cpu ->
+                    shortcutChoices.add(mode to cpu)
+                }
+                val text = dialog.findViewById<android.widget.TextView>(android.R.id.message).text.toString()
+                check(shortcutApp.info.id in text && shortcutApp.info.versionText in text && "TCG" !in text)
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            }
+            waitForIdleSync()
+            check(shortcutChoices == listOf(RenderMode.GPU to GuestCpu.KVM))
             fun metalApp(tcgBoot: Boolean, normal: RenderMode, button: Int, expected: RenderMode?, slow: Boolean = false) {
                 val choices = mutableListOf<Pair<RenderMode, GuestCpu>>()
                 runOnMainSync {

@@ -29,7 +29,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-internal fun Activity.showBootChoice(tcg: Boolean, normal: RenderMode, metalApp: String?,
+internal fun Activity.showBootChoice(tcg: Boolean, normal: RenderMode, metalApp: String?, shortcut: IpaInfo? = null,
                                      launch: (RenderMode, GuestCpu) -> Unit): AlertDialog {
     val metal = BuildConfig.METAL_BOARD
     val cpu = if (tcg) GuestCpu.TCG else GuestCpu.KVM
@@ -38,6 +38,9 @@ internal fun Activity.showBootChoice(tcg: Boolean, normal: RenderMode, metalApp:
         text = "仅本次 Metal 启动使用慢速时钟"
     } else null
     val details = buildString {
+        if (shortcut != null) {
+            append("${shortcut.id} · ${shortcut.versionText}\n桌面就绪后将请求打开该应用。\n\n")
+        }
         if (metalApp != null) {
             append("$metalApp 需要 Metal。")
             append(if (metal) "建议选择「Metal 启动」。" else "当前版本不含 Metal 启动镜像，建议换用支持 Metal 的版本。")
@@ -49,12 +52,17 @@ internal fun Activity.showBootChoice(tcg: Boolean, normal: RenderMode, metalApp:
             if (tcg) append("若天气和日历一直空白，可试用慢速时钟。iOS 计时和动画会降至 1/3 速，时间可能不准。")
             append("\n\n")
         } else if (metalApp == null) append("此版本使用软件渲染。\n\n")
-        append("本次将沿用当前镜像的 iOS 数据盘和待办应用操作。退出时请选择「保存并退出」。")
+        if (shortcut != null) append("将使用当前镜像的 iOS 数据盘。退出时请选择「保存并退出」。")
+        else append("本次将沿用当前镜像的 iOS 数据盘和待办应用操作。退出时请选择「保存并退出」。")
     }
     val ordinary = if (normal == RenderMode.SOFTWARE) "软件启动" else "普通启动"
     fun startMetal() = launch(RenderMode.METAL, if (widgets?.isChecked == true) GuestCpu.TCG_WIDGETS else cpu)
     return AlertDialog.Builder(this)
-        .setTitle(if (metalApp != null) "应用需要 Metal" else "使用 TCG 模拟启动 iOS？")
+        .setTitle(when {
+            shortcut != null -> "启动 iOS 并打开「${shortcut.name}」？"
+            metalApp != null -> "应用需要 Metal"
+            else -> "使用 TCG 模拟启动 iOS？"
+        })
         .setMessage(details)
         .apply {
             if (widgets != null) setView(widgets)
@@ -121,6 +129,7 @@ class MainActivity : Activity() {
     private val imageRequest = 101
     private val ipaRequest = 102
     private var ipaToSend: AppAction? = null
+    private var shortcutCheck: InstallRequest? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -213,7 +222,58 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (!running && !importing) refreshReadiness()
+        val shortcut = AppShortcut.take()
+        if (shortcut != null) openShortcut(shortcut)
+        else if (!running && !importing) refreshReadiness()
+    }
+
+    private fun openShortcut(id: String) {
+        if (running || importing || checking || selection != null || bootDialog != null || ipaToSend != null) {
+            val text = if (ipaToSend != null && !running) "已保留待办应用操作，请先完成或取消。" else "请先完成当前操作，再打开桌面快捷方式。"
+            Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+            if (!running && !importing && !checking) refreshReadiness()
+            return
+        }
+        val request = InstallRequest()
+        shortcutCheck = request
+        checking = true
+        setup.status("正在核对桌面快捷方式、系统镜像和最新存档…")
+        updateControls()
+        executor.execute {
+            val result = runCatching {
+                val state = launcher.readiness()
+                check(state.iosIssue == null) { state.iosIssue.orEmpty() }
+                request.checkActive()
+                val app = AppShortcut.resolve(id, launcher.installedApps { request.cancelled })
+                state to app
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                checking = false
+                shortcutCheck = null
+                if (request.cancelled || !started) {
+                    setup.status("已取消打开快捷方式。")
+                    refreshReadiness()
+                    return@runOnUiThread
+                }
+                result.onSuccess { (state, app) ->
+                    readiness = state
+                    setup.status("")
+                    updateControls()
+                    val action = app.request(AppOperation.OPEN)
+                    val normal = state.renderMode(setup.forceSoftware.isChecked)
+                    bootDialog = showBootChoice(state.useTcg, normal, action.metalAppId, app.info) { mode, cpu ->
+                        if (started && !isDestroyed && !isFinishing && !running && !importing && ipaToSend == null) {
+                            ipaToSend = action
+                            boot(true, mode = mode, cpu = cpu)
+                        }
+                    }.apply { setOnDismissListener { bootDialog = null } }
+                }.onFailure {
+                    setup.status(it.message ?: "无法打开快捷方式，请重新选择应用。", true)
+                    refreshReadiness()
+                }
+            }
+        }
     }
 
     private fun refreshReadiness(showDetails: Boolean = false) {
@@ -587,6 +647,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        shortcutCheck?.cancel()
         userspacePanel?.close()
         started = false
         panelDisplay?.pause()
