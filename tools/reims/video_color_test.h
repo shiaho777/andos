@@ -2,7 +2,7 @@
 
 enum { ColorRGB, ColorCodes, ColorSRGB, ColorViews };
 
-enum { ColorWidth = 16, ColorHeight = 8, ColorStride = ColorWidth * ColorHeight * 72, IndirectLanes = 24 };
+enum { ColorWidth = 16, ColorHeight = 8, ColorStride = ColorWidth * ColorHeight * 72, IndirectLanes = 36 };
 
 typedef struct {
     uint32_t surface[2];
@@ -459,6 +459,7 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     for (unsigned slot = 0; slot < Textures; ++slot) {
         [args setArgumentBuffer:arguments offset:slot * stride];
         [args setTexture:images[slot] atIndex:0];
+        [args setTexture:images[(slot + Textures / 2) % Textures] atIndex:1];
         [encoder setTexture:images[slot] atIndex:0];
         [encoder setBuffer:output offset:slot * ColorStride * sizeof(float) atIndex:0];
         [encoder dispatchThreadgroups:MTLSizeMake(ColorWidth / 8, ColorHeight / 4, 1)
@@ -467,6 +468,7 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     [encoder setComputePipelineState:sampling];
     for (unsigned slot = 0; slot < Textures; ++slot) {
         [encoder useResource:images[slot] usage:MTLResourceUsageRead];
+        [encoder useResource:images[(slot + Textures / 2) % Textures] usage:MTLResourceUsageRead];
         [encoder setBuffer:arguments offset:slot * stride atIndex:1];
         [encoder setBuffer:output offset:(Textures * ColorStride + slot * IndirectStride) * sizeof(float) atIndex:0];
         [encoder dispatchThreadgroups:MTLSizeMake(ColorWidth / 8, ColorHeight / 4, 1)
@@ -485,7 +487,11 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
         if (slot >= SrgbStart && !verifySrgbCubic(direct, actual, formats[slot - Views], (slot - SrgbStart) % 2)) return NO;
         for (unsigned i = 0; i < IndirectStride; ++i) {
             unsigned pixel = i / IndirectLanes, lane = i % IndirectLanes;
-            float expected = direct[pixel * 72 + 48 + lane];
+            unsigned source = slot;
+            if (lane >= 24 && ((pixel % ColorWidth + pixel / ColorWidth) & 1) == 0)
+                source = (slot + Textures / 2) % Textures;
+            const float *reference = (const float *)output.contents + source * ColorStride;
+            float expected = reference[pixel * 72 + 48 + lane % 24];
             if (!(fabsf(actual[i] - expected) <= 1.0f / 2048)) {
                 printf("reims: indirect texture %u pixel %u lane %u got %.8g expected %.8g\n",
                        slot, pixel, lane, actual[i], expected);
@@ -499,6 +505,8 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
            (unsigned)(Textures * ColorWidth * ColorHeight * 2), (unsigned)Textures);
     printf("reims: %u argument buffer bicubic gathers matched %u direct textures\n",
            (unsigned)(Textures * ColorWidth * ColorHeight * 4), (unsigned)Textures);
+    printf("reims: %u argument buffer bicubic selections matched %u direct textures\n",
+           (unsigned)(Textures * ColorWidth * ColorHeight * 3), (unsigned)Textures);
     unsigned count = Views * ColorWidth * ColorHeight;
     printf("reims: IOSurface %u YCbCr, code and sRGB textures verified across %u reads, %u nearest, %u linear, %u mixed, %u anisotropic, %u bicubic samples and %u gathers\n",
            Views, count, count, count * 2, count * 4, count * 4, count * 2, count * 4);

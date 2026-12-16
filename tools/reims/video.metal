@@ -61,6 +61,7 @@ kernel void hakios_avc(texture2d<float> image [[texture(0)]],
 
 struct HkVideoArguments {
     texture2d<float> image [[id(0)]];
+    texture2d<float> other [[id(1)]];
 };
 
 kernel void hakios_indirect(constant HkVideoArguments &args [[buffer(1)]],
@@ -69,7 +70,7 @@ kernel void hakios_indirect(constant HkVideoArguments &args [[buffer(1)]],
 {
     auto image = args.image;
     uint2 size = uint2(image.get_width(), image.get_height());
-    uint index = 6 * (position.y * size.x + position.x);
+    uint index = 9 * (position.y * size.x + position.x);
     int2 grid = int2(position.x * 293 + position.y * 31, position.y * 307 + position.x * 13) - int2(321, 241);
     float2 uv = (float2(grid) + float2(127.5f, 128.25f)) / (256.0f * float2(size));
     constexpr sampler cubic(coord::normalized, address::clamp_to_edge, filter::bicubic);
@@ -83,4 +84,8 @@ kernel void hakios_indirect(constant HkVideoArguments &args [[buffer(1)]],
     pixels[index + 3] = image.gather(border, at, int2(1, -1), component::y);
     pixels[index + 4] = image.gather(tiled, at, int2(-1, 1), component::z);
     pixels[index + 5] = image.gather(border, at, int2(-1, -1), component::w);
+    auto selected = ((position.x + position.y) & 1u) ? image : args.other;
+    pixels[index + 6] = selected.sample(cubic, uv, level(0));
+    pixels[index + 7] = selected.sample(tiled, uv, level(2), int2(1, -1));
+    pixels[index + 8] = selected.gather(cubic, at, int2(0), component::x);
 }

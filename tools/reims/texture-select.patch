@@ -1,0 +1,325 @@
+diff --git a/crates/metal2vulkan/src/tests/engine_bicubic.rs b/crates/metal2vulkan/src/tests/engine_bicubic.rs
+--- a/crates/metal2vulkan/src/tests/engine_bicubic.rs
++++ b/crates/metal2vulkan/src/tests/engine_bicubic.rs
+@@ -1321,2 +1321,64 @@
+     );
+ }
++
++#[test]
++fn bicubic_selected_texture_preserves_handle_and_word() {
++    let text = std::fs::read_to_string(engine_dir().join("handles.ll")).expect("handles.ll");
++    let source = "  %15 = load ptr addrspace(1), ptr addrspace(2) %14, align 8, !tbaa !131, !alias.scope !171";
++    let header = "  %first = load ptr addrspace(1), ptr addrspace(2) %14, align 8
++  %odd = icmp eq i32 %5, 8";
++    let typed = "  %other = load ptr addrspace(1), ptr addrspace(2) %14, align 8
++  %15 = select i1 %odd, ptr addrspace(1) %first, ptr addrspace(1) %other";
++    let word = "  %other = load i64, ptr addrspace(2) %14, align 8
++  %bits = ptrtoint ptr addrspace(1) %first to i64
++  %pick = select i1 %odd, i64 %bits, i64 %other
++  %15 = inttoptr i64 %pick to ptr addrspace(1)";
++    let nested = word.replace(
++        "  %15 = inttoptr i64 %pick",
++        "  %third = load i64, ptr addrspace(2) %14, align 8
++  %choice = icmp eq i32 %8, 4
++  %picked = select i1 %choice, i64 %pick, i64 %third
++  %15 = inttoptr i64 %picked",
++    );
++    let text = text.replace(
++        "i64 34901797601020489,",
++        &format!("i64 {},", bicubic_words(1, false, 0)),
++    );
++    assert!(text.contains(source));
++    let profiles = crate::spirv::testing::committed_profiles().expect("profiles");
++    let Some(control) = assemble_module("direct", &text) else {
++        return;
++    };
++    let mixed = text.replace(source, &format!("{header}\n{word}")).replace(
++        "  %20 = fadd fast <4 x float> %19, %17",
++        "  %used = icmp eq i64 %pick, 0
++  %20 = select i1 %used, <4 x float> %19, <4 x float> %17",
++    );
++    let Some(observed) = assemble_module("observed bits", &mixed) else {
++        return;
++    };
++    let mut checked = 0;
++    for (name, selection) in [
++        ("pointer", typed),
++        ("word", word),
++        ("nested", nested.as_str()),
++    ] {
++        let input = text.replace(source, &format!("{header}\n{selection}"));
++        let Some(bc) = assemble_module(name, &input) else {
++            return;
++        };
++        for (stem, p) in &profiles {
++            if compile(&control, "argument_buffer_sample", p).is_err() {
++                continue;
++            }
++            let a = compile(&bc, "argument_buffer_sample", p)
++                .unwrap_or_else(|e| panic!("{name} on {stem}: {e:?}"));
++            link_and_validate(&a, p).unwrap_or_else(|e| panic!("{name} on {stem}: {e}"));
++            if name == "word" {
++                assert!(compile(&observed, "argument_buffer_sample", p).is_err());
++            }
++            checked += 1;
++        }
++    }
++    assert!(checked >= 3);
++}
+diff --git a/crates/metal2vulkan-air/src/canon/mod.rs b/crates/metal2vulkan-air/src/canon/mod.rs
+--- a/crates/metal2vulkan-air/src/canon/mod.rs
++++ b/crates/metal2vulkan-air/src/canon/mod.rs
+@@ -159,4 +159,5 @@
+ mod static_init;
+ mod table_copy;
++mod texture_select;
+ #[cfg(test)]
+ mod tests;
+@@ -665,4 +666,5 @@
+         _ => return Err(invariant("the entry's type is not a function")),
+     };
++    let body = texture_select::restore(body, &parts, m)?;
+     let (forwarded, changed) = forward::forward(body, &parts, &params, m)?;
+     let mut body = if changed {
+diff --git a/crates/metal2vulkan-air/src/canon/texture_select.rs b/crates/metal2vulkan-air/src/canon/texture_select.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/metal2vulkan-air/src/canon/texture_select.rs
+@@ -0,0 +1,165 @@
++use crate::budget::Meter;
++use crate::error::Error;
++use crate::intrinsics::{AirIntrinsic, TexRole};
++use crate::ir::{
++    AddrSpace, Body, Callee, CastOp, Idx, InstId, InstKind, ModuleParts, Type, TypeId, Value,
++};
++
++use super::rewrite::{apply, filled, scoped, BodyEdit};
++
++fn device(parts: &ModuleParts, ty: TypeId) -> bool {
++    matches!(
++        parts.types.get(ty),
++        Some(Type::Ptr {
++            space: AddrSpace::Device
++        })
++    )
++}
++
++fn texture(kind: &InstKind) -> Option<InstId> {
++    let InstKind::Call(call) = kind else {
++        return None;
++    };
++    let Callee::Air {
++        op: AirIntrinsic::Texture(t),
++        ..
++    } = &call.callee
++    else {
++        return None;
++    };
++    match call.args.get(t.layout().index(TexRole::Texture)?)? {
++        Value::Inst(i) => Some(*i),
++        _ => None,
++    }
++}
++
++pub(super) fn restore(body: Body, parts: &ModuleParts, m: &mut Meter) -> Result<Body, Error> {
++    m.tick(body.insts.len() as u32)?;
++    if !body.insts.values().any(|i| {
++        matches!(
++            i.kind,
++            InstKind::Cast {
++                op: CastOp::IntToPtr,
++                ..
++            }
++        ) && device(parts, i.ty)
++    }) {
++        return Ok(body);
++    }
++    let next = scoped(m, |m, held| {
++        let n = body.insts.len();
++        let mut uses = filled(m, held, n, 0u8)?;
++        let mut targets = filled(m, held, n, false)?;
++        for inst in body.insts.values() {
++            m.tick(1)?;
++            inst.kind.for_each_value(|v| {
++                if let Value::Inst(i) = v {
++                    uses[i.index()] = uses[i.index()].saturating_add(1);
++                }
++            });
++            if let Some(i) = texture(&inst.kind) {
++                targets[i.index()] = true;
++            }
++        }
++        let mut convertible = filled(m, held, n, false)?;
++        let mut needed = filled(m, held, n, None)?;
++        let mut edit = None;
++        for b in body.blocks.values() {
++            for id in b.inst_ids() {
++                m.tick(1)?;
++                let Some(inst) = body.insts.get(id) else {
++                    continue;
++                };
++                let single = uses[id.index()] == 1;
++                if let InstKind::Cast {
++                    op: CastOp::IntToPtr,
++                    v: Value::Inst(v),
++                } = inst.kind
++                {
++                    if targets[id.index()]
++                        && device(parts, inst.ty)
++                        && v >= b.start
++                        && convertible[v.index()]
++                        && matches!(
++                            body.insts.get(v).map(|x| &x.kind),
++                            Some(InstKind::Select { .. })
++                        )
++                    {
++                        if edit.is_none() {
++                            edit = Some(BodyEdit::keep_all(&body, m, held)?);
++                        }
++                        if let Some(e) = &mut edit {
++                            e.replace(id, Value::Inst(v));
++                        }
++                        needed[v.index()] = Some(inst.ty);
++                    }
++                    continue;
++                }
++                if !single || !matches!(parts.types.get(inst.ty), Some(Type::Int(64))) {
++                    continue;
++                }
++                convertible[id.index()] = match inst.kind {
++                    InstKind::Load {
++                        volatile: false,
++                        atomic: None,
++                        range: None,
++                        ..
++                    } => true,
++                    InstKind::Cast {
++                        op: CastOp::PtrToInt,
++                        v: Value::Inst(v),
++                    } => v >= b.start && body.insts.get(v).is_some_and(|i| device(parts, i.ty)),
++                    InstKind::Select {
++                        t: Value::Inst(t),
++                        f: Value::Inst(f),
++                        ..
++                    } => {
++                        t >= b.start
++                            && f >= b.start
++                            && convertible[t.index()]
++                            && convertible[f.index()]
++                    }
++                    _ => false,
++                };
++            }
++        }
++        let Some(mut edit) = edit else {
++            return Ok(None);
++        };
++        for (id, inst) in body.insts.iter().rev() {
++            let Some(ty) = needed[id.index()] else {
++                continue;
++            };
++            m.tick(1)?;
++            match inst.kind {
++                InstKind::Cast {
++                    op: CastOp::PtrToInt,
++                    v,
++                } => {
++                    edit.replace(id, v);
++                    continue;
++                }
++                InstKind::Select {
++                    t: Value::Inst(t),
++                    f: Value::Inst(f),
++                    ..
++                } => {
++                    needed[t.index()] = Some(ty);
++                    needed[f.index()] = Some(ty);
++                }
++                _ => {}
++            }
++            let bytes = 4 * std::mem::size_of::<(InstId, TypeId)>();
++            m.charge(bytes)?;
++            *held += bytes;
++            edit.retype.insert(id, ty);
++        }
++        apply(&body, &edit, &|c| c, m).map(Some)
++    })?;
++    if let Some(next) = next {
++        body.release(m);
++        Ok(next)
++    } else {
++        Ok(body)
++    }
++}
+diff --git a/crates/metal2vulkan/src/lower/sampler/mod.rs b/crates/metal2vulkan/src/lower/sampler/mod.rs
+--- a/crates/metal2vulkan/src/lower/sampler/mod.rs
++++ b/crates/metal2vulkan/src/lower/sampler/mod.rs
+@@ -925,4 +925,5 @@
+     /// The texture slots a bicubic sample reads, each with its `PushField::BicubicTexels` field.
+     pub bicubic: BTreeSet<u32>,
++    pub bicubic_handles: BTreeSet<ValueId>,
+     /// The bicubic routines the samples call, by dimension, an extended-range sample's among them.
+     pub bicubic_routines: BTreeSet<bicubic::routines::Routine>,
+diff --git a/crates/metal2vulkan/src/lower/sampler/select.rs b/crates/metal2vulkan/src/lower/sampler/select.rs
+--- a/crates/metal2vulkan/src/lower/sampler/select.rs
++++ b/crates/metal2vulkan/src/lower/sampler/select.rs
+@@ -1490,13 +1490,25 @@
+         } if bicubic.is_some() => {
+             if let ImageRef::Heap { handle, .. } = image {
+-                let Some(Value::Inst(load)) = cx.values.value(handle) else {
+-                    return Err(bicubic_refused());
+-                };
+-                let direct = matches!(
+-                    cx.body.insts.get(load).map(|i| &i.kind),
+-                    Some(InstKind::Load { .. })
+-                );
+-                if !direct || !cx.body.blocks.values().any(|b| b.start <= load && load < at && at < b.end) {
+-                    return Err(bicubic_refused());
++                let block = cx.body.blocks.values().find(|b| b.start <= at && at < b.end)
++                    .ok_or_else(bicubic_refused)?;
++                let mut pending = vec![handle];
++                while let Some(v) = pending.pop() {
++                    let Some(Value::Inst(i)) = cx.values.value(v) else {
++                        return Err(bicubic_refused());
++                    };
++                    if i < block.start || i >= at {
++                        return Err(bicubic_refused());
++                    }
++                    if !cx.families.sampler.bicubic_handles.insert(v) {
++                        continue;
++                    }
++                    match cx.body.insts.get(i).map(|inst| &inst.kind) {
++                        Some(InstKind::Load { .. }) => {}
++                        Some(InstKind::Select { t, f, .. }) => {
++                            pending.push(id(cx, *t)?);
++                            pending.push(id(cx, *f)?);
++                        }
++                        _ => return Err(bicubic_refused()),
++                    }
+                 }
+             }
+diff --git a/crates/metal2vulkan/src/lower/access/handle.rs b/crates/metal2vulkan/src/lower/access/handle.rs
+--- a/crates/metal2vulkan/src/lower/access/handle.rs
++++ b/crates/metal2vulkan/src/lower/access/handle.rs
+@@ -304,5 +304,5 @@
+             }
+             HandleStrategy::Copy { .. } => 2,
+-            HandleStrategy::Select { .. } => 6,
++            HandleStrategy::Select { .. } => 12,
+             HandleStrategy::Load(Element::Handle(_)) => 4,
+             HandleStrategy::Load(Element::Dynamic { .. }) => 40,
+@@ -1216,4 +1216,14 @@
+         HandleStrategy::Select { c, t, f } => {
+             let c = cx.operand(fb, *c)?;
++            if cx.plan.families.sampler.bicubic_handles.contains(&vid) {
++                let id = |op: &HandleOperand| match op {
++                    HandleOperand::Value(v) => cx.texture_ids.get(v).copied(),
++                    _ => None,
++                };
++                let (Some(left), Some(right)) = (id(t), id(f)) else {
++                    return Err(cx.fail("missing resource ID for a selected bicubic texture"));
++                };
++                cx.texture_ids.insert(vid, fb.select(c, left, right)?);
++            }
+             let t = t.emit(cx, fb)?;
+             let f = f.emit(cx, fb)?;

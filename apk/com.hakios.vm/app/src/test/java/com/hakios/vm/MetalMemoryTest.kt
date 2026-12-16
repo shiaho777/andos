@@ -220,6 +220,7 @@ class MetalMemoryTest {
         val srgb = "reims: 2048 RGBA8 and BGRA8 sRGB bicubic samples verified against linear-light reference"
         val indirect = "reims: 38912 argument buffer bicubic samples matched 152 direct textures"
         val gathers = "reims: 77824 argument buffer bicubic gathers matched 152 direct textures"
+        val selections = "reims: 58368 argument buffer bicubic selections matched 152 direct textures"
         val color = "reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed, 73728 anisotropic, 36864 bicubic samples and 73728 gathers"
         val full = "reims: child video-full exited"
         val patched = "reims: IOSurface partial blits, peer pixels and padding verified"
@@ -239,7 +240,7 @@ class MetalMemoryTest {
             "reims: panel swap 2 layers=2 display=1125x2436 completed" +
             "reims: private texture peer update verified 1024 pixels" + rendered + waiting +
             peer + "reims: IOSurface CPU frame 0 and padding verified" +
-            "reims: child video exited" + full + resumed + patched + video + srgb + indirect + gathers + color + avc + samples + vt +
+            "reims: child video exited" + full + resumed + patched + video + srgb + indirect + gathers + selections + color + avc + samples + vt +
             "reims: probe finished"
         assertTrue(MetalMemory.verified(records))
         for (entry in records.filter { it.startsWith("reims: private texture ") }) {
@@ -267,6 +268,9 @@ class MetalMemoryTest {
         assertFalse(MetalMemory.verified(records - gathers))
         assertFalse(MetalMemory.verified(records + gathers))
         assertFalse(MetalMemory.verified(records.map { it.replace("77824 argument", "73728 argument") }))
+        assertFalse(MetalMemory.verified(records - selections))
+        assertFalse(MetalMemory.verified(records + selections))
+        assertFalse(MetalMemory.verified(records.map { it.replace("58368 argument", "38912 argument") }))
         assertFalse(MetalMemory.verified(records - color))
         assertFalse(MetalMemory.verified(records + color))
         assertFalse(MetalMemory.verified(records.map { it.replace("73728 mixed", "36864 mixed") }))
