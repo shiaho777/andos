@@ -246,6 +246,7 @@ head_checksum(const struct head *h)
 
 static int fd = -1;
 static int apk_store;
+static int read_failed;
 static uint8_t *buffer;
 static uint8_t *already;                /* what the slot holds there now, to not write it again */
 static uint64_t skipped_blocks, written_blocks;
@@ -299,6 +300,7 @@ device_read(off_t where, void *data, uint64_t n)
 		ssize_t got = pread(fd, p, (size_t)n, where);
 
 		if (got <= 0) {
+			read_failed = 1;
 			printf("var_store: reading %llu bytes at %lld: %s\n", (unsigned long long)n,
 			    (long long)where, strerror(errno));
 			return 0;
@@ -486,24 +488,49 @@ read_head(int slot, struct head *into)
 	return 1;
 }
 
-/* The newest slot whose header checks out, or -1. */
+static int pass(const struct head *h, int make);
+
 static int
-newest(struct head *out_head)
+verified_slot(struct head *out_head, int *target)
 {
-	int best = -1;
+	struct head heads[SLOTS];
+	int valid[SLOTS], first = -1, empty = -1;
 
+	read_failed = 0;
 	for (int slot = 0; slot < SLOTS; slot++) {
-		struct head h;
-
-		if (!read_head(slot, &h)) {
-			continue;
-		}
-		if (best < 0 || h.generation > out_head->generation) {
-			best = slot;
-			*out_head = h;
+		valid[slot] = read_head(slot, &heads[slot]);
+		if (!valid[slot]) {
+			if (empty < 0) {
+				empty = slot;
+			}
+		} else if (first < 0 || heads[slot].generation > heads[first].generation) {
+			first = slot;
 		}
 	}
-	return best;
+	if (target != NULL) {
+		*target = empty;
+	}
+	if (first < 0) {
+		return -1;
+	}
+	for (int i = 0; i < SLOTS; i++) {
+		int slot = (first + i) % SLOTS;
+		struct head *h = &heads[slot];
+
+		if (!valid[slot] || !pass(h, 0)) {
+			continue;
+		}
+		if (target != NULL) {
+			*target = (slot + 1) % SLOTS;
+		}
+		if (i != 0) {
+			printf("var_store: slot %d is good after all: generation %llu\n", slot,
+			    (unsigned long long)h->generation);
+		}
+		*out_head = *h;
+		return slot;
+	}
+	return -1;
 }
 
 /* ---- packing ---- */
@@ -854,14 +881,17 @@ save(void)
 	static uint8_t block[BLOCK];
 
 	memset(&old, 0, sizeof(old));
-	best = newest(&old);
-	slot = best < 0 ? 0 : (best + 1) % SLOTS;
+	best = verified_slot(&old, &slot);
+	if (read_failed || slot < 0 || old.generation == UINT64_MAX) {
+		printf("var_store: cannot select a safe slot: nothing written\n");
+		return 0;
+	}
 	printf("var_store: saving into slot %d (slot %d holds generation %llu)\n", slot, best,
 	    best < 0 ? 0ULL : (unsigned long long)old.generation);
 
 	/* the slot's header first, so that a save cut short cannot leave an old header over a new archive */
 	memset(block, 0, sizeof(block));
-	if (!device_write(slot_at(slot), block, BLOCK)) {
+	if (!device_write(slot_at(slot), block, BLOCK) || !flush_store()) {
 		return 0;
 	}
 	stream_start(slot, 0);
@@ -1185,34 +1215,14 @@ load(void)
 	int best;
 
 	memset(&h, 0, sizeof(h));
-	best = newest(&h);
+	best = verified_slot(&h, NULL);
 	if (best < 0) {
-		printf("var_store: no store yet: /private/var stays as init made it\n");
+		printf("var_store: no verified store: /private/var stays as init made it\n");
 		return 1;
 	}
 	printf("var_store: slot %d: generation %llu of %llu seconds, %llu entries, %llu bytes\n", best,
 	    (unsigned long long)h.generation, (unsigned long long)h.seconds,
 	    (unsigned long long)h.entries, (unsigned long long)h.bytes);
-	/* read once to prove the checksum, and only then make anything */
-	if (!pass(&h, 0)) {
-		struct head other;
-		int left = -1;
-
-		/* the newest is torn: the one before it, which a save never touches, may still be whole */
-		for (int slot = 0; slot < SLOTS; slot++) {
-			if (slot != best && read_head(slot, &other) && pass(&other, 0)) {
-				left = slot;
-				break;
-			}
-		}
-		if (left < 0) {
-			printf("var_store: nothing good in the store: /private/var stays as init made it\n");
-			return 1;
-		}
-		h = other;
-		printf("var_store: slot %d is good after all: generation %llu\n", left,
-		    (unsigned long long)h.generation);
-	}
 	if (!pass(&h, 1)) {
 		printf("var_store: the archive read differently the second time: what was made stays\n");
 		return 0;

@@ -275,6 +275,31 @@ adb shell am instrument -w -r -e metal bridge-stall com.hakios.vm.test/com.hakio
 
 `bridge-stall` 在 Luma 显示首帧后保存并暂停 iOS。QMP 确认恢复运行后，测试立即冻结通信进程。API 35 ARM64 模拟器的 TCG 测试中，暂停和恢复时的扫描计数均为 531,007。冻结后 QEMU 和宿主仍在运行。约 41 秒后，测试确认三个旧进程都已退出、会话目录已删除，并在恢复对话框选择软件启动。重启后收到 15 帧桌面画面，Luma 的注册和容器保留，存档从第 1 代更新到第 2 代。该测试在存档写入完成后注入故障。
 
+### 保存期间 Metal 通信中断
+
+[客体存档程序](../userland/src/var_store.c)在加载和保存前都按代数从新到旧检查两个槽位。文件头、条目结构和正文 CRC 均通过后，这份存档才会作为保留版本。保存时先清空另一个槽位的文件头并刷盘，再写正文并刷盘，最后写新文件头并刷盘。选择槽位时出现读盘错误、两个有效文件头对应的正文都损坏或代数无法递增时，程序拒绝写入。每次保存会额外读取和校验已有存档，耗时取决于存档大小。
+
+Android 按请求编号核对本次保存结果。连接中断后，如果只收到了上一次保存的应答，恢复对话框会提示本次保存未收到确认。新文件头可能已经写入，重启时以客体校验结果为准。重新构建普通启动镜像和 Metal 运行时才能更新两条启动路径上的存档程序。
+
+在 macOS 仓库根目录运行[模拟磁盘测试](../tools/android/var_store_test.c)，检查两个槽位顺序、写入和刷盘失败、读盘失败、代数上限及连续轮换。
+
+```sh
+work=$(mktemp -d)
+clang -std=c11 -O2 -ffunction-sections -fdata-sections -fno-builtin -Wl,-dead_strip \
+  -Iuserland/src -Iuserland/libmini tools/android/var_store_test.c -o "$work/store_test"
+"$work/store_test"
+```
+
+使用带 `--luma-test` 的两份调试 APK 和系统盘运行[中断测试](../apk/com.hakios.vm/app/src/androidTest/java/com/hakios/vm/MetalSaveCheck.kt)。
+
+```sh
+adb shell am instrument -w -r -e metal save-loss com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+```
+
+测试在临时数据盘中保存第 1 代，暂停 QEMU 后在另一个槽位写入文件头正确、正文 CRC 错误的第 2 代。恢复运行并再次请求保存。测试检测到目标槽位头已清空、正文 2 MiB 处已改写、32 MiB 处尚未改写，并确认请求编号为 2、应答编号仍为 1 后，结束 Metal 通信进程。旧虚拟机退出后再核对上述条件，并将第 1 代文件头块和正文的 SHA-256 与故障前比对。
+
+API 35 ARM64 模拟器上使用 TCG 运行 iOS 16.5 时，客体检测到槽位 1 的正文 CRC 与头部相差一位，改用槽位 0 的第 1 代作为保留版本。中断后以软件渲染重新启动，读取了包含 11,506 个条目的第 1 代存档，恢复了 Luma 注册，应用容器标识不变。桌面显示 16 帧后，客体向槽位 1 写入了可校验的第 2 代。槽位 0 的摘要在中断前后和第 2 代保存后均一致。该测试没有切断物理设备电源，也未在 KVM 真机上复测。
+
 ### 从 Metal 切换到软件渲染
 
 下面的测试也需要 `--luma-test`。它在 Vulkan 宿主退出后使用设备的图形检测结果打开恢复对话框，选择软件渲染，再用同一数据盘和常规 `ios.bin` 启动。若构建时指定了 `-PhakiosGuestGpuRegistry` 且 GLES 自检通过，测试会先勾选单次软件渲染选项。

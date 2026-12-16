@@ -47,7 +47,7 @@ internal class SystemImage(val file: File, progress: ((Long) -> Unit)? = null, c
 internal class LegacyStateFound(val sha256: String) : Exception("发现旧版 iOS 数据盘")
 internal data class LegacyDecision(val sha256: String, val copyData: Boolean)
 
-internal class MetalSessionLost(state: QemuState, cause: MetalDisconnected) : Exception(cause.message, cause) {
+internal class MetalSessionLost(state: QemuState, cause: MetalDisconnected) : Exception(cause.message.orEmpty() + state.saveWarning(), cause) {
     private val image = state.image.sha256
     private val disk = state.disk
     private val original = attributes()
@@ -137,6 +137,15 @@ internal class QemuState(directory: File, val image: SystemImage, decision: Lega
             it.writeLong(java.lang.Long.reverseBytes(request))
         }
         return request
+    }
+
+    fun saveWarning(): String {
+        if (nextSave == 0L) return ""
+        return when (runCatching { saveStatus(nextSave) }.getOrNull()) {
+            SaveStatus.Saved -> ""
+            SaveStatus.Failed -> "最近一次保存失败。"
+            else -> "最近一次保存未收到确认，重启时将校验存档。"
+        }
     }
 
     fun saveStatus(request: Long): SaveStatus = RandomAccessFile(disk, "r").use { file ->

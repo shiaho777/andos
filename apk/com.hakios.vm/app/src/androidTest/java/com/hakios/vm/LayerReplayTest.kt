@@ -60,7 +60,7 @@ class LayerReplayTest : Instrumentation() {
     private data class SurfaceFrame(val desired: Long, val shown: Long, val ready: Long)
     private val isolatedFrames = mutableListOf<IsolatedFrame>()
 
-    private val recoveryChecks = setOf("host-restart", "bridge-restart", "host-fallback", "bridge-stall")
+    private val recoveryChecks = setOf("host-restart", "bridge-restart", "host-fallback", "bridge-stall", "save-loss")
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)

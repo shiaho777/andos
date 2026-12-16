@@ -652,7 +652,7 @@ reims: probe finished
 ## 后续接入的验收顺序
 
 1. 在支持 KVM 的设备上复测 Android 本机自检，验证多队列并发、虚拟机暂停和恢复。
-2. 补齐跨进程资源共享相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属。Android 已有[进程退出后的存档恢复测试](android-metal.md#metal-连接中断后重新启动)和[通信无响应测试](android-metal.md#检测进程存活但通信中断)，还需覆盖宿主仍能应答时的 GPU 队列停顿、保存时中断和真机重启。
+2. 补齐跨进程资源共享相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属。Android 已有[进程退出后的存档恢复测试](android-metal.md#metal-连接中断后重新启动)、[通信无响应测试](android-metal.md#检测进程存活但通信中断)和[写入存档时的中断恢复测试](android-metal.md#保存期间-metal-通信中断)，还需覆盖宿主仍能应答时的 GPU 队列停顿和真机重启。
 3. 测试 IOSurface 的多平面采样、色彩转换和着色器并发访问、长时间跨队列事件等待和 SpringBoard 的连续显示。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
 
 默认构建不向 APK 添加第三方驱动。集成时要分别核对 [HakiOS 的目录许可](../LICENSE)、[reims-vgpu 的许可](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/LICENSE) 和 [iDroid 的 GPU 实现](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/README.md)，保留组件边界和相应的源码及构建说明。

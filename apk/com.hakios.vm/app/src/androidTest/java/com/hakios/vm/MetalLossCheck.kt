@@ -9,9 +9,10 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 internal class MetalLossCheck(mode: String) {
+    val saveCheck = if (mode == "save-loss") MetalSaveCheck() else null
     private val stall = mode == "bridge-stall"
     private val host = mode.startsWith("host-")
-    private val software = stall || mode == "host-fallback"
+    private val software = saveCheck != null || stall || mode == "host-fallback"
     private lateinit var children: List<Process>
     private lateinit var directory: File
     private var interrupted = false
@@ -24,10 +25,14 @@ internal class MetalLossCheck(mode: String) {
     fun capture(bitmap: Bitmap) = bitmap.width == LumaEvidence.width && bitmap.height == LumaEvidence.height &&
         LumaEvidence.visible(0, bitmap::getPixel)
 
-    fun disconnect(paused: Boolean, vm: Process, metal: MetalVm, launcher: QemuLauncher) {
+    fun disconnect(paused: Boolean, vm: Process, metal: MetalVm, launcher: QemuLauncher, scratch: File) {
         if (!paused) {
-            check(stall && children.all { it.isAlive })
-            metal.freeze(false)
+            check(children.all { it.isAlive })
+            if (saveCheck != null) saveCheck.interruptWrite(vm, metal)
+            else {
+                check(stall)
+                metal.freeze(false)
+            }
             interrupted = true
             return
         }
@@ -37,6 +42,11 @@ internal class MetalLossCheck(mode: String) {
         val bridge = directory.resolve("bridge.log").readLines()
         check(bridge.any { it.startsWith("reims event import ") } && bridge.any { it.startsWith("reims vm paused ") })
         check(bridge.none { it.startsWith("reims event released ") })
+        if (saveCheck != null) {
+            saveCheck.prepare(scratch, saved(scratch))
+            launcher.checkpointAndPause()
+            return
+        }
         if (stall) {
             launcher.setPaused(false)
             return
@@ -58,6 +68,7 @@ internal class MetalLossCheck(mode: String) {
         check(interrupted && children.none { it.isAlive } && !directory.exists())
         if (stall) check("长时间无响应" in loss.message.orEmpty())
         else check(loss.message.orEmpty().startsWith(if (host) "Vulkan 宿主提前退出" else "Metal 通信进程提前退出"))
+        saveCheck?.verify(loss)
         val pixels = IntArray(frame.width * frame.height)
         frame.getPixels(pixels, 0, frame.width, 0, 0, frame.width, frame.height)
         LumaEvidence.verifyFrame(0, pixels, null)

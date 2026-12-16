@@ -127,6 +127,28 @@ class QemuStateTest {
         assertEquals(77, disk.readAt(0))
     }
 
+    @Test fun metalLossReportsOnlyTheLastSaveAndRequiresAMatchingReceipt() {
+        val state = QemuState(directory, image())
+        fun detail() = MetalSessionLost(state, MetalDisconnected("bridge")).message
+        fun receipt(id: Long, result: Int) {
+            RandomAccessFile(state.disk, "rw").use {
+                it.seek(QemuState.REPLY_OFFSET)
+                it.writeLong(java.lang.Long.reverseBytes(id))
+                it.writeByte(result)
+            }
+        }
+        assertEquals("bridge", detail())
+        val first = state.requestSave()
+        receipt(first, QemuState.SAVED)
+        assertEquals("bridge", detail())
+        val second = state.requestSave()
+        assertTrue(detail()!!.contains("未收到确认"))
+        receipt(second, QemuState.FAILED)
+        assertTrue(detail()!!.contains("保存失败"))
+        receipt(second, QemuState.SAVED)
+        assertEquals("bridge", detail())
+    }
+
     @Test fun metalRestartUsesOriginalContentsAndResetsTheControlBlock() {
         val state = QemuState(directory, image())
         state.requestSave()

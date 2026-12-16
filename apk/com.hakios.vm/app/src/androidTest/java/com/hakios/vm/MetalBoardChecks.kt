@@ -39,6 +39,7 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
             launcher.prepare()
             bootBoard(false, null, scratch, saved.info.id, recovery = interrupt.recovery, mode = interrupt.selected, launcher = launcher)
             val restored = interrupt.saved(scratch)
+            interrupt.saveCheck?.finish(restored)
             check(restored.generation > saved.generation && restored.container == saved.container)
             Log.i("HakiOSMetal", "Luma restored and saved again, generation ${saved.generation} -> ${restored.generation}")
             return
@@ -81,7 +82,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
     val orbit = if (launchOrbit) OrbitCheck(launcher, targetContext.cacheDir, ipa is SavedAppAction) else null
     val stream = if (luma && interrupt == null) LumaCheck(launcher, targetContext.cacheDir, pause) else null
     val onPause: ((Boolean, Process, MetalVm) -> Unit)? = when {
-        interrupt != null -> { paused, vm, metal -> interrupt.disconnect(paused, vm, metal, launcher) }
+        interrupt != null -> { paused, vm, metal -> interrupt.disconnect(paused, vm, metal, launcher, scratch) }
         pause -> { paused, _, _ -> checkNotNull(stream).pauseChanged(paused) }
         else -> null
     }
