@@ -2,7 +2,7 @@
 
 enum { ColorRGB, ColorCodes, ColorSRGB, ColorViews };
 
-enum { ColorWidth = 16, ColorHeight = 8, ColorStride = ColorWidth * ColorHeight * 56 };
+enum { ColorWidth = 16, ColorHeight = 8, ColorStride = ColorWidth * ColorHeight * 72 };
 
 typedef struct {
     uint32_t surface[2];
@@ -188,6 +188,30 @@ static void colorCubic(ColorLayout layout, unsigned full, unsigned matrix, unsig
     expected[3] = 1;
 }
 
+static void colorGather(ColorLayout layout, unsigned full, unsigned matrix, unsigned view,
+                        int x, int y, float *expected)
+{
+    const int dx[] = {0, 1, 1, 0}, dy[] = {1, 1, 0, 0};
+    const int offsetX[] = {0, 1, -1}, offsetY[] = {0, -1, 1};
+    int left = x - ((x & 3) == 0);
+    int top = y - ((y & 3) == 0);
+    for (int tap = 0; tap < 4; ++tap) {
+        for (int channel = 0; channel < 3; ++channel) {
+            int u = left + dx[tap] + offsetX[channel];
+            int v = top + dy[tap] + offsetY[channel];
+            BOOL outside = (channel == 1 && (u < 0 || u >= ColorWidth)) ||
+                           (channel != 0 && (v < 0 || v >= ColorHeight));
+            if (channel == 2 && layout.dx == 1 && layout.dy == 1) u = (u + ColorWidth) % ColorWidth;
+            int rgb[3];
+            colorTexel(layout, full, matrix, view, MAX(0, MIN(ColorWidth - 1, u)),
+                       MAX(0, MIN(ColorHeight - 1, v)), rgb);
+            expected[channel * 4 + tap] = outside && view != ColorCodes ? 0 :
+                                         (float)rgb[channel] / colorScale(layout, view);
+        }
+        expected[12 + tap] = 1;
+    }
+}
+
 static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, unsigned matrix, unsigned view)
 {
     int scale = colorScale(layout, view);
@@ -195,7 +219,7 @@ static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, 
         for (int x = 0; x < ColorWidth; ++x) {
             int rgb[3];
             colorTexel(layout, full, matrix, view, x, y, rgb);
-            float expected[56];
+            float expected[72];
             for (int i = 0; i < 8; ++i) expected[i] = i % 4 == 3 ? 1 : (float)rgb[i % 4] / scale;
             colorLinear(layout, full, matrix, view, x, y, NO, expected + 8);
             colorLinear(layout, full, matrix, view, x, y, YES, expected + 12);
@@ -208,8 +232,9 @@ static BOOL verifyColor(const float *pixels, ColorLayout layout, unsigned full, 
             for (int i = 0; i < 16; ++i) expected[32 + i] = expected[16 + i];
             colorCubic(layout, full, matrix, view, x, y, NO, expected + 48);
             colorCubic(layout, full, matrix, view, x, y, YES, expected + 52);
-            for (int i = 0; i < 56; ++i) {
-                float tolerance = i >= 48 ? 1.0f / 2048 : (view == ColorCodes ? 0.000002f : 0.0f);
+            colorGather(layout, full, matrix, view, x, y, expected + 56);
+            for (int i = 0; i < 72; ++i) {
+                float tolerance = i >= 48 && i < 56 ? 1.0f / 2048 : (view == ColorCodes ? 0.000002f : 0.0f);
                 if (!(fabsf(*pixels - expected[i]) <= tolerance)) {
                     printf("reims: IOSurface %08x view %u matrix %u at %d,%d component %d expected %.8f got %.8f\n",
                            layout.surface[full], layout.formats[view], matrix, x, y, i, expected[i], *pixels);
@@ -316,7 +341,7 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
                          (slot / (4 * ColorViews)) % 2, (slot / ColorViews) % 4, slot % ColorViews)) return NO;
     }
     unsigned count = Views * ColorWidth * ColorHeight;
-    printf("reims: IOSurface %u YCbCr, code and sRGB textures verified across %u reads, %u nearest, %u linear, %u mixed, %u anisotropic and %u bicubic samples\n",
-           Views, count, count, count * 2, count * 4, count * 4, count * 2);
+    printf("reims: IOSurface %u YCbCr, code and sRGB textures verified across %u reads, %u nearest, %u linear, %u mixed, %u anisotropic, %u bicubic samples and %u gathers\n",
+           Views, count, count, count * 2, count * 4, count * 4, count * 2, count * 4);
     return YES;
 }

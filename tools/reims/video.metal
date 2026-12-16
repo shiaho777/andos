@@ -13,7 +13,7 @@ kernel void hakios_video(texture2d<float> image [[texture(0)]],
     constexpr sampler nearest(coord::normalized, address::clamp_to_edge, filter::nearest);
     constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
     uint2 size = uint2(image.get_width(), image.get_height());
-    uint index = 14 * (position.y * size.x + position.x);
+    uint index = 18 * (position.y * size.x + position.x);
     pixels[index] = image.read(position);
     pixels[index + 1] = image.sample(nearest, (float2(position) + 0.5f) / float2(size), level(0));
     int2 grid = int2(position.x * 293 + position.y * 31, position.y * 307 + position.x * 13) - int2(321, 241);
@@ -43,6 +43,13 @@ kernel void hakios_video(texture2d<float> image [[texture(0)]],
     constexpr sampler tiled(coord::normalized, s_address::repeat, t_address::clamp_to_zero, filter::bicubic);
     pixels[index + 12] = image.sample(cubic, uv, level(0));
     pixels[index + 13] = image.sample(tiled, uv, level(2), int2(1, -1));
+    constexpr sampler wrap(coord::normalized, s_address::repeat, t_address::clamp_to_zero, filter::nearest);
+    float2 phase = float2(position & 3u) + 1019.0f;
+    float2 at = (float2(position) + phase / 2048.0f) / float2(size);
+    pixels[index + 14] = image.gather(edge, at, int2(0), component::x);
+    pixels[index + 15] = image.gather(border, at, int2(1, -1), component::y);
+    pixels[index + 16] = image.gather(wrap, at, int2(-1, 1), component::z);
+    pixels[index + 17] = image.gather(border, at, int2(-1, -1), component::w);
 }
 
 kernel void hakios_avc(texture2d<float> image [[texture(0)]],

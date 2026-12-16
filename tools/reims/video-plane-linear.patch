@@ -103,9 +103,10 @@ diff --git a/crates/metal2vulkan/src/lower/sampler/select.rs b/crates/metal2vulk
 diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulkan/src/lower/texture/planes.rs
 --- a/crates/metal2vulkan/src/lower/texture/planes.rs
 +++ b/crates/metal2vulkan/src/lower/texture/planes.rs
-@@ -32,12 +32,4 @@
+@@ -31,29 +31,4 @@
+ //! word's `floor(65535 v + 1/2) >> 6`, each within far less than half a step of `k / 255` or `k /
  //! 65535` on every device), and the conversion in integers or each code's value correctly rounded.
- //!
+-//!
 -//! **A sample** ([`sampled`]) through a sampler whose filters are both nearest reads Metal's texel
 -//! at the texel the coordinate selects, exactly, as a read does. Any other sample takes the
 -//! device's sample of each plane by the program's sampler, a texel offset moving both planes'
@@ -114,11 +115,11 @@ diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulk
 -//! `PrecisionNote::PlaneSampleConversion` (it filters each plane, where Metal filters its own
 -//! texels, each converted).
 -//!
- //! **A gather** ([`gathered`]) without a comparison reads Metal's texel at each of the four texels
- //! of its footprint, `floor(u w - 1/2)` and the texel after it on each axis moved by any texel
-@@ -45,16 +37,4 @@
- //! each, exactly.
- //!
+-//! **A gather** ([`gathered`]) without a comparison reads Metal's texel at each of the four texels
+-//! of its footprint, `floor(u w - 1/2)` and the texel after it on each axis moved by any texel
+-//! offset, each addressed as a nearest sample's texel is, and hands back the gathered component of
+-//! each, exactly.
+-//!
 -//! **Addressing** (measured, the conformance cases `ycbcr-plane-samples-*`): a texture of codes
 -//! clamps to the edge under a border mode, and a texture whose chroma plane is subsampled under
 -//! every other mode; a sample of either takes each plane's coordinate within its
@@ -130,10 +131,9 @@ diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulk
 -//! ([`converted_bordered`]). A 4:4:4 converted texture honours every other mode too, and a 4:4:4
 -//! texture's mirror modes mirror, where a subsampled one clamps to its edge under both. An
 -//! implicit-level sample's level comes from the derivatives of the coordinate it takes.
--//!
+ //!
  //! **Where a function converts.** The function is lowered for its bindings
- //! (`LoweringInputs::two_plane_slots` at a slot, `LoweringInputs::two_plane_handles` through a
-@@ -302,22 +282,15 @@
+@@ -302,22 +277,15 @@
  }
 
 -/// What a sample of a texture held as its planes reads of its sampler: whether both its filters
@@ -157,7 +157,7 @@ diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulk
 -    pub(crate) sampler: SValue,
  }
 
-@@ -811,204 +784,6 @@
+@@ -811,204 +779,6 @@
              let e = splat(fb, e, 4)?;
              fb.select(e, a, b)
 -        }
@@ -362,7 +362,7 @@ diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulk
 -    fb.composite_construct(fv4, &[red, green, blue, one])
  }
 
-@@ -1116,105 +891,4 @@
+@@ -1116,105 +886,4 @@
  }
 
 -/// One axis of a sample of a texture held as its planes (module docs, **Addressing**): whether
@@ -468,7 +468,18 @@ diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulk
 -
  /// The texel offset of operands `ops` as a `vec2` of `f32`, where they have one.
  fn offset_of(fb: &mut FunctionBuilder<'_>, ops: &ImageOperands) -> BResult<Option<SValue>> {
-@@ -1271,4 +945,15 @@
+@@ -1257,10 +926,4 @@
+ }
+
+-/// A gather (a `vec4` of `f32`) of component `component` of the texture held as its planes
+-/// `planes` at the normalized coordinate `coord` (a `vec2` of `f32`) with operands `ops`, by a
+-/// sampler of `flags` (module docs, **A gather**): the component of Metal's texel ([`texel`]) at
+-/// each of the footprint's four texels, `(i, j + 1)`, `(i + 1, j + 1)`, `(i + 1, j)` and `(i, j)`
+-/// from `i = floor(u w - 1/2)` and the texel offset, each addressed as a nearest sample's texel
+-/// is, or the border colour's past a border edge.
+ pub(crate) fn gathered(
+     fb: &mut FunctionBuilder<'_>,
+@@ -1271,4 +934,15 @@
      flags: SamplerFlags,
  ) -> BResult<SValue> {
 +    four_taps(fb, held, planes, (coord, ops), Some(component), flags)
@@ -484,8 +495,12 @@ diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulk
 +) -> BResult<SValue> {
      let f = f32_ty(fb)?;
      let u = u32_ty(fb)?;
-@@ -1286,46 +971,92 @@
-     // Each axis's two texels, `floor(u n - 1/2)` and the one after, with the offset.
+@@ -1282,50 +956,89 @@
+     let subsampled = held.flag(fb, |f| f.subsampling.halved() != [false, false], |_| true)?;
+     let codes_read = held.flag(fb, reads_codes, |_| true)?;
+-    let half = lanes(fb, f, &[u64::from(0.5f32.to_bits())])?;
+     let one = lanes(fb, f, &[u64::from(1.0f32.to_bits())])?;
+-    // Each axis's two texels, `floor(u n - 1/2)` and the one after, with the offset.
      let [s_axis, t_axis] = flags.axes;
 -    let along =
 -        |fb: &mut FunctionBuilder<'_>, axis: Axis, lane: u32| -> BResult<[(SValue, Flag); 2]> {
@@ -494,17 +509,7 @@ diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulk
 -            let nf = fb.composite_extract(luma_size, &[lane])?;
 -            let class = class(fb, axis, (subsampled, codes_read))?;
 -            let t = fb.binary(BinOp::FMul, c, nf)?;
-+    let along = |fb: &mut FunctionBuilder<'_>,
-+                 axis: Axis,
-+                 lane: u32|
-+     -> BResult<([(SValue, Flag); 2], SValue)> {
-+        let c = fb.composite_extract(coord, &[lane])?;
-+        let n = fb.composite_extract(size, &[lane])?;
-+        let nf = fb.composite_extract(luma_size, &[lane])?;
-+        let class = class(fb, axis, (subsampled, codes_read))?;
-+        let t = fb.binary_no_contraction(BinOp::FMul, c, nf)?;
-+        let (i0, fraction) = if component.is_some() {
-             let t = fb.binary(BinOp::FSub, t, half)?;
+-            let t = fb.binary(BinOp::FSub, t, half)?;
 -            let i0 = fb.glsl(GlslOp::Floor, &[t])?;
 -            let i0 = match offset {
 -                None => i0,
@@ -518,19 +523,25 @@ diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulk
 -                texel_index(fb, (axis, class), i0, (n, nf))?,
 -                texel_index(fb, (axis, class), i1, (n, nf))?,
 -            ])
-+            (fb.glsl(GlslOp::Floor, &[t])?, zero)
-+        } else {
-+            crate::lower::sampler::bicubic::linear_position(fb, t)?
-         };
--    let [s0, s1] = along(fb, s_axis, 0)?;
--    let [t0, t1] = along(fb, t_axis, 1)?;
++    let along = |fb: &mut FunctionBuilder<'_>,
++                 axis: Axis,
++                 lane: u32|
++     -> BResult<([(SValue, Flag); 2], SValue)> {
++        let c = fb.composite_extract(coord, &[lane])?;
++        let n = fb.composite_extract(size, &[lane])?;
++        let nf = fb.composite_extract(luma_size, &[lane])?;
++        let class = class(fb, axis, (subsampled, codes_read))?;
++        let t = fb.binary_no_contraction(BinOp::FMul, c, nf)?;
++        let (i0, fraction) = crate::lower::sampler::bicubic::linear_position(fb, t)?;
 +        let i0 = match offset {
 +            None => i0,
 +            Some(offset) => {
 +                let o = fb.composite_extract(offset, &[lane])?;
 +                fb.binary(BinOp::FAdd, i0, o)?
 +            }
-+        };
+         };
+-    let [s0, s1] = along(fb, s_axis, 0)?;
+-    let [t0, t1] = along(fb, t_axis, 1)?;
 +        let i1 = fb.binary(BinOp::FAdd, i0, one)?;
 +        let a = texel_index(fb, (axis, class), i0, (n, nf))?;
 +        let b = texel_index(fb, (axis, class), i1, (n, nf))?;
@@ -609,7 +620,7 @@ diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulk
 -/// a border edge.
  pub(crate) fn sampled(
      fb: &mut FunctionBuilder<'_>,
-@@ -1334,6 +1065,21 @@
+@@ -1334,6 +1047,21 @@
      (coord, ops): (SValue, ImageOperands),
      flags: SamplerFlags,
 -    native: SValue,
@@ -632,7 +643,7 @@ diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulk
 +) -> BResult<SValue> {
      let f = f32_ty(fb)?;
      let u = u32_ty(fb)?;
-@@ -1343,76 +1089,29 @@
+@@ -1343,76 +1071,29 @@
      let size = fb.query(ImageQuery::SizeLod(zero), planes.luma)?;
      let luma_size = fb.convert(ConvOp::ConvertUToF, size, fv2)?;
 -    let chroma_size = fb.query(ImageQuery::SizeLod(zero), planes.chroma)?;

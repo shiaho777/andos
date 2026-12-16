@@ -24,3 +24,18 @@ diff --git a/crates/metal2vulkan/src/metal/format/planes.rs b/crates/metal2vulka
 +        }
          _ => None,
      }
+diff --git a/crates/metal2vulkan/src/metal/resource_word.rs b/crates/metal2vulkan/src/metal/resource_word.rs
+--- a/crates/metal2vulkan/src/metal/resource_word.rs
++++ b/crates/metal2vulkan/src/metal/resource_word.rs
+@@ -278 +278,10 @@
+-        let unheld = PixelFormat::YCBCR84222P;
++        for pf in [PixelFormat::YCBCR84222P, PixelFormat::YCBCR104222P] {
++            let word = TextureWord::of_ycbcr(pf, d, YCbCrRange::Video, YCbCrMatrix::Bt709)
++                .expect("4:2:2 plane word");
++            assert_eq!(word.0, TextureWord::of(pf, d).expect("a word").0 | 1 << 14);
++            assert_eq!(
++                word.ycbcr_conversion(),
++                Ok(Some((YCbCrRange::Video, YCbCrMatrix::Bt709)))
++            );
++        }
++        let unheld = PixelFormat::YCBCR104222PPACKED;
