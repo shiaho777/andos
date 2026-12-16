@@ -123,16 +123,83 @@ internal class IpaLibrary(private val folder: File) {
             }
         }
 
-        fun save(): Unit = synchronized(lock) {
+        internal fun validate(): File {
             val target = target(info.id)
             check(temp in active && temp.length() == bytes) { "临时文件已失效，请重新选择。" }
             check(if (previous == null) !target.exists() else unchanged(previous)) { "应用包已变更，请重新导入。" }
+            return target
+        }
+
+        internal fun publish() {
+            val target = target(info.id)
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             active.remove(temp)
         }
 
+        fun save(): Unit = locked {
+            validate()
+            publish()
+        }
+
         override fun close() {
             synchronized(lock) { if (active.remove(temp)) temp.delete() }
+        }
+    }
+
+    private val journal = IpaImportJournal(folder)
+
+    private inline fun <T> locked(action: () -> T): T = synchronized(lock) {
+        journal.recover()
+        action()
+    }
+
+    inner class Import internal constructor(val entries: List<Pending>) : AutoCloseable {
+        fun save() {
+            if (entries.size == 1) return entries.single().save()
+            locked {
+                journal.publish(entries.map { it.validate() }) { i -> entries[i].publish() }
+            }
+        }
+
+        override fun close() = entries.forEach { it.close() }
+    }
+
+    fun prepareImport(count: Int, request: InstallRequest, open: (Int) -> InputStream,
+                      fileName: (Int) -> String? = { null },
+                      progress: (Int, Long) -> Unit = { _, _ -> }): Import {
+        require(count in 1..InstallBatch.LIMIT) { "一次最多导入 ${InstallBatch.LIMIT} 个 IPA。" }
+        val entries = mutableListOf<Pending>()
+        val ids = mutableSetOf<String>()
+        try {
+            for (index in 0 until count) {
+                request.checkActive()
+                try {
+                    progress(index, 0)
+                    open(index).use { input ->
+                        entries.add(prepare(input, request) { bytes -> progress(index, bytes) })
+                    }
+                    val id = entries.last().info.id
+                    require(ids.add(id.lowercase())) { "同一批中有多个 $id，请只选一个版本。" }
+                } catch (error: Exception) {
+                    if (count == 1 || error is InterruptedIOException) throw error
+                    val reason = when (error) {
+                        is SecurityException -> "没有文件读取权限。"
+                        is java.util.zip.ZipException -> "文件损坏或压缩格式不受支持。"
+                        is IOException -> "无法读写文件，请检查文件和可用空间。"
+                        is IllegalArgumentException, is IllegalStateException -> error.message
+                        else -> null
+                    }
+                    val name = runCatching { fileName(index) }.getOrNull()?.trim()?.takeIf { text ->
+                        text.length in 1..128 && text.none { it.isISOControl() || it.category == CharCategory.FORMAT }
+                    }?.let { "「$it」" }.orEmpty()
+                    throw IllegalStateException("第 ${index + 1}/$count 项${name}检查失败。${reason ?: "无法读取 IPA。"}未导入任何应用包。", error)
+                }
+            }
+            request.checkActive()
+            return Import(entries.toList())
+        } catch (error: Throwable) {
+            entries.forEach { it.close() }
+            throw error
         }
     }
 
@@ -150,14 +217,14 @@ internal class IpaLibrary(private val folder: File) {
         return attrs.fileKey() == item.key && attrs.size() == item.bytes && attrs.lastModifiedTime().toMillis() == item.modified
     }
 
-    fun items(): List<Item> = synchronized(lock) {
+    fun items(): List<Item> = locked {
         if (!folder.exists()) return emptyList()
         val files = checkNotNull(folder.listFiles()) { "无法读取应用包目录。" }
         files.filter { it.name.endsWith(".part") && it !in active }.forEach { it.delete() }
         files.filter { it.isFile && it.extension == "ipa" }.map(::item).sortedBy { it.info?.name }
     }
 
-    fun remove(item: Item) = synchronized(lock) {
+    fun remove(item: Item) = locked {
         check(unchanged(item) && item.file.delete()) { "应用包已变更或无法删除，请刷新后重试。" }
     }
 
@@ -165,7 +232,7 @@ internal class IpaLibrary(private val folder: File) {
         val info = checkNotNull(item.info)
         if (install) info.checkPlatform()
         require(!install || !info.id.startsWith("com.apple.", ignoreCase = true)) { "不能覆盖系统应用。" }
-        val source = synchronized(lock) {
+        val source = locked {
             check(unchanged(item)) { "应用包已变更，请刷新后重试。" }
             item.file.inputStream()
         }
@@ -176,8 +243,11 @@ internal class IpaLibrary(private val folder: File) {
     }
 
     private fun checkedFile(selection: IpaSelection, cancelled: () -> Boolean): File {
-        val file = target(selection.id)
-        check(file.parentFile == folder && file.isFile) { "所选 IPA 已删除，请重新选择。" }
+        val file = locked {
+            target(selection.id).also {
+                check(it.parentFile == folder && it.isFile) { "所选 IPA 已删除，请重新选择。" }
+            }
+        }
         if (selection.install) {
             val info = inspect(file, null) {
                 if (cancelled() || Thread.currentThread().isInterrupted) throw InterruptedIOException()
@@ -214,7 +284,7 @@ internal class IpaLibrary(private val folder: File) {
 
     private fun stageSelected(store: IpaLibrary, selected: IpaSelection): Pending {
         require(!selected.install)
-        val source = synchronized(lock) {
+        val source = store.locked {
             val saved = store.target(selected.id)
             check(saved.parentFile == store.folder && saved.isFile) { "所选 IPA 已删除，请重新选择。" }
             saved.inputStream()
@@ -233,7 +303,7 @@ internal class IpaLibrary(private val folder: File) {
     }
 
     fun prepare(input: InputStream, request: InstallRequest, progress: (Long) -> Unit = {}): Pending {
-        val temp = synchronized(lock) {
+        val temp = locked {
             check(folder.isDirectory || folder.mkdirs()) { "无法创建应用包目录。" }
             File.createTempFile("ipa-", ".part", folder).also { active.add(it) }
         }
@@ -264,7 +334,7 @@ internal class IpaLibrary(private val folder: File) {
             request.checkActive()
             val bundle = inspect(temp, request)
             request.checkActive()
-            val old = synchronized(lock) { target(bundle.info.id).takeIf { it.exists() }?.let(::item) }
+            val old = locked { target(bundle.info.id).takeIf { it.exists() }?.let(::item) }
             return Pending(temp, bundle, hash.digest().hex(), old)
         } catch (error: Throwable) {
             synchronized(lock) { active.remove(temp) }

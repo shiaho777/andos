@@ -66,6 +66,131 @@ class IpaLibraryTest {
         return store.select(store.items().single()) { false }
     }
 
+    private fun named(id: String) = ipa(xml.replace("org.hakios.orbit", id).toByteArray())
+
+    private fun batch(vararg files: ByteArray) =
+        store.prepareImport(files.size, InstallRequest(), { files[it].inputStream() })
+
+    @Test fun importReviewsAllFilesBeforePublishingAddsAndReplacements() {
+        val original = ipa(binary)
+        val replacement = ipa()
+        val luma = named("org.hakios.luma")
+        savedCopy(original)
+        batch(luma, replacement).use { pending ->
+            assertNull(pending.entries[0].previous)
+            assertEquals("1.0", pending.entries[1].previous?.info?.version)
+            assertArrayEquals(original, store.items().single().file.readBytes())
+            assertEquals(listOf(luma, replacement).map { MessageDigest.getInstance("SHA-256").digest(it).hex() },
+                pending.entries.map { it.sha256 })
+        }
+        assertArrayEquals(original, folder.root.listFiles()!!.single().readBytes())
+        batch(luma, replacement).use { it.save() }
+        val saved = IpaLibrary(folder.root).items().associateBy { it.info!!.id }
+        assertArrayEquals(replacement, saved.getValue("org.hakios.orbit").file.readBytes())
+        assertArrayEquals(luma, saved.getValue("org.hakios.luma").file.readBytes())
+        assertEquals(2, folder.root.listFiles()!!.size)
+    }
+
+    @Test fun invalidLaterFileCancellationOrDuplicateLeavesOnlyTheOriginal() {
+        val original = ipa(binary)
+        savedCopy(original)
+        for (broken in listOf(byteArrayOf(1), named("org.hakios.ORBIT"))) {
+            val failure = assertThrows(IllegalStateException::class.java) { batch(ipa(), broken) }
+            assertTrue(failure.message.orEmpty().contains("2/2"))
+            assertArrayEquals(original, folder.root.listFiles()!!.single().readBytes())
+        }
+        val request = InstallRequest()
+        assertThrows(InterruptedIOException::class.java) {
+            store.prepareImport(2, request, { ipa().inputStream() }) { index, bytes ->
+                if (index == 1 && bytes > 0) request.cancel()
+            }
+        }
+        assertArrayEquals(original, folder.root.listFiles()!!.single().readBytes())
+    }
+
+    @Test fun closedStreamErrorsAndMissingPermissionsDoNotLeakStagedFiles() {
+        for (refused in listOf(true, false)) {
+            val failure = assertThrows(IllegalStateException::class.java) {
+                store.prepareImport(2, InstallRequest(), { index ->
+                    if (index == 0) ipa().inputStream() else {
+                        if (refused) throw SecurityException()
+                        object : java.io.ByteArrayInputStream(named("org.hakios.luma")) {
+                            override fun close() { throw java.io.IOException() }
+                        }
+                    }
+                })
+            }
+            assertTrue(failure.message.orEmpty().contains("2/2"))
+            assertTrue(folder.root.listFiles()!!.isEmpty())
+        }
+    }
+
+    @Test fun staleLastApprovalStopsTheWholeImport() {
+        savedCopy(ipa(binary))
+        val changed = ipa()
+        batch(named("org.hakios.luma"), ipa(binary)).use { pending ->
+            stage(changed).use { it.save() }
+            assertThrows(IllegalStateException::class.java) { pending.save() }
+        }
+        assertArrayEquals(changed, folder.root.listFiles()!!.single().readBytes())
+    }
+
+    @Test fun identifiesFailedFileWithoutTrustingProviderText() {
+        for (name in listOf("Broken.ipa", "a\nb.ipa", "\u202eFake.ipa", null)) {
+            val failure = assertThrows(IllegalStateException::class.java) {
+                store.prepareImport(2, InstallRequest(), { index ->
+                    if (index == 0) ipa().inputStream() else byteArrayOf(1).inputStream()
+                }, fileName = { index ->
+                    assertEquals(1, index)
+                    name
+                })
+            }
+            assertEquals(name == "Broken.ipa", failure.message.orEmpty().contains("「"))
+            assertTrue(folder.root.listFiles()!!.isEmpty())
+        }
+    }
+
+    @Test fun validatesImportCountBeforeOpeningAndAcceptsSixteenDistinctApps() {
+        for (count in listOf(0, 17)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                store.prepareImport(count, InstallRequest(), { error("unexpected open") })
+            }
+        }
+        store.prepareImport(16, InstallRequest(), { named("org.hakios.app$it").inputStream() }).use { it.save() }
+        assertEquals(16, store.items().size)
+    }
+
+    @Test fun writeFailureRollsBackNewAndReplacedArchives() {
+        val old = folder.newFile("old.ipa").apply { writeText("previous") }
+        val targets = listOf(old, folder.root.resolve("new.ipa"), folder.root.resolve("last.ipa"))
+        assertThrows(java.io.IOException::class.java) {
+            IpaImportJournal(folder.root).publish(targets) { index ->
+                if (index == 2) throw java.io.IOException()
+                targets[index].writeText("new")
+            }
+        }
+        assertEquals("previous", folder.root.listFiles()!!.single().readText())
+        assertTrue(old.exists())
+    }
+
+    @Test fun reopeningRestoresAnInterruptedImportButKeepsACommittedOne() {
+        val original = ipa(binary)
+        val replacement = ipa()
+        val luma = named("org.hakios.luma")
+        for (committed in listOf(false, true)) {
+            val backup = folder.newFolder(if (committed) ".imported" else ".importing")
+            backup.resolve("org.hakios.orbit.ipa").writeBytes(original)
+            backup.resolve("org.hakios.luma.ipa.absent").createNewFile()
+            folder.root.resolve("org.hakios.orbit.ipa").writeBytes(replacement)
+            folder.root.resolve("org.hakios.luma.ipa").writeBytes(luma)
+            val saved = IpaLibrary(folder.root).items()
+            assertFalse(backup.exists())
+            assertEquals(if (committed) 2 else 1, saved.size)
+            val orbit = saved.single { it.info?.id == "org.hakios.orbit" }
+            assertArrayEquals(if (committed) replacement else original, orbit.file.readBytes())
+        }
+    }
+
     @Test fun batchPreflightRejectsAChangedPackageOrStalePlanBeforeListening() {
         val state = QemuState(folder.root, SystemImage(folder.newFile("batch.apfs").apply { writeBytes(ByteArray(4096)) }))
         val inventory = AppInventory(state.image.sha256, emptyList())

@@ -13,6 +13,7 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.view.Gravity
 import android.view.View
@@ -67,6 +68,36 @@ internal fun Intent.installBatch(): InstallBatch? {
     return runCatching { InstallBatch(items) }.getOrNull()
 }
 
+@Suppress("DEPRECATION")
+internal fun Intent.ipaUris(): List<Uri> {
+    val limit = InstallBatch.LIMIT
+    val files: List<*> = try {
+        val clip = clipData
+        when {
+            action == Intent.ACTION_SEND_MULTIPLE && hasExtra(Intent.EXTRA_STREAM) ->
+                getParcelableArrayListExtra<android.os.Parcelable>(Intent.EXTRA_STREAM).orEmpty()
+            action == Intent.ACTION_SEND && hasExtra(Intent.EXTRA_STREAM) ->
+                listOfNotNull(getParcelableExtra<android.os.Parcelable>(Intent.EXTRA_STREAM))
+            clip != null -> {
+                require(clip.itemCount <= limit) { "一次最多导入 $limit 个 IPA。" }
+                List(clip.itemCount) { clip.getItemAt(it).uri }
+            }
+            action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE -> emptyList<Uri>()
+            else -> listOfNotNull(data)
+        }
+    } catch (error: RuntimeException) {
+        if (error is IllegalArgumentException) throw error
+        throw IllegalArgumentException("无法读取文件列表，请重新选择。", error)
+    }
+    require(files.size in 1..limit) { "请选择 1 到 $limit 个 IPA 文件。" }
+    val uris = files.map {
+        require(it is Uri && it.scheme == "content" && !it.authority.isNullOrEmpty()) { "请选择可读取的 IPA 文件。" }
+        it
+    }
+    require(uris.distinct().size == uris.size) { "文件重复，请重新选择。" }
+    return uris
+}
+
 class IpaActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val store by lazy { IpaLibrary(File(noBackupFilesDir, "ipa")) }
@@ -85,7 +116,7 @@ class IpaActivity : Activity() {
     private var job: InstallRequest? = null
     private var export: DocumentExport? = null
     private var documentTarget: SavedApp? = null
-    private var review: IpaLibrary.Pending? = null
+    private var review: IpaLibrary.Import? = null
     private var dialog: AlertDialog? = null
     private val allowTransfer by lazy {
         callingActivity == ComponentName(this, MainActivity::class.java) && intent.getBooleanExtra("hasSystem", false)
@@ -102,11 +133,11 @@ class IpaActivity : Activity() {
             if (showingInstalled) refresh() else installed()
         }
         if (allowTransfer) content.addView(switchList, row(14))
-        content.addView(label("导入的应用包保存在 HakiOS 私有目录中。安装的应用随当前 iOS 系统的数据盘保存。"), row(12))
+        content.addView(label("长按文件可多选，一次最多导入 ${InstallBatch.LIMIT} 个 IPA。应用包保存在 HakiOS 私有目录中，已安装应用随 iOS 数据盘保存。"), row(12))
         choose = action("选择 IPA 文件", true) {
             try {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 1)
             } catch (_: ActivityNotFoundException) {
                 message("没有找到系统文件选择器。", true)
             }
@@ -132,21 +163,20 @@ class IpaActivity : Activity() {
         })
     }
 
-    @Suppress("DEPRECATION")
     override fun onResume() {
         super.onResume()
         if (job != null || dialog != null || export != null) return
         if (showingInstalled) return installed()
-        val shared = intent.action == Intent.ACTION_SEND
-        val uri = if (shared) runCatching { intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: intent.clipData?.getItemAt(0)?.uri }.getOrNull() else null
-        if (shared) intent.action = null
+        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return refresh()
+        val shared = runCatching { intent.ipaUris() }
+        intent.action = null
         refresh {
-            if (shared) {
-                if (uri?.scheme != "content") message("请分享一个可读取的 IPA 文件。", true)
-                else show(AlertDialog.Builder(this).setTitle("检查分享的文件？")
+            shared.onFailure { message(it.message ?: "请重新分享 IPA 文件。", true) }.onSuccess { files ->
+                val title = if (files.size == 1) "检查分享的文件？" else "检查分享的 ${files.size} 个文件？"
+                show(AlertDialog.Builder(this).setTitle(title)
                     .setMessage("将读取文件并检查应用信息。确认导入前可以取消。")
                     .setNegativeButton("取消", null)
-                    .setPositiveButton("检查文件") { _, _ -> inspect(uri) })
+                    .setPositiveButton("检查文件") { _, _ -> inspect(files) })
             }
         }
     }
@@ -188,40 +218,70 @@ class IpaActivity : Activity() {
             return
         }
         if (code == 1 && result == RESULT_OK && job == null) {
-            val uri = data?.data
-            if (uri?.scheme == "content") inspect(uri) else message("请从文件选择器选择 IPA。", true)
+            runCatching { requireNotNull(data) { "请重新选择 IPA 文件。" }.ipaUris() }
+                .onSuccess(::inspect).onFailure { message(it.message ?: "请从文件选择器选择 IPA。", true) }
         }
     }
 
-    private fun inspect(uri: Uri) {
+    private fun inspect(files: List<Uri>) {
         runJob("正在读取并校验 IPA…", true, { request ->
             var last = 0L
-            val input = checkNotNull(contentResolver.openInputStream(uri)) { "无法打开文件。" }
-            input.use {
-                store.prepare(it, request) { bytes ->
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - last >= 200) {
-                        last = now
-                        runOnUiThread {
-                            if (job === request && !request.cancelled) message("正在校验 IPA · ${size(bytes)}")
+            store.prepareImport(files.size, request, open = { index ->
+                checkNotNull(contentResolver.openInputStream(files[index])) { "无法打开文件。" }
+            }, fileName = { index ->
+                contentResolver.query(files[index], arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+            }) { index, bytes ->
+                val now = SystemClock.elapsedRealtime()
+                if (bytes == 0L || now - last >= 200) {
+                    last = now
+                    runOnUiThread {
+                        if (job === request && !request.cancelled) {
+                            val position = if (files.size > 1) " ${index + 1}/${files.size}" else ""
+                            message("正在校验 IPA$position · ${size(bytes)}")
                         }
                     }
                 }
             }
         }) { pending ->
             review = pending
-            val old = pending.previous
-            val note = if (old == null) "请仅导入来源可信的应用包。"
-                else "已有同标识的应用包（${old.info?.versionText ?: size(old.bytes)}），确认后会替换本地副本。"
-            val info = pending.info
-            val warning = info.compatibilityNote?.let { "\n\n$it" }.orEmpty()
-            show(AlertDialog.Builder(this).setTitle(if (old == null) "确认导入" else "替换应用包")
-                .setMessage("${info.name}\n${info.id}\n${description(info, pending.bytes)}$warning\n\nSHA-256\n${pending.sha256}\n\n$note")
+            val entries = pending.entries
+            val count = entries.size
+            val replacements = entries.count { it.previous != null }
+            val title = when {
+                count > 1 -> "确认导入 $count 个应用包？"
+                replacements > 0 -> "替换应用包"
+                else -> "确认导入"
+            }
+            val details = buildString {
+                if (count > 1) {
+                    append("新增 ${count - replacements} 个，替换 $replacements 个，共 ${size(entries.sumOf { it.bytes })}。")
+                    append("只保存本地副本，不会改动 iOS 存档。\n\n")
+                }
+                entries.forEachIndexed { index, entry ->
+                    val info = entry.info
+                    val old = entry.previous
+                    if (index != 0) append("\n\n")
+                    if (count > 1) append("${index + 1}. ${if (old == null) "新增" else "替换"} · ")
+                    append("${info.name}\n${info.id}\n${description(info, entry.bytes)}")
+                    if (old != null) append("\n将替换本地副本（${old.info?.versionText ?: size(old.bytes)}）。")
+                    info.compatibilityNote?.let { append("\n\n$it") }
+                    append("\n\nSHA-256\n${entry.sha256}")
+                }
+                append("\n\n请仅导入来源可信的应用包。")
+            }
+            val confirm = when {
+                replacements == 0 -> "导入"
+                count == 1 -> "替换"
+                else -> "导入并替换"
+            }
+            show(AlertDialog.Builder(this).setTitle(title).setMessage(details)
                 .setNegativeButton("取消", null)
-                .setPositiveButton(if (old == null) "导入" else "替换") { _, _ ->
+                .setPositiveButton(confirm) { _, _ ->
                     review = null
                     runJob("正在保存…", false, { pending.use { it.save() } }) {
-                        message("已导入 ${info.name}")
+                        message(if (count == 1) "已导入 ${entries.single().info.name}" else "已导入 $count 个应用包，替换 $replacements 个。")
                         refresh()
                     }
                 })

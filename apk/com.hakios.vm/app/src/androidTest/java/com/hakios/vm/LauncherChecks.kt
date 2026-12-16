@@ -2,6 +2,7 @@ package com.hakios.vm
 
 import android.app.AlertDialog
 import android.app.Instrumentation
+import android.content.ClipData
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
@@ -11,7 +12,26 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 
+private fun verifyIpaInputs() {
+    val a = Uri.parse("content://provider/orbit")
+    val b = Uri.parse("content://provider/luma")
+    val clip = ClipData.newRawUri("Orbit", a).apply { addItem(ClipData.Item(b)) }
+    check(Intent().setData(a).ipaUris() == listOf(a))
+    check(Intent().setData(a).apply { clipData = clip }.ipaUris() == listOf(a, b))
+    check(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, a).ipaUris() == listOf(a))
+    check(Intent(Intent.ACTION_SEND_MULTIPLE).apply { clipData = clip }.ipaUris() == listOf(a, b))
+    fun share(files: List<Uri>) = Intent(Intent.ACTION_SEND_MULTIPLE)
+        .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files)).apply { clipData = clip }
+    check(share(listOf(b, a)).ipaUris() == listOf(b, a))
+    val invalid = listOf(share(emptyList()), share(listOf(a, a)), share(listOf(a, Uri.parse("file:///tmp/luma"))),
+        share(List(17) { Uri.parse("content://provider/$it") }),
+        Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(Intent())),
+        Intent().apply { clipData = ClipData.newPlainText("file", "not a URI") })
+    for (input in invalid) check(runCatching { input.ipaUris() }.exceptionOrNull() is IllegalArgumentException)
+}
+
 internal fun Instrumentation.verifyLauncherChecks() {
+    verifyIpaInputs()
     val context = targetContext
     val ready = LaunchReadiness(true, null, 0x30000, 4096, 16384, "AVF unavailable", GpuReport("Adreno", "GLES 3"))
     check(ready.xnuIssue == null && ready.iosIssue == null)
