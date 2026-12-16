@@ -28,6 +28,15 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+internal fun Activity.showMetalRecovery(loss: MetalSessionLost, restart: (Boolean) -> Unit): AlertDialog =
+    AlertDialog.Builder(this)
+        .setTitle("Metal 连接中断")
+        .setMessage("${loss.message}\n\niOS 已停止。重新启动将使用原数据盘中最近一次有效的存档。未保存的更改可能丢失，应用操作不会自动重试。")
+        .setPositiveButton("重试 Metal") { _, _ -> restart(true) }
+        .setNeutralButton("普通启动") { _, _ -> restart(false) }
+        .setNegativeButton("取消", null)
+        .show()
+
 class MainActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var launcher: QemuLauncher
@@ -50,6 +59,7 @@ class MainActivity : Activity() {
     private val importing get() = request != null
     private var checking = false
     private var userspacePanel: WindowPanel? = null
+    private var recoveryDialog: AlertDialog? = null
     private var readiness: LaunchReadiness? = null
     private val pendingFrame = AtomicReference<Bitmap?>()
     private val frameScheduled = AtomicBoolean(false)
@@ -307,7 +317,8 @@ class MainActivity : Activity() {
     }
 
     private fun boot(ios: Boolean, decision: LegacyDecision? = null,
-                     mode: RenderMode = checkNotNull(readiness).renderMode(setup.forceSoftware.isChecked)) {
+                     mode: RenderMode = checkNotNull(readiness).renderMode(setup.forceSoftware.isChecked),
+                     recovery: MetalSessionLost? = null) {
         input.lastGuestTap = -1
         launcher.prepare()
         running = true
@@ -340,7 +351,7 @@ class MainActivity : Activity() {
             }
         }
         val refreshRate = screen.display?.refreshRate
-        val ipa = if (ios) ipaToSend else null
+        val ipa = if (ios && recovery == null) ipaToSend else null
         executor.execute {
             val result = try {
                 launcher.run(ios, mode, refreshRate, { status ->
@@ -355,7 +366,11 @@ class MainActivity : Activity() {
                 }, { frame ->
                     pendingFrame.set(frame)
                     if (frameScheduled.compareAndSet(false, true)) display.postOnAnimation(renderFrame)
-                }, onScanout, decision, ipa)
+                }, onScanout, decision, ipa, recovery)
+            } catch (loss: MetalSessionLost) {
+                Log.w("HakiOSMetal", "Metal session interrupted", loss)
+                finishRun("Metal 连接中断，iOS 已停止。未保存的更改可能丢失。", recovery = loss)
+                return@execute
             } catch (legacy: LegacyStateFound) {
                 finishRun("请选择如何处理旧版数据盘。", legacy.sha256, mode)
                 return@execute
@@ -448,7 +463,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun finishRun(result: String, legacyImage: String? = null, mode: RenderMode? = null) {
+    private fun finishRun(result: String, legacyImage: String? = null, mode: RenderMode? = null,
+                          recovery: MetalSessionLost? = null) {
         runOnUiThread {
             if (!isDestroyed) {
                 if (showingIos && legacyImage == null) ipaToSend = null
@@ -461,8 +477,16 @@ class MainActivity : Activity() {
                 softwareDisplay = null
                 gpuDisplay?.attach(null)
                 display.setImageDrawable(null)
-                setup.status(result)
-                if (legacyImage == null || isFinishing) {
+                setup.status(result, recovery != null)
+                if (recovery != null && !isFinishing) {
+                    updateControls()
+                    recoveryDialog = showMetalRecovery(recovery) { metal ->
+                        if (isDestroyed || isFinishing || running || importing) return@showMetalRecovery
+                        val normal = readiness?.renderMode(setup.forceSoftware.isChecked) ?: RenderMode.SOFTWARE
+                        boot(true, mode = if (metal) RenderMode.METAL else normal, recovery = recovery)
+                    }
+                    recoveryDialog?.setOnDismissListener { recoveryDialog = null }
+                } else if (legacyImage == null || isFinishing) {
                     refreshReadiness()
                 } else {
                     updateControls()
@@ -497,6 +521,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        recoveryDialog?.dismiss()
         userspacePanel?.close()
         request?.cancel()
         unregisterBack?.invoke()

@@ -247,7 +247,8 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
 
     internal fun run(ios: Boolean, mode: RenderMode, refreshRate: Float?, onStatus: (SessionStatus) -> Unit, onFrame: (Bitmap) -> Unit,
                      onScanout: ((SharedScanout?) -> Unit)? = null, decision: LegacyDecision? = null,
-                     action: AppAction? = null): String = synchronized(runtimeLock) {
+                     action: AppAction? = null, recovery: MetalSessionLost? = null): String = synchronized(runtimeLock) {
+        require(recovery == null || (ios && decision == null && action == null))
         kvmStatus()?.let { return@synchronized "当前 Android 未向本应用提供可用的 KVM 硬件加速，无法启动。\n$it" }
         if (!ios) return@synchronized runGuest(null, false, null, onStatus, onFrame, null)
         if (onScanout == null) return@synchronized "缺少显示输出组件。"
@@ -261,7 +262,8 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         val state = try {
             val image = SystemImage(file, cancelled = cancelled)
             onStatus(SessionStatus(if (decision?.copyData == true) "正在复制旧版用户数据，原盘将保留…" else "正在准备 iOS 数据盘…"))
-            QemuState(context.noBackupFilesDir.resolve("ios"), image, decision, cancelled)
+            val directory = context.noBackupFilesDir.resolve("ios")
+            recovery?.reopen(directory, image, cancelled) ?: QemuState(directory, image, decision, cancelled)
         } catch (error: InterruptedIOException) {
             if (cancelled()) return@synchronized "已停止"
             throw error
@@ -272,13 +274,15 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     }
 
     internal fun testMetalBoard(widgets: Boolean, action: AppAction?, scratch: File, verify: String?, luma: Boolean,
-                                onPauseChanged: ((Boolean) -> Unit)?,
+                                onPauseChanged: ((Boolean, Process, MetalVm) -> Unit)?, recovery: MetalSessionLost?,
                                 onStatus: (SessionStatus) -> Unit, onScanout: (SharedScanout?) -> Unit): String =
         synchronized(runtimeLock) {
             check(BuildConfig.DEBUG && BuildConfig.METAL_BOARD && available())
             val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
             require(scratch.parentFile == context.cacheDir && scratch.name.startsWith("test-board-"))
-            val state = QemuState(scratch, SystemImage(disk, cancelled = { stopped }))
+            require(recovery == null || action == null)
+            val image = SystemImage(disk, cancelled = { stopped })
+            val state = recovery?.reopen(scratch, image) ?: QemuState(scratch, image)
             if (verify != null) {
                 require(action == null && verify.length in 1..200)
                 RandomAccessFile(state.disk, "rw").use {
@@ -319,8 +323,14 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         }
                         null -> null
                     }
-                    return state.withTransfer(transfer) {
-                        runWithSystemDisk(state, mapped, dns.port, mode, refreshRate, onStatus, onFrame, attach, boardTest)
+                    return try {
+                        state.withTransfer(transfer) {
+                            runWithSystemDisk(state, mapped, dns.port, mode, refreshRate, onStatus, onFrame, attach, boardTest)
+                        }
+                    } catch (failure: MetalDisconnected) {
+                        if (stopped) return "已停止"
+                        if (closing) return "Metal 连接中断，无法确认 iOS 数据已保存。"
+                        throw MetalSessionLost(state, failure)
                     }
                 }
                 try {
@@ -345,6 +355,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             if (mode != RenderMode.METAL) return@use launch(null)
             MetalHost.withVm(context, verifySessions = false) { metal ->
                 val result = launch(metal)
+                metal.failure()?.let { throw MetalDisconnected(it) }
                 if (boardTest != null) {
                     if (boardTest.luma != null) {
                         for (name in listOf("host.log", "bridge.log")) {
@@ -504,7 +515,10 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             runCatching { renderer?.close() }
             try {
                 displayThread?.join(1000)
-                if (!vm.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) vm.destroyForcibly()
+                if (!vm.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                    vm.destroyForcibly()
+                    check(vm.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) { "旧虚拟机尚未退出，请稍后重试。" }
+                }
             } finally {
                 if (vm.isAlive) vm.destroyForcibly()
                 synchronized(pendingInput) { pendingInput.clear() }
@@ -711,7 +725,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             val notify = boardTest?.onPauseChanged ?: return
             val status = qmp.command("query-status").getJSONObject("return")
             check(status.getBoolean("running") == !paused && status.getString("status") == if (paused) "paused" else "running")
-            notify(paused)
+            notify(paused, vm, checkNotNull(metal))
         }
         monitorThread = Thread.currentThread()
         try {

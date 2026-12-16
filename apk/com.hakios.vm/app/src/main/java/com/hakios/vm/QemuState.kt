@@ -4,6 +4,7 @@ import java.io.File
 import java.io.InterruptedIOException
 import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 
@@ -45,6 +46,25 @@ internal class SystemImage(val file: File, progress: ((Long) -> Unit)? = null, c
 
 internal class LegacyStateFound(val sha256: String) : Exception("发现旧版 iOS 数据盘")
 internal data class LegacyDecision(val sha256: String, val copyData: Boolean)
+
+internal class MetalSessionLost(state: QemuState, cause: MetalDisconnected) : Exception(cause.message, cause) {
+    private val image = state.image.sha256
+    private val disk = state.disk
+    private val original = attributes()
+
+    private fun attributes() = Files.readAttributes(disk.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+
+    fun reopen(directory: File, system: SystemImage, cancelled: () -> Boolean = { false }): QemuState {
+        check(system.sha256 == image && QemuState.path(directory, image) == disk) { "系统镜像已切换，无法恢复原会话。" }
+        check(disk.isFile) { "找不到原 iOS 数据盘，已取消重启。" }
+        val current = attributes()
+        check(original.isRegularFile && current.isRegularFile && current.size() == QemuState.DISK_BYTES &&
+            current.size() == original.size() && current.fileKey() == original.fileKey() &&
+            current.lastModifiedTime() == original.lastModifiedTime()) { "原 iOS 数据盘已变化，已取消重启。" }
+        if (cancelled()) throw InterruptedIOException()
+        return QemuState(directory, system, cancelled = cancelled)
+    }
+}
 
 internal class QemuState(directory: File, val image: SystemImage, decision: LegacyDecision? = null,
                          cancelled: () -> Boolean = { false }) {

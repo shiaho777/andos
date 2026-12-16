@@ -8,6 +8,7 @@ import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
 internal class UnsupportedMetalDevice(detail: String) : IllegalStateException(detail)
+internal class MetalDisconnected(detail: String) : IllegalStateException(detail)
 
 private const val RELEASED = "gpu-host: device released"
 private const val QUIESCED = "gpu-host: quiesced (clean)"
@@ -55,7 +56,7 @@ internal fun metalBridgeError(lines: Sequence<String>): String {
 }
 
 internal class MetalVm(val directory: File, val memory: MetalMemory, val failure: () -> String?,
-                       val control: MetalBridgeControl) {
+                       val control: MetalBridgeControl, val host: Process, val bridge: Process) {
     fun hasCompletions() = directory.resolve("bridge.log").useLines { lines ->
         lines.any { it.startsWith("reims vm wake=") }
     }
@@ -224,8 +225,8 @@ internal class MetalHost private constructor(
             val control = MetalBridgeControl(bridge.inputStream, bridge.outputStream, ::failure)
             val memory = control.connect()
             memory.checkFiles(directory)
-            val result = action(MetalVm(directory, memory, ::failure, control))
-            failure()?.let { error(it) }
+            val result = action(MetalVm(directory, memory, ::failure, control, host, bridge))
+            failure()?.let { throw MetalDisconnected(it) }
             if (verifySessions) {
                 check(MetalMemory.verifiedSessions(trace.readLines(), log.readLines())) {
                     "Metal 多进程队列、共享事件或资源回收验证失败。"

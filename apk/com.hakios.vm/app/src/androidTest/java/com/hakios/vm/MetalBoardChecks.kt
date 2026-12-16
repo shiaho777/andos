@@ -13,7 +13,7 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 
 internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, install: Boolean, uninstall: Boolean, launchOrbit: Boolean,
-                                             luma: Boolean = false, pause: Boolean = false) {
+                                             luma: Boolean = false, pause: Boolean = false, interrupt: MetalLossCheck? = null) {
     val ipa = ipaId?.let { id ->
         val library = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
         val item = library.items().single { it.info?.id == id }
@@ -31,6 +31,17 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
             context.assets.open("luma.bin").use { source ->
                 scratch.resolve("luma.bin").outputStream().use { source.copyTo(it) }
             }
+        }
+        if (interrupt != null) {
+            val launcher = QemuLauncher(targetContext)
+            bootBoard(false, null, scratch, null, luma = true, interrupt = interrupt, launcher = launcher)
+            val saved = interrupt.saved(scratch)
+            launcher.prepare()
+            bootBoard(false, null, scratch, saved.info.id, recovery = interrupt.recovery, launcher = launcher)
+            val restored = interrupt.saved(scratch)
+            check(restored.generation > saved.generation && restored.container == saved.container)
+            Log.i("HakiOSMetal", "Luma restored and saved again, generation ${saved.generation} -> ${restored.generation}")
+            return
         }
         bootBoard(widgets, ipa, scratch, null, luma = luma, pause = pause)
         if (install) {
@@ -62,13 +73,17 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
 }
 
 private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch: File, verify: String?, launchOrbit: Boolean = false,
-                                      luma: Boolean = false, pause: Boolean = false) {
+                                      luma: Boolean = false, pause: Boolean = false, interrupt: MetalLossCheck? = null,
+                                      recovery: MetalSessionLost? = null, launcher: QemuLauncher = QemuLauncher(targetContext)) {
     val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val activity = startActivitySync(intent) as MainActivity
-    val launcher = QemuLauncher(targetContext)
     val orbit = if (launchOrbit) OrbitCheck(launcher, targetContext.cacheDir, ipa is SavedAppAction) else null
-    val stream = if (luma) LumaCheck(launcher, targetContext.cacheDir, pause) else null
-    val onPause = if (pause) checkNotNull(stream)::pauseChanged else null
+    val stream = if (luma && interrupt == null) LumaCheck(launcher, targetContext.cacheDir, pause) else null
+    val onPause: ((Boolean, Process, MetalVm) -> Unit)? = when {
+        interrupt != null -> interrupt::disconnect
+        pause -> { paused, _, _ -> checkNotNull(stream).pauseChanged(paused) }
+        else -> null
+    }
     val capture = targetContext.cacheDir.resolve("springboard.png")
     capture.delete()
     val ready = AtomicBoolean()
@@ -90,7 +105,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
         }
     }
     try {
-        val result = launcher.testMetalBoard(widgets, ipa, scratch, verify, luma, onPause, { status ->
+        val result = launcher.testMetalBoard(widgets, ipa, scratch, verify, luma, onPause, recovery, { status ->
             Log.i("HakiOSMetal", status.text)
             if (status.phase == SessionPhase.READY) ready.set(true)
         }) { frame ->
@@ -102,6 +117,13 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
                         super.setImageBitmap(bitmap)
                         if (bitmap == null || snapshot != null) return
                         frames++
+                        if (interrupt != null) {
+                            if (ready.get() && interrupt.capture(bitmap)) {
+                                snapshot = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                launcher.checkpointAndPause()
+                            }
+                            return
+                        }
                         if (stream != null) {
                             if (stream.observe(bitmap, frame)) snapshot = bitmap.copy(Bitmap.Config.ARGB_8888, false)
                             return
@@ -170,6 +192,10 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
                 "未确认小组件服务正常绘制，请检查 guest.log 和系统盘中的 RenderBox 着色器。"
             }
         }
+    } catch (loss: MetalSessionLost) {
+        if (interrupt == null) throw loss
+        runOnMainSync { output?.pause() }
+        interrupt.retry(this, activity, loss, checkNotNull(snapshot))
     } finally {
         timeout.interrupt()
         runOnMainSync {

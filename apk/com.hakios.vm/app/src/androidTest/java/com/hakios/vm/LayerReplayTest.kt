@@ -72,7 +72,10 @@ class LayerReplayTest : Instrumentation() {
         launcherChecks = arguments?.getString("launcher") == "true"
         immersiveChecks = arguments?.getString("immersive") == "true"
         softwareChecks = arguments?.getString("software") == "true"
-        metalChecks = arguments?.getString("metal")?.also { require(it in listOf("true", "unsupported", "cache", "guest", "springboard", "widgets", "luma", "luma-pause")) }
+        metalChecks = arguments?.getString("metal")?.also {
+            require(it in listOf("true", "unsupported", "cache", "guest", "springboard", "widgets",
+                "luma", "luma-pause", "host-restart", "bridge-restart"))
+        }
         ipaId = arguments?.getString("ipa")?.also { require(metalChecks == "springboard" || metalChecks == "widgets") }
         installIpa = arguments?.getString("installIpa") == "true"
         if (installIpa) require(ipaId != null)
@@ -119,6 +122,7 @@ class LayerReplayTest : Instrumentation() {
                 softwareChecks -> "verifySoftwareScanout"
                 metalChecks == "luma" -> "verifyMetalLuma"
                 metalChecks == "luma-pause" -> "verifyMetalLumaPause"
+                metalChecks == "host-restart" || metalChecks == "bridge-restart" -> "verifyMetalRecovery"
                 metalChecks == "springboard" -> "verifyMetalBoard"
                 metalChecks == "widgets" -> "verifyMetalWidgets"
                 metalChecks == "cache" -> "verifyMetalCache"
@@ -156,7 +160,7 @@ class LayerReplayTest : Instrumentation() {
                     results.forEach { (app, summary) -> android.util.Log.i("HakiOSUserspace", "${app.title} · $summary") }
                     check(!targetContext.noBackupFilesDir.resolve("userspace-probe").exists())
                 }
-                launcherChecks -> verifyLauncherChecks(targetContext)
+                launcherChecks -> verifyLauncherChecks()
                 immersiveChecks -> verifyImmersive()
                 softwareChecks -> verifySoftwareScanout()
                 metalChecks == "unsupported" -> {
@@ -166,6 +170,8 @@ class LayerReplayTest : Instrumentation() {
                 }
                 metalChecks == "luma" || metalChecks == "luma-pause" ->
                     verifyMetalBoard(false, null, false, false, false, luma = true, pause = metalChecks == "luma-pause")
+                metalChecks == "host-restart" || metalChecks == "bridge-restart" ->
+                    verifyMetalBoard(false, null, false, false, false, luma = true, interrupt = MetalLossCheck(metalChecks == "host-restart"))
                 metalChecks == "springboard" || metalChecks == "widgets" ->
                     verifyMetalBoard(metalChecks == "widgets", ipaId, installIpa, uninstallIpa, launchOrbit)
                 metalChecks == "guest" -> repeat(2) {
@@ -193,6 +199,7 @@ class LayerReplayTest : Instrumentation() {
                 installIpa -> "IPA installation, save and registration after restart passed"
                 metalChecks == "luma" -> "Luma NSXPC six-frame Metal display and save passed"
                 metalChecks == "luma-pause" -> "Luma NSXPC pause, checkpoint, resume and six-frame display passed"
+                metalChecks == "host-restart" || metalChecks == "bridge-restart" -> "Metal $metalChecks cleanup, checkpoint restore and new desktop passed"
                 metalChecks == "springboard" -> "SpringBoard Metal display and save passed"
                 metalChecks == "widgets" -> "SpringBoard Weather, Calendar and save passed"
                 metalChecks == "guest" -> "iOS Metal queue, Vulkan readback and restart passed"

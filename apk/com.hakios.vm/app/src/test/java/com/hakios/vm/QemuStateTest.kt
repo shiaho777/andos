@@ -126,4 +126,55 @@ class QemuStateTest {
         assertThrows(IllegalStateException::class.java) { QemuState(directory, image) }
         assertEquals(77, disk.readAt(0))
     }
+
+    @Test fun metalRestartUsesOriginalContentsAndResetsTheControlBlock() {
+        val state = QemuState(directory, image())
+        state.requestSave()
+        RandomAccessFile(state.disk, "rw").use {
+            it.seek(4096)
+            it.write(71)
+            it.seek(diskSize - 1)
+            it.write(29)
+        }
+        val loss = MetalSessionLost(state, MetalDisconnected("host"))
+        assertThrows(InterruptedIOException::class.java) { loss.reopen(directory, SystemImage(file)) { true } }
+        assertEquals(1, state.disk.readAt(QemuState.REQUEST_OFFSET))
+        val next = loss.reopen(directory, SystemImage(file))
+        assertEquals(state.disk, next.disk)
+        assertEquals(0, next.disk.readAt(QemuState.REQUEST_OFFSET))
+        assertEquals(71, next.disk.readAt(4096))
+        assertEquals(29, next.disk.readAt(diskSize - 1))
+        assertNull(next.app)
+    }
+
+    @Test fun metalRestartRejectsDifferentImageOrMissingDiskWithoutCreatingFiles() {
+        val state = QemuState(directory, image())
+        val loss = MetalSessionLost(state, MetalDisconnected("bridge"))
+        val other = image(1)
+        assertThrows(IllegalStateException::class.java) { loss.reopen(directory, other) }
+        assertFalse(QemuState.path(directory, other.sha256).exists())
+        val original = image()
+        assertTrue(state.disk.delete())
+        assertThrows(IllegalStateException::class.java) { loss.reopen(directory, original) }
+        assertFalse(state.disk.exists())
+    }
+
+    @Test fun metalRestartRejectsReplacedOrChangedDiskBeforeResettingCommands() {
+        val state = QemuState(directory, image())
+        val loss = MetalSessionLost(state, MetalDisconnected("bridge"))
+        val modified = Files.getLastModifiedTime(state.disk.toPath())
+        val replacement = File(directory, "replacement")
+        RandomAccessFile(replacement, "rw").use {
+            it.setLength(diskSize)
+            it.write(33)
+        }
+        Files.setLastModifiedTime(replacement.toPath(), modified)
+        Files.move(replacement.toPath(), state.disk.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        assertThrows(IllegalStateException::class.java) { loss.reopen(directory, state.image) }
+        assertEquals(33, state.disk.readAt(0))
+        val changed = MetalSessionLost(state, MetalDisconnected("host"))
+        Files.setLastModifiedTime(state.disk.toPath(), java.nio.file.attribute.FileTime.fromMillis(modified.toMillis() + 60000))
+        assertThrows(IllegalStateException::class.java) { changed.reopen(directory, state.image) }
+        assertEquals(33, state.disk.readAt(0))
+    }
 }

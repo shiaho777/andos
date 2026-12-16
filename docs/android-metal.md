@@ -217,6 +217,39 @@ API 35 ARM64 模拟器上，TCG 运行 iOS 16.5 时得到以下记录。用通�
 
 两次恢复后均成功切换场景，六帧显示和五次纹理回读通过。这些计数只反映通信主线程的行为，未测量整机功耗或 KVM 真机表现。
 
+### Metal 连接中断后重新启动
+
+运行 iOS 时，如果 Vulkan 宿主或 Metal 通信进程提前退出，启动器会结束旧虚拟机，释放共享内存，清理本次会话的临时目录。回到 Android 界面后可选「重试 Metal」「普通启动」或「取消」。普通启动沿用设备检测结果和软件渲染设置。重启需要用户点选，之前的 IPA 传输、安装、打开和卸载请求都不会重放。
+
+两种启动方式都会重新计算系统镜像的 SHA-256，并在重置命令区前核对原数据盘的路径、文件标识、大小和修改时间。如果镜像已切换、数据盘缺失或发生变化，本次重启会取消。iOS 重新引导后从数据盘读取最近一次有效的存档。内存中的应用状态、GPU 资源和未保存的更改会丢失。没有有效存档时，iOS 按首次启动处理。
+
+使用带 `--luma-test` 的两份调试 APK 验证两种中断。每条命令单独运行，分别完成两次 iOS 引导。
+
+```sh
+adb shell am instrument -w -r -e metal host-restart com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb shell am instrument -w -r -e metal bridge-restart com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+```
+
+[中断测试](../apk/com.hakios.vm/app/src/androidTest/java/com/hakios/vm/MetalLossCheck.kt)使用临时数据盘。第一次启动时安装 Luma，显示第一帧并保存暂停。在共享事件仍由两个进程使用时，测试结束自己启动的 Vulkan 宿主或通信进程。它检查 QEMU、通信进程和宿主均已退出，旧目录已移除，然后点选恢复对话框中的「重试 Metal」。
+
+第二次启动使用常规 Metal 桌面镜像，核对 iOS 返回的 `apk-install: restored org.hakios.luma`、桌面画面和保存结果。测试检查没有重新传输 IPA，Luma 的应用容器标识保持不变，存档代数增加。用以下命令保留最近一次测试的两次启动记录。
+
+```sh
+adb exec-out run-as com.hakios.vm cat cache/before-loss.png > before-loss.png
+adb exec-out run-as com.hakios.vm cat cache/before-loss.log > before-loss.log
+adb exec-out run-as com.hakios.vm cat cache/springboard.png > recovered.png
+adb exec-out run-as com.hakios.vm cat cache/qemu/guest.log > recovered.log
+```
+
+在 API 35 ARM64 模拟器上，使用同一对 APK、同一份 iOS 16.5 系统镜像和两份独立的临时数据盘复测。两次都在 QEMU 仍存活时确认目标进程已退出。Vulkan 宿主处理了退出请求并返回 0，因此判断中断时还要看它是否在客体运行期间退出。
+
+| 中断的进程 | 退出码 | 重启后收到的桌面帧数 | Luma 注册 | 存档代数 |
+| --- | ---: | ---: | --- | --- |
+| Vulkan 宿主 | 0 | 84 | 已恢复 | 1 → 2 |
+| Metal 通信进程 | 143 | 90 | 已恢复 | 1 → 2 |
+
+两次测试均使用 TCG。恢复对话框的三个按钮另由 `-e launcher true` 检查。上述完整重启使用「重试 Metal」，没有验证普通启动的整段恢复流程、存档写入中断或 KVM 真机。
+
 ### 天气和日历小组件
 
 系统盘包含小组件扩展和 `chronod`，精简启动镜像可能缺少相应的 launchd 配置。[构建脚本](../userland/build-disk-boot.sh)在 Metal 桌面镜像中补齐缺失的 `chronod`、`weatherd` 和 `maild` 按需任务。首次启动时系统还会枚举邮件等扩展，缺少 `maild` 会导致邮件扩展退出。脚本保留已有任务，沿用原来的优先级调整。普通启动和计算自检不添加这些任务。

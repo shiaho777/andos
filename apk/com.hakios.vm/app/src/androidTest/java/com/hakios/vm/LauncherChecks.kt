@@ -1,7 +1,9 @@
 package com.hakios.vm
 
-import android.content.Context
+import android.app.AlertDialog
+import android.app.Instrumentation
 import android.content.ContextWrapper
+import android.content.Intent
 import android.net.Uri
 import java.io.File
 import java.io.RandomAccessFile
@@ -9,7 +11,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 
-internal fun verifyLauncherChecks(context: Context) {
+internal fun Instrumentation.verifyLauncherChecks() {
+    val context = targetContext
     val ready = LaunchReadiness(true, null, 0x30000, 4096, 16384, "AVF unavailable", GpuReport("Adreno", "GLES 3"))
     check(ready.xnuIssue == null && ready.iosIssue == null)
     check(ready.copy(runtimeAvailable = false).xnuIssue != null)
@@ -84,6 +87,8 @@ internal fun verifyLauncherChecks(context: Context) {
         check(firstImage.legacyName == secondImage.legacyName)
         val second = QemuState(disks, secondImage)
         check(first.disk != second.disk)
+        val loss = MetalSessionLost(first, MetalDisconnected("测试连接已关闭。"))
+        check(runCatching { loss.reopen(disks, secondImage) }.exceptionOrNull() is IllegalStateException)
         fun readData(state: QemuState) = RandomAccessFile(state.disk, "r").use {
             it.seek(4096)
             it.readUnsignedByte()
@@ -91,7 +96,24 @@ internal fun verifyLauncherChecks(context: Context) {
         check(readData(second) == 0)
         source.writeBytes(headerFixture)
         launcher.importSystemImage(uri)
-        check(readData(QemuState(disks, SystemImage(installed))) == 37)
+        check(readData(loss.reopen(disks, SystemImage(installed))) == 37)
+        val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = startActivitySync(intent)
+        try {
+            for ((button, expected) in listOf(AlertDialog.BUTTON_NEGATIVE to null,
+                AlertDialog.BUTTON_NEUTRAL to false, AlertDialog.BUTTON_POSITIVE to true)) {
+                val choices = mutableListOf<Boolean>()
+                runOnMainSync {
+                    val dialog = activity.showMetalRecovery(loss) { choices.add(it) }
+                    dialog.getButton(button).performClick()
+                }
+                waitForIdleSync()
+                check(choices == listOfNotNull(expected))
+            }
+            android.util.Log.i("HakiOSReplay", "Verified Metal recovery cancellation, normal boot and Metal retry choices")
+        } finally {
+            runOnMainSync { activity.finish() }
+        }
     } finally {
         directory.deleteRecursively()
     }
