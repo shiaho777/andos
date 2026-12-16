@@ -40,6 +40,7 @@ static void require(bool ok, const char *reason)
 struct Link {
     int socketFd = -1;
     int regionFd = -1;
+    pid_t hostPid = -1;
     uint64_t regionSize = 0;
     uint64_t client = 0, key = 0;
     Bytes answer;
@@ -63,6 +64,7 @@ struct Link {
         ucred peer{};
         socklen_t size = sizeof(peer);
         require(getsockopt(socketFd, SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 && peer.uid == getuid(), "host UID");
+        hostPid = peer.pid;
         if (attach) {
             linkabi::Request request{};
             request.magic = linkabi::kMagic;

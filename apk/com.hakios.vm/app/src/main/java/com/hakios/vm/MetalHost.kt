@@ -2,6 +2,8 @@ package com.hakios.vm
 
 import android.content.Context
 import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import java.io.File
 import java.nio.file.Files
@@ -99,6 +101,7 @@ internal class MetalHost private constructor(
     val socket = directory.resolve("gpu.sock")
     private val log = directory.resolve("host.log")
     private val host = start("libhakios_metal_host.so", log, socket.absolutePath)
+    private var hostPid: Int? = null
     private var ready = false
     private val abandoned = mutableSetOf<String>()
 
@@ -109,6 +112,7 @@ internal class MetalHost private constructor(
                 if (arguments.lastOrNull() == "--vm") {
                     redirectError(output)
                     environment()["HAKIOS_REIMS_PAUSE"] = "1"
+                    environment()["HAKIOS_REIMS_WATCH"] = "1"
                 } else {
                     redirectErrorStream(true)
                     redirectOutput(output)
@@ -180,13 +184,28 @@ internal class MetalHost private constructor(
         }
     }
 
-    private fun stop(child: Process, seconds: Long = 3): Int? {
+    private fun stop(child: Process, seconds: Long = 3, pid: Int? = null): Int? {
         if (!child.isAlive) return child.exitValue()
         child.destroy()
         try {
             if (child.waitFor(seconds, TimeUnit.SECONDS)) return child.exitValue()
             child.destroyForcibly()
-            child.waitFor(1, TimeUnit.SECONDS)
+            if (!child.waitFor(1, TimeUnit.SECONDS) && pid != null) {
+                val name = if (child === host) "libhakios_metal_host.so" else "libhakios_metal_check.so"
+                val proc = File("/proc/$pid")
+                val owned = runCatching {
+                    val parent = proc.resolve("status").useLines { lines ->
+                        lines.first { it.startsWith("PPid:") }.substringAfter(':').trim().toInt()
+                    }
+                    parent == Os.getpid() && Files.isSameFile(proc.resolve("cwd").toPath(), directory.toPath()) &&
+                        Files.isSameFile(proc.resolve("exe").toPath(), libraries.resolve(name).toPath())
+                }.getOrDefault(false)
+                if (owned && child.isAlive) {
+                    Log.w("HakiOSMetal", "Stopping unresponsive $name pid=$pid")
+                    runCatching { Os.kill(pid, OsConstants.SIGKILL) }
+                    child.waitFor(2, TimeUnit.SECONDS)
+                }
+            }
         } catch (interrupted: InterruptedException) {
             child.destroyForcibly()
             Thread.currentThread().interrupt()
@@ -195,7 +214,7 @@ internal class MetalHost private constructor(
     }
 
     override fun close() {
-        val status = stop(host, 10)
+        val status = stop(host, 10, hostPid)
         log.useLines { lines ->
             val trace = lines.filterNot { it.contains("rt-diag") }
             if (!ready) {
@@ -221,9 +240,10 @@ internal class MetalHost private constructor(
             !bridge.isAlive -> trace.useLines { metalBridgeError(it) }
             else -> null
         }
+        val control = MetalBridgeControl(bridge.inputStream, bridge.outputStream, ::failure)
         try {
-            val control = MetalBridgeControl(bridge.inputStream, bridge.outputStream, ::failure)
             val memory = control.connect()
+            hostPid = control.hostPid
             memory.checkFiles(directory)
             val result = action(MetalVm(directory, memory, ::failure, control, host, bridge))
             failure()?.let { throw MetalDisconnected(it) }
@@ -234,7 +254,8 @@ internal class MetalHost private constructor(
             }
             return result
         } finally {
-            stop(bridge)
+            stop(bridge, pid = control.bridgePid)
+            check(!bridge.isAlive) { "旧 Metal 通信进程尚未退出，请稍后重试。" }
             trace.useLines { lines ->
                 lines.forEachIndexed { index, line ->
                     if (line.startsWith("reims rpc failure=") || line.startsWith("HakiOS Metal check failed:"))
@@ -262,9 +283,15 @@ internal class MetalHost private constructor(
             try {
                 val cache = context.codeCacheDir.resolve("hakios-metal-v3")
                 val libraries = File(context.applicationInfo.nativeLibraryDir)
-                return MetalHost(directory, libraries, nativeVm, cache).use { session ->
-                    session.awaitReady()
-                    action(session)
+                val session = MetalHost(directory, libraries, nativeVm, cache)
+                try {
+                    return session.use {
+                        it.awaitReady()
+                        action(it)
+                    }
+                } catch (failure: MetalDisconnected) {
+                    check(!session.host.isAlive) { "旧 Vulkan 宿主尚未退出，请稍后重试。" }
+                    throw failure
                 }
             } finally {
                 directory.deleteRecursively()

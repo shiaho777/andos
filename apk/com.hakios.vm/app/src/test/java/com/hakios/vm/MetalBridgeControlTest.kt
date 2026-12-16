@@ -1,6 +1,8 @@
 package com.hakios.vm
 
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -41,6 +43,71 @@ class MetalBridgeControlTest {
         control.connect()
         control.setPaused(true)
         assertThrows(IllegalStateException::class.java) { control.setPaused(false) }
+    }
+
+    @Test fun watchRequiresPauseAndDistinctChildIdentities() {
+        for (suffix in listOf(" watch=2,3", " pause=1 watch=0,2", " pause=1 watch=3,3",
+            " pause=1 watch=3,1", " pause=1 watch=2", " pause=1 watch=3,4,5", " pause=1 watch=2,-5")) {
+            assertThrows(IllegalArgumentException::class.java) { bridge("$ready$suffix\n").connect() }
+        }
+        for (suffix in listOf("", " pause=1")) {
+            val control = bridge("$ready$suffix\n")
+            control.connect()
+            control.poll()
+            assertNull(control.hostPid)
+        }
+        assertEquals(0, commands.size())
+    }
+
+    @Test fun watchDoesNotBlockOrAccumulateRequestsAndSuspendsDuringPause() {
+        val control = bridge("$ready pause=1 watch=2,3\nHHPRH")
+        control.connect()
+        assertEquals(2, control.hostPid)
+        assertEquals(3, control.bridgePid)
+        val start = System.nanoTime()
+        control.poll(start)
+        control.poll(start)
+        control.poll(start + TimeUnit.SECONDS.toNanos(4))
+        assertEquals("H", commands.toString())
+        control.poll(start + TimeUnit.SECONDS.toNanos(5))
+        control.setPaused(true)
+        control.poll(start + TimeUnit.HOURS.toNanos(1))
+        assertEquals("HHP", commands.toString())
+        control.setPaused(false)
+        control.poll()
+        control.poll()
+        assertEquals("HHPRH", commands.toString())
+    }
+
+    @Test fun clockCannotExpireAnAlreadyBufferedReply() {
+        val control = bridge("$ready pause=1 watch=2,3\nH")
+        control.connect()
+        val start = System.nanoTime()
+        control.poll(start)
+        control.poll(start + TimeUnit.MINUTES.toNanos(2))
+        assertEquals("H", commands.toString())
+    }
+
+    @Test fun stalledAndBrokenChannelsTriggerSessionRecovery() {
+        val control = MetalBridgeControl("$ready pause=1 watch=2,3\n".byteInputStream(), commands) { null }
+        control.connect()
+        val start = System.nanoTime()
+        control.poll(start)
+        repeat(35) { control.poll(start + TimeUnit.SECONDS.toNanos(it.toLong())) }
+        assertEquals("H", commands.toString())
+        val failure = assertThrows(MetalDisconnected::class.java) { control.poll(start + TimeUnit.SECONDS.toNanos(35)) }
+        assertTrue("无响应" in failure.message.orEmpty())
+        val invalid = bridge("$ready pause=1 watch=2,3\nP")
+        invalid.connect()
+        invalid.poll()
+        assertThrows(MetalDisconnected::class.java) { invalid.poll() }
+        val closed = object : ByteArrayOutputStream() {
+            override fun write(b: Int) = throw IOException("closed")
+        }
+        val broken = MetalBridgeControl("$ready pause=1 watch=2,3\n".byteInputStream(), closed) { null }
+        broken.connect()
+        assertThrows(MetalDisconnected::class.java) { broken.poll() }
+        assertThrows(MetalDisconnected::class.java) { broken.setPaused(true) }
     }
 
     @Test fun rejectsBadHandshakeBeforeSendingCommands() {

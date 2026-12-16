@@ -505,6 +505,8 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             }
             monitor(ios, vm, qmp, serial, errors, screenshot, fallbackDisplay, state, renderer,
                 sharedRam, onStatus, onFrame, onScanout, metal, accelerator.uppercase(), boardTest)
+        } catch (error: MetalDisconnected) {
+            throw error
         } catch (error: SystemDiskMappingUnavailable) {
             throw error
         } catch (error: Exception) {
@@ -602,6 +604,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
             ram.unlink()
             qmp.command("cont")
             while (!stopped && vm.isAlive && metal.failure() == null) {
+                metal.control.poll()
                 if (serial.isFile) {
                     val text = serial.readText()
                     if ("=== init: done ===" in text || "panic(" in text) break
@@ -734,7 +737,10 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 (ready || pausedAt != null || panicAt != null || SystemClock.elapsedRealtime() < deadline)) {
                 val now = SystemClock.elapsedRealtime()
                 if (panicAt?.let { now - it >= 3000 } == true) break
-                if (metal != null) metal.failure()?.let { return it }
+                if (metal != null) {
+                    metal.failure()?.let { return it }
+                    metal.control.poll()
+                }
                 if (ipaPending && state?.ipa?.status == IpaTransfer.Status.RECEIVED) {
                     ipaPending = false
                     onStatus(SessionStatus(if (appSession == null) "iOS 已接收并校验 IPA，正在启动桌面…"

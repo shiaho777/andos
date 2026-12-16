@@ -90,9 +90,15 @@ static int runVm(const char *socket)
     close(control);
     box->hello = {HK_REIMS_MAGIC, HK_REIMS_VERSION, link.regionSize};
     const bool controlled = getenv("HAKIOS_REIMS_PAUSE") != nullptr;
-    printf("reims vm ready %llu %u %llu %llu %llu%s\n", HK_REIMS_NATIVE_PA, HK_REIMS_NATIVE_SIZE,
+    const bool watch = controlled && getenv("HAKIOS_REIMS_WATCH");
+    printf("reims vm ready %llu %u %llu %llu %llu%s", HK_REIMS_NATIVE_PA, HK_REIMS_NATIVE_SIZE,
            HK_REIMS_DATA_PA + HK_REIMS_FIRST_BLOCK, static_cast<unsigned long long>(link.regionSize - HK_REIMS_FIRST_BLOCK),
            HK_REIMS_FIRST_BLOCK, controlled ? " pause=1" : "");
+    if (watch) printf(" watch=%d,%d", link.hostPid, getpid());
+    puts("");
+    auto probe = [&] {
+        return watch && link.method(kRgfxAccelMethodFeatures, {}, 3).out[2] == kRgfxSelectorMap;
+    };
     unsigned long long scans = 0;
     for (;;) {
         ++scans;
@@ -127,8 +133,8 @@ static int runVm(const char *socket)
             slot.message = message;
             __atomic_store_n(&slot.reply, next, __ATOMIC_RELEASE);
         }
-        if (!idle) continue;
-        if (controlled) require(waitForVmWork(STDIN_FILENO, STDOUT_FILENO, scans), "VM pause channel");
-        else usleep(500);
+        if (controlled && (watch || idle))
+            require(waitForVmWork(STDIN_FILENO, STDOUT_FILENO, scans, idle, probe), "VM control channel");
+        else if (idle) usleep(500);
     }
 }

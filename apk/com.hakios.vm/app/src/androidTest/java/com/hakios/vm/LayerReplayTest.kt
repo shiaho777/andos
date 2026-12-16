@@ -60,7 +60,7 @@ class LayerReplayTest : Instrumentation() {
     private data class SurfaceFrame(val desired: Long, val shown: Long, val ready: Long)
     private val isolatedFrames = mutableListOf<IsolatedFrame>()
 
-    private val recoveryChecks = setOf("host-restart", "bridge-restart", "host-fallback")
+    private val recoveryChecks = setOf("host-restart", "bridge-restart", "host-fallback", "bridge-stall")
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -76,7 +76,7 @@ class LayerReplayTest : Instrumentation() {
         softwareChecks = arguments?.getString("software") == "true"
         metalChecks = arguments?.getString("metal")?.also {
             require(it in listOf("true", "unsupported", "cache", "guest", "springboard", "widgets",
-                "luma", "luma-pause") || it in recoveryChecks)
+                "luma", "luma-pause", "stalls") || it in recoveryChecks)
         }
         ipaId = arguments?.getString("ipa")?.also { require(metalChecks == "springboard" || metalChecks == "widgets") }
         installIpa = arguments?.getString("installIpa") == "true"
@@ -124,6 +124,7 @@ class LayerReplayTest : Instrumentation() {
                 softwareChecks -> "verifySoftwareScanout"
                 metalChecks == "luma" -> "verifyMetalLuma"
                 metalChecks == "luma-pause" -> "verifyMetalLumaPause"
+                metalChecks == "stalls" -> "verifyMetalStalls"
                 metalChecks in recoveryChecks -> "verifyMetalRecovery"
                 metalChecks == "springboard" -> "verifyMetalBoard"
                 metalChecks == "widgets" -> "verifyMetalWidgets"
@@ -172,9 +173,10 @@ class LayerReplayTest : Instrumentation() {
                 }
                 metalChecks == "luma" || metalChecks == "luma-pause" ->
                     verifyMetalBoard(false, null, false, false, false, luma = true, pause = metalChecks == "luma-pause")
+                metalChecks == "stalls" -> verifyMetalStalls()
                 metalChecks in recoveryChecks ->
                     verifyMetalBoard(false, null, false, false, false, luma = true, interrupt =
-                        MetalLossCheck(host = metalChecks != "bridge-restart", software = metalChecks == "host-fallback"))
+                        MetalLossCheck(checkNotNull(metalChecks)))
                 metalChecks == "springboard" || metalChecks == "widgets" ->
                     verifyMetalBoard(metalChecks == "widgets", ipaId, installIpa, uninstallIpa, launchOrbit)
                 metalChecks == "guest" -> repeat(2) {
@@ -202,6 +204,7 @@ class LayerReplayTest : Instrumentation() {
                 installIpa -> "IPA installation, save and registration after restart passed"
                 metalChecks == "luma" -> "Luma NSXPC six-frame Metal display and save passed"
                 metalChecks == "luma-pause" -> "Luma NSXPC pause, checkpoint, resume and six-frame display passed"
+                metalChecks == "stalls" -> "Metal stalled host and bridge timeouts and cleanup passed"
                 metalChecks in recoveryChecks -> "Metal $metalChecks cleanup, checkpoint restore and new desktop passed"
                 metalChecks == "springboard" -> "SpringBoard Metal display and save passed"
                 metalChecks == "widgets" -> "SpringBoard Weather, Calendar and save passed"

@@ -4,6 +4,11 @@
 #include <thread>
 #include "vm_pause.hpp"
 
+static bool waitForVmWork(int input, int output, unsigned long long scans)
+{
+    return waitForVmWork(input, output, scans, true, [] { return false; });
+}
+
 static bool receive(int fd, char expected)
 {
     pollfd reply{fd, POLLIN, 0};
@@ -33,6 +38,17 @@ int main()
     for (int i = 0; i < 10; ++i) assert(waitForVmWork(pair[0], pair[1], i));
     assert(std::chrono::steady_clock::now() - begin >= std::chrono::milliseconds(4));
     cycle(pair[0], pair[1], 11, 'R');
+    int probes = 0;
+    for (bool idle : {false, true}) {
+        assert(vmControlByte(pair[1], 'H', true));
+        assert(waitForVmWork(pair[0], pair[0], 12, idle, [&] { ++probes; return true; }));
+        assert(receive(pair[1], 'H'));
+    }
+    assert(probes == 2);
+    assert(vmControlByte(pair[1], 'H', true));
+    assert(!waitForVmWork(pair[0], pair[0], 12));
+    pollfd reply{pair[1], POLLIN, 0};
+    assert(poll(&reply, 1, 80) == 0);
     cycle(pair[0], pair[1], 12, 'R');
     assert(vmControlByte(pair[1], 'R', true));
     assert(!waitForVmWork(pair[0], pair[0], 13));
@@ -41,5 +57,5 @@ int main()
     assert(!waitForVmWork(pair[0], pair[0], 16));
     close(pair[0]);
     close(pair[1]);
-    puts("VM pause, resume, invalid commands and disconnect passed");
+    puts("VM heartbeat, pause, resume, invalid commands and disconnect passed");
 }

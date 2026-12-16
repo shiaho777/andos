@@ -81,7 +81,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
     val orbit = if (launchOrbit) OrbitCheck(launcher, targetContext.cacheDir, ipa is SavedAppAction) else null
     val stream = if (luma && interrupt == null) LumaCheck(launcher, targetContext.cacheDir, pause) else null
     val onPause: ((Boolean, Process, MetalVm) -> Unit)? = when {
-        interrupt != null -> interrupt::disconnect
+        interrupt != null -> { paused, vm, metal -> interrupt.disconnect(paused, vm, metal, launcher) }
         pause -> { paused, _, _ -> checkNotNull(stream).pauseChanged(paused) }
         else -> null
     }
