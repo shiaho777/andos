@@ -1,0 +1,18 @@
+--- a/metal2vulkan/crates/metal2vulkan-runtime/src/submit.rs
++++ b/metal2vulkan/crates/metal2vulkan-runtime/src/submit.rs
+@@ -3740,5 +3740,14 @@
+         (core.counters).runtime_command_buffers((uploads.len() + copy_ins.len()) as u64);
+         let lost = |result| DeviceLoss::of("vkQueueSubmit2")(result);
++        if std::path::Path::new("hold-queue").is_file() {
++            for stage in parts.iter_mut().flat_map(|(_, part)| part) {
++                stage.signals.retain(|signal| signal.semaphore != core.done.progress);
++            }
++        }
+         match calls(core, &queue, &parts, 0) {
+-            Ok(()) => {}
++            Ok(()) => {
++                if std::path::Path::new("hold-queue").is_file() {
++                    eprintln!("HakiOS withheld Vulkan progress {value}");
++                }
++            }
+             Err((_, result)) if !short_of_memory(result) => ok = Err(lost(result)),

@@ -89,6 +89,9 @@ def build(work, args):
     run("git", "apply", HERE / "video-plane-conversion.patch", cwd=reims)
     run("git", "apply", "--unidiff-zero", HERE / "video-plane-formats.patch", cwd=work / "metal2vulkan")
     run("git", "apply", HERE / "video-plane-linear.patch", cwd=work / "metal2vulkan")
+    run("git", "apply", HERE / "android-queue-progress.patch", cwd=work)
+    if args.queue_stall_test:
+        run("git", "apply", HERE / "test-queue-stall.patch", cwd=work)
     cxx = build_backend(work, reims, llvm, libs)
     compile_host(idroid, reims, cxx, work / "host.o")
     run(llvm / f"{TARGET}31-clang", "-O2", "-Wall", "-Werror", "-c", HERE / "parent_guard.c", "-o", work / "guard.o")
@@ -150,8 +153,11 @@ def main():
     parser.add_argument("--guest-apk", type=Path, help="Source of the HakiOS bootstrap for the guest check")
     parser.add_argument("--springboard-root", type=Path, help="Include a Metal boot image built from a SHARE=1 userland")
     parser.add_argument("--luma-test", action="store_true", help="Build a six-frame NSXPC payload for the Android test APK")
+    parser.add_argument("--queue-stall-test", action="store_true", help="Build a test-only Vulkan host with a submission gate")
     parser.add_argument("--sdk16", type=Path, default=ROOT / "xnu-deps/theos-mac/sdks/iPhoneOS16.5.sdk")
     args = parser.parse_args()
+    if args.queue_stall_test and args.guest_kernel:
+        parser.error("--queue-stall-test requires a standalone test host without a guest image")
     if args.luma_test and not args.springboard_root:
         parser.error("--luma-test requires --springboard-root")
     if args.springboard_root and (not args.guest_kernel or not (args.springboard_root / "LaunchDaemons/com.apple.backboardd.plist").is_file()):

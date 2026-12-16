@@ -1,0 +1,46 @@
+--- a/metal2vulkan/crates/metal2vulkan-runtime/src/complete.rs
++++ b/metal2vulkan/crates/metal2vulkan-runtime/src/complete.rs
+@@ -41,2 +41,9 @@
+ use std::time::{Duration, Instant};
++
++static PENDING_PROGRESS: AtomicU64 = AtomicU64::new(0);
++
++#[unsafe(no_mangle)]
++pub extern "C" fn hakios_pending_progress() -> u64 {
++    PENDING_PROGRESS.load(Ordering::Relaxed)
++}
+
+@@ -278,2 +285,8 @@
+
++    fn publish_progress(&self, state: &DoneState) {
++        let completed = self.completed();
++        let pending = state.flight.back().is_some_and(|last| last.value > completed);
++        PENDING_PROGRESS.store(if pending { completed + 1 } else { 0 }, Ordering::Relaxed);
++    }
++
+     fn lock(&self) -> MutexGuard<'_, DoneState> {
+@@ -528,2 +541,3 @@
+         }
++        self.publish_progress(&state);
+         state.watched.extend(watch);
+@@ -828,2 +842,3 @@
+                 retire.extend(state.flight.drain(..idle).map(Retiree::lost));
++                done.publish_progress(&state);
+             }
+@@ -863,2 +878,3 @@
+                         done.completed.fetch_max(reached, Ordering::SeqCst);
++                        done.publish_progress(&state);
+                         let before = retire.len();
+--- a/iDroid/gpu/host/gpu-host.cpp
++++ b/iDroid/gpu/host/gpu-host.cpp
+@@ -97,2 +97,4 @@
+
++extern "C" uint64_t hakios_pending_progress();
++
+ #include "display_out.hpp"
+@@ -1604,3 +1606,4 @@
+       case kRgfxAccelMethodFeatures:
+-        if (n_in != 0 || n_out != 3) return kIOReturnBadArgument;
++        if (n_in != 0 || (n_out != 3 && n_out != 4)) return kIOReturnBadArgument;
++        if (n_out == 4) out[3] = hakios_pending_progress();
+         out[0] = word;

@@ -90,14 +90,19 @@ static int runVm(const char *socket)
     close(control);
     box->hello = {HK_REIMS_MAGIC, HK_REIMS_VERSION, link.regionSize};
     const bool controlled = getenv("HAKIOS_REIMS_PAUSE") != nullptr;
-    const bool watch = controlled && getenv("HAKIOS_REIMS_WATCH");
+    const char *watch = controlled ? getenv("HAKIOS_REIMS_WATCH") : nullptr;
+    const bool progress = watch && !strcmp(watch, "2");
     printf("reims vm ready %llu %u %llu %llu %llu%s", HK_REIMS_NATIVE_PA, HK_REIMS_NATIVE_SIZE,
            HK_REIMS_DATA_PA + HK_REIMS_FIRST_BLOCK, static_cast<unsigned long long>(link.regionSize - HK_REIMS_FIRST_BLOCK),
            HK_REIMS_FIRST_BLOCK, controlled ? " pause=1" : "");
     if (watch) printf(" watch=%d,%d", link.hostPid, getpid());
     puts("");
-    auto probe = [&] {
-        return watch && link.method(kRgfxAccelMethodFeatures, {}, 3).out[2] == kRgfxSelectorMap;
+    VmQueueProgress queue;
+    auto probe = [&]() -> char {
+        if (!watch) return 0;
+        auto features = link.method(kRgfxAccelMethodFeatures, {}, progress ? 4 : 3);
+        if (features.out[2] != kRgfxSelectorMap) return 0;
+        return queue.sample(progress ? features.out[3] : 0);
     };
     unsigned long long scans = 0;
     for (;;) {

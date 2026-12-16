@@ -258,10 +258,10 @@ adb exec-out run-as com.hakios.vm cat cache/qemu/guest.log > recovered.log
 
 重新构建 Metal 运行时和 APK 后，[Android 控制器](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/MetalBridgeControl.kt)和[通信进程](../tools/reims/vm_bridge.hpp)会协商健康检查。启动器通过 `HAKIOS_REIMS_WATCH` 请求此能力，通信进程在 `pause=1` 后返回 `watch=宿主进程号,通信进程号`。宿主进程号取自当前 Unix 套接字的对端凭据。只有双方都支持时才会发送检查命令，旧版暂停协议仍可使用。
 
-启动和恢复后，启动器发送一个 `H`。通信主线程在一轮扫描结束时读到命令，使用设备连接调用 `kRgfxAccelMethodFeatures`，检查返回的选择器版本后才回复 `H`。启动器在收到应答至少 5 秒后再请求一次，等待期间继续处理输入和保存。暂停请求与尚未返回的检查按发送顺序确认。暂停后不再检查，恢复时重新计时。
+启动和恢复后，启动器发送一个 `H`。通信主线程在一轮扫描结束时读到命令，使用设备连接调用 `kRgfxAccelMethodFeatures`，检查返回的选择器版本后才应答。启动器在收到应答至少 5 秒后再请求一次，等待期间继续处理输入和保存。暂停请求与尚未返回的检查按发送顺序确认。暂停后不再检查，恢复时重新计时。
 
 - 宿主不回复设备查询时，通信进程会报告 `reply_timeout`。若通信进程本身卡住，启动器在发出请求 35 秒后仍未收到应答时报告无响应。
-- 这项检查覆盖通信主线程和宿主的请求处理路径。它不使用帧率、命令完成数或 GPU 事件值判断超时。静止画面和等待其他客户端发信号都可以持续存在。若宿主仍能回答设备查询，单个 GPU 队列停顿可能无法被发现。
+- 旧版通信进程只回复 `H`，覆盖通信主线程和宿主的请求处理路径。新版通信进程还检查已经提交到 Vulkan 的工作。
 - 正常退出和强制退出请求都无效时，启动器核对进程的父进程、会话工作目录及可执行文件，仍存活且身份匹配才会发送 `SIGKILL`。没有确认旧进程已退出时，不显示重启对话框。
 
 以下两项测试分别运行。第一项只需要打包 Vulkan 宿主和通信程序，第二项还需要 `--luma-test` 和系统盘。
@@ -274,6 +274,33 @@ adb shell am instrument -w -r -e metal bridge-stall com.hakios.vm.test/com.hakio
 [独立测试](../apk/com.hakios.vm/app/src/androidTest/java/com/hakios/vm/MetalStallChecks.kt)先确认健康检查、暂停和恢复命令可以连续执行，再用 `SIGSTOP` 分别冻结本次启动的通信进程和宿主，检查进程状态为停止且两者仍然存活。API 35 ARM64 模拟器上，从冻结到发现通信进程无响应耗时 35,076 毫秒，发现宿主无响应耗时 25,386 毫秒。两次均确认子进程退出和目录清理。耗时不含清理阶段。
 
 `bridge-stall` 在 Luma 显示首帧后保存并暂停 iOS。QMP 确认恢复运行后，测试立即冻结通信进程。API 35 ARM64 模拟器的 TCG 测试中，暂停和恢复时的扫描计数均为 531,007。冻结后 QEMU 和宿主仍在运行。约 41 秒后，测试确认三个旧进程都已退出、会话目录已删除，并在恢复对话框选择软件启动。重启后收到 15 帧桌面画面，Luma 的注册和容器保留，存档从第 1 代更新到第 2 代。该测试在存档写入完成后注入故障。
+
+### 检测 Vulkan 队列停顿
+
+当宿主仍能回答查询时，启动器通过 `HAKIOS_REIMS_WATCH=2` 请求队列进度。Android 宿主的设备查询可额外返回第 4 个值，原有 3 值调用不变。[运行时补丁](../tools/reims/android-queue-progress.patch)在提交和完成时更新一个原子值。已提交批次全部完成时返回 0，否则返回已确认完成的时间线值加 1。追加新任务不会掩盖旧任务的停顿。查询路径不获取完成线程的锁，也不调用 Vulkan。
+
+- 通信进程发现队列空闲或进度变化就回复 `H`，连续两次读到同一个非零值时回复 `B`。
+- 从首次 `B` 开始，连续 120 秒收到 `B` 后，启动器结束旧会话并提供[重新启动选项](#metal-连接中断后重新启动)。收到 `H`、暂停或相邻应答间隔超过 10 秒都会重新计时。
+- 当前宿主把多个 Metal 客户端的工作提交到一条 Vulkan 队列。等待其他进程设置共享事件的命令在就绪前留在提交端。静止画面、尚未提交的等待以及某个客户端自身停止提交，都不会单独触发此超时。无法区分持续超过两分钟的单批计算、驱动停顿和完成线程停顿。
+
+使用新目录构建独立测试宿主，按[构建工具](../tools/reims/build_host.py)的常规流程打包并安装调试 APK 和测试 APK。测试宿主不能与 `--guest-kernel` 一起构建。
+
+```sh
+runtime="$(mktemp -d)/metal"
+python3 -B tools/reims/build_host.py --queue-stall-test \
+  --ndk "$HOME/Library/Android/sdk/ndk/28.2.13676358" --out "$runtime"
+cd apk/com.hakios.vm
+./gradlew -PhakiosMetalRuntime="$runtime" :app:assembleDebug :app:assembleDebugAndroidTest
+adb install -r -t app/build/outputs/apk/debug/app-debug.apk
+adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w -r -e metal queue-stall com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+```
+
+[测试补丁](../tools/reims/test-queue-stall.patch)只用于独立测试宿主。测试在独立会话目录创建 `hold-queue` 并启动计算和绘制检查。宿主从该会话的后续提交中去掉进度信号，避免后一个信号跨过较低的时间线值。测试等到 Vulkan 确认提交成功才开始计时，持续检查宿主和通信进程存活，要求收到队列停顿错误，并核对进程和临时目录清理结果。
+
+API 35 ARM64 模拟器上，测试宿主提交了进度值为 1 和 2 的批次。启动器在 128,812 毫秒后报告队列停顿。宿主退出时仍有一个连接，记录了 `shutdown timeout` 和 `quiesced (not clean)`。测试确认两个子进程都已退出，会话目录也已删除。这里测量的是完成信号缺失时的处理，未模拟物理 GPU 故障。
+
+常规构建不包含故障注入。用 `-e metal true` 运行宿主自检时，[共享事件测试](../tools/reims/host_check.cpp)在事件值为 7、命令等待 19 时检查队列进度为 0。两轮自检共检查四次等待，计算、绘制、像素回读和设备释放均通过。导入系统盘后，`-e metal guest` 在 TCG 下两次启动 iOS，跨队列等待、IOSurface 回读和设备释放均通过。尚未在 KVM 真机上验证。
 
 ### 保存期间 Metal 通信中断
 

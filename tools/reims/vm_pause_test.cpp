@@ -6,7 +6,7 @@
 
 static bool waitForVmWork(int input, int output, unsigned long long scans)
 {
-    return waitForVmWork(input, output, scans, true, [] { return false; });
+    return waitForVmWork(input, output, scans, true, [] { return '\0'; });
 }
 
 static bool receive(int fd, char expected)
@@ -38,13 +38,19 @@ int main()
     for (int i = 0; i < 10; ++i) assert(waitForVmWork(pair[0], pair[1], i));
     assert(std::chrono::steady_clock::now() - begin >= std::chrono::milliseconds(4));
     cycle(pair[0], pair[1], 11, 'R');
-    int probes = 0;
-    for (bool idle : {false, true}) {
+    VmQueueProgress queue;
+    auto sample = [&](uint64_t pending, char expected, bool idle) {
         assert(vmControlByte(pair[1], 'H', true));
-        assert(waitForVmWork(pair[0], pair[0], 12, idle, [&] { ++probes; return true; }));
-        assert(receive(pair[1], 'H'));
-    }
-    assert(probes == 2);
+        assert(waitForVmWork(pair[0], pair[0], 12, idle, [&] { return queue.sample(pending); }));
+        assert(receive(pair[1], expected));
+    };
+    sample(0, 'H', true);
+    sample(0, 'H', false);
+    sample(1, 'H', true);
+    sample(1, 'B', false);
+    sample(1, 'B', true);
+    sample(1ULL << 40, 'H', false);
+    sample(0, 'H', true);
     assert(vmControlByte(pair[1], 'H', true));
     assert(!waitForVmWork(pair[0], pair[0], 12));
     pollfd reply{pair[1], POLLIN, 0};

@@ -14,6 +14,8 @@ internal class MetalBridgeControl(
     private var state = State.STARTING
     private var pending = false
     private var due = 0L
+    private var stalledSince: Long? = null
+    private var lastReply = 0L
     var hostPid: Int? = null
         private set
     var bridgePid: Int? = null
@@ -70,7 +72,19 @@ internal class MetalBridgeControl(
     }
 
     private fun confirmProbe(reply: Char, now: Long) {
-        if (reply != 'H') throw MetalDisconnected("Metal 通信进程的健康检查应答无效。")
+        when (reply) {
+            'H' -> stalledSince = null
+            'B' -> {
+                val start = stalledSince
+                if (start == null || now - lastReply > TimeUnit.SECONDS.toNanos(10)) {
+                    stalledSince = now
+                } else if (now - start >= TimeUnit.MINUTES.toNanos(2)) {
+                    throw MetalDisconnected("Vulkan 队列至少 120 秒未完成下一批已提交的任务。")
+                }
+            }
+            else -> throw MetalDisconnected("Metal 通信进程的健康检查应答无效。")
+        }
+        lastReply = now
         pending = false
         due = now + TimeUnit.SECONDS.toNanos(5)
     }
@@ -100,6 +114,7 @@ internal class MetalBridgeControl(
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(if (paused) 30 else 5)
             if (pending) confirmProbe(receive(deadline), System.nanoTime())
             if (receive(deadline) != command) throw MetalDisconnected("Metal 通信进程的暂停状态不匹配。")
+            stalledSince = null
             state = target
             due = System.nanoTime()
         }

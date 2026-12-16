@@ -112,7 +112,7 @@ internal class MetalHost private constructor(
                 if (arguments.lastOrNull() == "--vm") {
                     redirectError(output)
                     environment()["HAKIOS_REIMS_PAUSE"] = "1"
-                    environment()["HAKIOS_REIMS_WATCH"] = "1"
+                    environment()["HAKIOS_REIMS_WATCH"] = "2"
                 } else {
                     redirectErrorStream(true)
                     redirectOutput(output)

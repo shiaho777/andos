@@ -88,6 +88,40 @@ class MetalBridgeControlTest {
         assertEquals("H", commands.toString())
     }
 
+    @Test fun continuouslyPendingSubmissionTimesOutDespiteHealthyReplies() {
+        val control = bridge("$ready pause=1 watch=2,3\nH" + "B".repeat(25))
+        control.connect()
+        var now = System.nanoTime()
+        fun sample() {
+            control.poll(now)
+            control.poll(now)
+            now += TimeUnit.SECONDS.toNanos(5)
+        }
+        repeat(25) { sample() }
+        val error = assertThrows(MetalDisconnected::class.java) { sample() }
+        assertTrue("Vulkan 队列" in error.message.orEmpty())
+        assertEquals("H".repeat(26), commands.toString())
+    }
+
+    @Test fun progressPauseAndLongSamplingGapsRestartTheQueueWatch() {
+        val busy = "B".repeat(24)
+        val control = bridge("$ready pause=1 watch=2,3\n${busy}H${busy}PR$busy$busy")
+        control.connect()
+        var now = System.nanoTime()
+        fun sample() {
+            control.poll(now)
+            control.poll(now)
+            now += TimeUnit.SECONDS.toNanos(5)
+        }
+        repeat(49) { sample() }
+        control.setPaused(true)
+        control.setPaused(false)
+        repeat(24) { sample() }
+        now += TimeUnit.MINUTES.toNanos(2)
+        repeat(24) { sample() }
+        assertEquals("H".repeat(49) + "PR" + "H".repeat(48), commands.toString())
+    }
+
     @Test fun stalledAndBrokenChannelsTriggerSessionRecovery() {
         val control = MetalBridgeControl("$ready pause=1 watch=2,3\n".byteInputStream(), commands) { null }
         control.connect()

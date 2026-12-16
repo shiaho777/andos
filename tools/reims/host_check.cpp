@@ -568,6 +568,8 @@ static void abandonEvent(Link &link, Block &submit, Block &complete, uint64_t ba
     require(__atomic_load_n(&tx->consumer, __ATOMIC_ACQUIRE) == tx->producer, "event wait not consumed");
     usleep(100000);
     require(!__atomic_load_n(&rx->producer, __ATOMIC_ACQUIRE), "event wait completed early");
+    auto features = link.method(kRgfxAccelMethodFeatures, {}, 4);
+    require(features.out[2] == kRgfxSelectorMap && !features.out[3], "event wait counted as pending GPU work");
     link.disconnect();
     printf("reims: abandoned event name=%llu client=%llu waiting for 19 at 7\n",
            static_cast<unsigned long long>(name), static_cast<unsigned long long>(link.client));
