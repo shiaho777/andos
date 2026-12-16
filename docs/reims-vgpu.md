@@ -222,16 +222,24 @@ reims: IOSurface GPU frame 2 verified
 reims: panel swap 1 layers=1 display=1125x2436 completed
 reims: panel swap 2 layers=2 display=1125x2436 completed
 reims: 1024 pixels and 2048 guard words verified
+reims: two commands waiting before cross-queue signal
+reims: child patch exited
+reims: IOSurface CPU frame 0 and padding verified
+reims: child video exited
+reims: child video-full exited
+reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes
+reims: IOSurface partial blits, peer pixels and padding verified
+reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes
 reims: probe finished
 reims: session limit 8 verified
 reims: session reopen and zero fill verified
 Verified RGBA scanout and BGRA overlay across both 1125x2436 frames
-Verified IOSurface sharing, GPU events, three Metal clients, nine Vulkan completions and the 8-session limit
+Verified IOSurface sharing, NV12 and P010 planes, deferred context close, cross-queue GPU events, three Metal clients, 13 Vulkan completions and the 8-session limit
 ```
 
 父进程完成填充后保留队列和缓冲区，依次启动两个子进程。每个子进程独立创建默认 Metal 设备，完成填充、计算和离屏绘制。第一个在队列有命令等待另一进程发出信号时调用 `_exit`，第二个正常退出。脚本检查第一个子进程的宿主上下文退出时仍有计算绘制队列和事件监听队列待回收，第二个子进程复用同一槽位并获得新客户端 ID。父进程检查原有缓冲区，随后在原队列上完成计算和绘制。
 
-三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。默认测试检查 12 条成功完成记录，核对三个进程的回读结果和父进程的跨队列等待。启用 `--pipelines` 时，父进程额外提交两次 RGB444 绘制、一次五输入附件绘制，以及三种 XR sRGB 格式各自的绘制、跨命令缓冲区读取、跨 mip 层采样和着色器写入。553 和 555 各增加一次传输测试，其中两次上传和两次 CPU 回读通过独立的传输队列完成。脚本按队列 ID 分别核对父进程主队列的 22 条记录、传输队列的 8 条记录、发信号队列的 1 条记录和两个子进程各 3 条记录，共检查 37 条成功完成记录。两个模式都另外检查第一个子进程在退出时留下的一条等待命令。
+三个进程使用相同的 [Metal 着色器](../tools/reims/check.metal)。[Android 转发程序](../tools/reims/relay_queue.hpp)逐个匹配提交与完成记录的对象 ID 和序列号。默认测试检查 13 条成功完成记录，核对三个 Metal 客户端的回读结果、父进程的跨队列等待和最后一次视频平面回读。启用 `--pipelines` 时，父进程额外提交两次 RGB444 绘制、一次五输入附件绘制，以及三种 XR sRGB 格式各自的绘制、跨命令缓冲区读取、跨 mip 层采样和着色器写入。553 和 555 各增加一次传输测试，其中两次上传和两次 CPU 回读通过独立的传输队列完成。脚本按队列 ID 分别核对父进程主队列的 23 条记录、传输队列的 8 条记录、发信号队列的 1 条记录和两个子进程各 3 条记录，共检查 38 条成功完成记录。两个模式都另外检查第一个子进程在退出时留下的一条等待命令。
 
 | 提交 | iOS 端校验 |
 | --- | --- |
@@ -265,7 +273,22 @@ Verified IOSurface sharing, GPU events, three Metal clients, nine Vulkan complet
 
 旧驱动回写整张图，左上角从子进程写入的 `0xff123400` 变回了 `0x68686868`。现在命令缓冲区记录目标平面和各行的字节范围，完成时只复制这些范围。[MiniIOSurface](../xnu/files/iokit/Kernel/MiniIOSurface.cpp) 每次取得和释放写锁都将版本号加一。若解锁后的版本号与副本记录的值相差超过这两次变动，下一次使用纹理时驱动重新加载共享内存。自检先核对共享内存的 1,024 个像素和 1,024 字节填充，再用原纹理的 `getBytes` 核对所有像素。
 
-局部写回适用于进程私有副本上有明确范围的二维原始纹理拷贝。若同一命令还含有无法确定写入范围的操作，例如着色器写入、偏移视图或特殊拷贝选项，仍按整张图写回。此测试用事件确定写入顺序，尚未覆盖同时写入同一像素、零拷贝或多平面视频。
+局部写回适用于进程私有副本上有明确范围的二维原始纹理拷贝。若同一命令对同一张图还有无法确定写入范围的操作，例如通过偏移视图写入，则仍按整张图写回。测试用事件确定写入顺序，尚未覆盖同时写入同一像素或零拷贝。
+
+### NV12 和 P010 双平面写回
+
+[视频平面自检](../tools/reims/video_planes_test.h)创建四张 54 × 18 的 IOSurface，使用内核按像素格式推导的布局。亮度平面为 54 × 18，交错色度平面为 27 × 9。NV12 每行 54 字节数据和 10 字节填充。P010 每个分量占 16 位，有效的 10 位在高位，每行 108 字节数据和 20 字节填充。
+
+| 像素格式 | 范围 | 渲染附件 | 清除后应读到的分量值 | 保留的平面 |
+| --- | --- | --- | --- | --- |
+| `420v` | 视频 | RG8Unorm | Cb 85、Cr 170 | 亮度 |
+| `x420` | 视频 | R16Unorm | Y 640 | 色度 |
+| `420f` | 全范围 | R8Unorm | Y 96 | 色度 |
+| `xf20` | 全范围 | RG16Unorm | Cb 256、Cr 768 | 亮度 |
+
+GPU 等待共享事件期间，两个只使用 CPU 的子进程通过 Mach 端口取得图像，分别写入视频范围和全范围的测试图案。父进程在发信号前检查两个平面，再在渲染后检查共享内存。随后主队列用一条新命令将八个纹理复制到每行 256 字节的缓冲区，核对像素、行尾和缓冲区剩余空间。旧版渲染写回曾把 `420v` 未参与绘制的亮度首字节从 `0x10` 改回零。
+
+在驱动使用进程私有副本时，上表四种直接绑定到单个平面的纹理只写回目标纹理覆盖的行和有效字节。合并访问两个平面的格式仍走原有路径。CPU 的 `replaceRegion` 直接更新指定平面上的矩形，后续访问按 IOSurface 版本号刷新副本。测试在同一次写锁内读取纹理、改动另一平面和行尾、替换三个像素，并在解锁后重新读取纹理。这里验证的是平面数据的读写和隔离，视频解码和 YCbCr 到 RGB 的色彩转换仍需单独验证。
 
 ## 双图层显示
 
@@ -372,6 +395,6 @@ reims: probe finished
 
 1. 在支持 KVM 的设备上复测 Android 本机自检，验证多队列并发、虚拟机暂停和恢复。
 2. 补齐跨进程资源共享相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属，测试断线、等待超时及宿主重启后的恢复。
-3. 测试 IOSurface 的多平面写入和着色器并发访问、长时间跨队列事件等待和 SpringBoard 的连续显示。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
+3. 测试 IOSurface 的多平面采样、色彩转换和着色器并发访问、长时间跨队列事件等待和 SpringBoard 的连续显示。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
 
 默认构建不向 APK 添加第三方驱动。集成时要分别核对 [HakiOS 的目录许可](../LICENSE)、[reims-vgpu 的许可](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/LICENSE) 和 [iDroid 的 GPU 实现](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/README.md)，保留组件边界和相应的源码及构建说明。

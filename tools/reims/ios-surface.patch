@@ -94,39 +94,77 @@ diff --git a/guest/bundle/src/RgfxIOSurface.mm b/guest/bundle/src/RgfxIOSurface.
 +		return true;
 +	}
 +
-@@ -2076,0 +2111,25 @@ void rgfxIOSurfaceNoteWrite(RgfxEncoder *enc, __unsafe_unretained id texture)
-+void rgfxIOSurfaceNoteBlit(RgfxEncoder *_Nullable enc, __unsafe_unretained id _Nullable texture,
-+                           NSUInteger slice, NSUInteger level, MTLRegion region)
+@@ -1712,0 +1747,6 @@ void rgfxIOSurfaceNoteSurfaceSeeds(bool on)
++static bool rgfxSinglePlaneFormat(MTLPixelFormat format)
 +{
-+	if (enc == nullptr)
++	return format == MTLPixelFormatR8Unorm || format == MTLPixelFormatRG8Unorm ||
++	       format == MTLPixelFormatR16Unorm || format == MTLPixelFormatRG16Unorm;
++}
++
+@@ -1961,0 +2002,15 @@ - (void)replaceRegion:(MTLRegion)region
++	if (!_shadow->inPlace && !_shadow->shared && _shadow->planes.size() > 1 &&
++	    rgfxSinglePlaneFormat(self.pixelFormat)) {
++		CopyWriteLock write(_shadow->surface, true);
++		if (!write.held())
++			return;
++		ViewLock g(_shadow->lock);
++		uint8_t *dst = planeBase(_shadow->surface, _plane);
++		if (dst == nullptr)
++			return;
++		const uint64_t pitch = _shadow->planes[_plane].shape.rowBytes;
++		for (uint64_t r = 0; r < span.rows; ++r)
++			std::memcpy(dst + (span.row + r) * pitch + span.byte,
++			            static_cast<const uint8_t *>(pixelBytes) + r * bytesPerRow, span.bytes);
 +		return;
++	}
+@@ -2067 +2122,2 @@ uint64_t rgfxIOSurfaceRowsHeld(__unsafe_unretained id texture)
+-void rgfxIOSurfaceNoteWrite(RgfxEncoder *enc, __unsafe_unretained id texture)
++static void rgfxNoteTextureWrite(RgfxEncoder *enc, __unsafe_unretained id texture,
++                                 NSUInteger slice, NSUInteger level, const MTLRegion *region)
+@@ -2071,4 +2127,32 @@ void rgfxIOSurfaceNoteWrite(RgfxEncoder *enc, __unsafe_unretained id texture)
+-	if (const std::shared_ptr<RgfxSurfaceShadow> *view = rgfxSurfaceView(texture)) {
+-		enc->noteSurfaceWrite(*view);
+-		rgfxNoteSync(enc, *view);
+-	}
 +	const auto *view = rgfxSurfaceView(texture);
 +	if (view == nullptr)
 +		return;
++	RgfxEncoder::SurfaceRange range = {};
 +	__unsafe_unretained RgfxIOSurfaceTexture *root = ((RgfxResource *)texture)->_rgfxSurfaceRoot;
-+	const size_t plane = root.iosurfacePlane;
-+	const MTLOrigin o = region.origin;
-+	const MTLSize size = region.size;
-+	RgfxSurfaceCpuSpan span = {};
-+	if (root != texture || (*view)->shared || (*view)->inPlace || [root rgfxOffsetInPlane] != 0 ||
-+	    slice != 0 || level != 0 || o.z != 0 || size.depth != 1 || !size.width || !size.height ||
-+	    o.x >= root.width || size.width > root.width - o.x ||
-+	    o.y >= root.height || size.height > root.height - o.y || plane >= (*view)->planes.size() ||
-+	    !cpuSpan(root.pixelFormat, (*view)->planes[plane].shape, region, &span)) {
-+		rgfxIOSurfaceNoteWrite(enc, texture);
-+		return;
++	if (root == texture && !(*view)->shared && !(*view)->inPlace && slice == 0 && level == 0 &&
++	    [root rgfxOffsetInPlane] == 0 && (region != nullptr ||
++	        ((*view)->planes.size() > 1 && rgfxSinglePlaneFormat(root.pixelFormat)))) {
++		const size_t plane = root.iosurfacePlane;
++		const MTLRegion area = region ? *region : MTLRegionMake2D(0, 0, root.width, root.height);
++		const MTLOrigin o = area.origin;
++		const MTLSize size = area.size;
++		RgfxSurfaceCpuSpan span = {};
++		if (plane < (*view)->planes.size() && o.z == 0 && size.depth == 1 && size.width && size.height &&
++		    o.x < root.width && size.width <= root.width - o.x &&
++		    o.y < root.height && size.height <= root.height - o.y &&
++		    cpuSpan(root.pixelFormat, (*view)->planes[plane].shape, area, &span))
++			range = {nullptr, plane, span.row, span.byte, span.rows, span.bytes};
 +	}
-+	enc->noteSurfaceWrite(*view, {nullptr, plane, span.row, span.byte, span.rows, span.bytes});
++	enc->noteSurfaceWrite(*view, range);
 +	rgfxNoteSync(enc, *view);
 +}
 +
-@@ -2431 +2490 @@ bool rgfxIOSurfaceWritesInPlace(const std::vector<std::shared_ptr<void>> &writes
++void rgfxIOSurfaceNoteWrite(RgfxEncoder *enc, __unsafe_unretained id texture)
++{
++	rgfxNoteTextureWrite(enc, texture, 0, 0, nullptr);
++}
++
++void rgfxIOSurfaceNoteBlit(RgfxEncoder *_Nullable enc, __unsafe_unretained id _Nullable texture,
++                           NSUInteger slice, NSUInteger level, MTLRegion region)
++{
++	rgfxNoteTextureWrite(enc, texture, slice, level, &region);
+@@ -2431 +2515 @@ bool rgfxIOSurfaceWritesInPlace(const std::vector<std::shared_ptr<void>> &writes
 -void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
 +void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes, const RgfxEncoder *enc)
-@@ -2439,0 +2499,2 @@ void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
+@@ -2439,0 +2524,2 @@ void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
 +		const bool publish = !s->shared && !s->inPlace;
 +		CopyWriteLock write(s->surface, publish);
-@@ -2441 +2502,3 @@ void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
+@@ -2441 +2527,3 @@ void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
 -		s->writeBack();
 +		if (write.held() && s->writeBackRanges(write, enc->surfaceRanges()))
 +			continue;

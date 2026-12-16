@@ -554,8 +554,10 @@ def verify_android(out, pipelines=False):
             "reims: IOSurface CPU frame 2 and padding verified", "reims: IOSurface GPU frame 2 verified",
             "reims: two commands waiting before cross-queue signal",
             "reims: child patch exited", "reims: IOSurface CPU frame 0 and padding verified",
+            "reims: child video exited", "reims: child video-full exited",
             "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes",
-            "reims: IOSurface partial blits, peer pixels and padding verified"]:
+            "reims: IOSurface partial blits, peer pixels and padding verified",
+            "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes"]:
         raise RuntimeError(f"Unexpected IOSurface readback {frames}, see {out}")
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+) queue=([1-9]\d*)", host)
     sequences = [(0, 1), (1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3), (0, 2), (0, 3)]
@@ -569,11 +571,14 @@ def verify_android(out, pipelines=False):
     actual = [(queues.setdefault(queue, len(queues)), int(seq)) for _, seq, _, _, queue in completions]
     main = 21 if pipelines else 4
     producer = 4 if pipelines else 3
-    last = actual[len(sequences):]
-    if (len(last) != 3 or last.count((producer, 1)) != 1 or
+    start_wait = len(sequences)
+    if len(actual) != start_wait + 4 or actual[-1] != (0, main + 2):
+        raise RuntimeError(f"Missing ordered video plane readback, see {log}")
+    last = actual[start_wait:-1]
+    if (last.count((producer, 1)) != 1 or
             [pair for pair in last if pair[0] == 0] != [(0, main), (0, main + 1)]):
         raise RuntimeError(f"Unexpected cross-queue completions {last}, see {log}")
-    if (actual[:-3] != sequences or host.count("reims host completed ") != len(completions) or
+    if (actual[:start_wait] != sequences or host.count("reims host completed ") != len(completions) or
             len({c[0] for c in completions}) != len(completions) or any(c[2:4] != ("0", "0") for c in completions)):
         raise RuntimeError(f"Unexpected command completions {completions}, see {log}")
     start = host.index(f"reims host completed id={completions[3][0]} ")
@@ -582,8 +587,8 @@ def verify_android(out, pipelines=False):
         raise RuntimeError(f"Exporter did not leave a pending command, see {log}")
     queue = completions[0][4]
     wait = f"reims host deferred queue={queue} pending=2"
-    start = host.index(f"reims host completed id={completions[-4][0]} ")
-    end = host.index(f"reims host completed id={completions[-3][0]} ")
+    start = host.index(f"reims host completed id={completions[start_wait - 1][0]} ")
+    end = host.index(f"reims host completed id={completions[start_wait][0]} ")
     if wait not in host[start:end].splitlines():
         raise RuntimeError(f"Missing outstanding cross-queue commands, see {log}")
     expected = ["reims: default=RgfxMetalDevice registry verified", "reims: private texture 64x16 RGBA8",
@@ -591,7 +596,7 @@ def verify_android(out, pipelines=False):
                 "reims: 1024 compute results verified", "reims: 1024 pixels and 2048 guard words verified"]
     if not all(results.count(line) == 3 for line in expected) or "reims: parent buffer preserved" not in results:
         raise RuntimeError(f"Missing iOS default device or GPU readback, see {out}")
-    print(f"Verified IOSurface sharing, deferred context close, cross-queue GPU events, three Metal clients, {len(completions)} Vulkan completions "
+    print(f"Verified IOSurface sharing, NV12 and P010 planes, deferred context close, cross-queue GPU events, three Metal clients, {len(completions)} Vulkan completions "
           f"and the {capacity}-session limit")
 
 

@@ -199,6 +199,17 @@ static IOSurfaceRef createSurface(uint32_t format) CF_RETURNS_RETAINED
     });
 }
 
+static IOSurfaceRef inheritedSurface(unsigned index) CF_RETURNS_RETAINED
+{
+    mach_port_t port = inheritedPort(index);
+    if (!MACH_PORT_VALID(port)) return NULL;
+    IOSurfaceRef surface = IOSurfaceLookupFromMachPort(port);
+    mach_port_deallocate(mach_task_self(), port);
+    return surface;
+}
+
+#include "video_planes_test.h"
+
 static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
 {
     id<MTLDevice> device = consumer.device;
@@ -222,6 +233,8 @@ static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
     if (IOSurfaceUnlock(surface, 0, NULL)) return NO;
     id<MTLCommandBuffer> read = [consumer commandBuffer];
     [read encodeWaitForEvent:gate value:31];
+    VideoFrames frames = {};
+    if (!encodeVideoFrames(read, &frames)) return NO;
     id<MTLBlitCommandEncoder> blit = [read blitCommandEncoder];
     [blit copyFromBuffer:input sourceOffset:0 toBuffer:output destinationOffset:0 size:4096];
     [blit copyFromBuffer:input sourceOffset:0 sourceBytesPerRow:256 sourceBytesPerImage:4096
@@ -250,7 +263,7 @@ static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
         gate.signaledValue) return NO;
     printf("reims: two commands waiting before cross-queue signal\n");
     if (!runWriter("patch", MACH_PORT_NULL, surface, Initial)) return NO;
-    if (!finish(write)) return NO;
+    if (!updateVideoFrames(&frames, 0) || !updateVideoFrames(&frames, 2) || !finish(write)) return NO;
     [tail waitUntilCompleted];
     if (read.status != MTLCommandBufferStatusCompleted || tail.status != MTLCommandBufferStatusCompleted ||
         gate.signaledValue != 31) return NO;
@@ -267,7 +280,7 @@ static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
     [target getBytes:pixels bytesPerRow:256 fromRegion:MTLRegionMake2D(0, 0, 64, 16) mipmapLevel:0];
     if (!checkFrame(pixels, 64, Patched)) return NO;
     printf("reims: IOSurface partial blits, peer pixels and padding verified\n");
-    return YES;
+    return checkVideoFrames(consumer, &frames);
 }
 
 static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay)
@@ -323,20 +336,11 @@ static void drawFrame(id<MTLCommandBuffer> command, id<MTLTexture> texture, id<M
     [draw endEncoding];
 }
 
-static IOSurfaceRef inheritedSurface(void) CF_RETURNS_RETAINED
-{
-    mach_port_t port = inheritedPort(1);
-    if (!MACH_PORT_VALID(port)) return NULL;
-    IOSurfaceRef surface = IOSurfaceLookupFromMachPort(port);
-    mach_port_deallocate(mach_task_self(), port);
-    return surface;
-}
-
 static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *mode)
 {
     IOSurfaceRef surface;
     if (mode) {
-        surface = inheritedSurface();
+        surface = inheritedSurface(1);
     } else {
         surface = createSurface('RGBA');
     }
@@ -499,8 +503,10 @@ int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     @autoreleasepool {
+        if (argc == 2 && !strcmp(argv[1], "video")) return writeVideoFrames(0) ? 0 : 10;
+        if (argc == 2 && !strcmp(argv[1], "video-full")) return writeVideoFrames(2) ? 0 : 10;
         if (argc == 2 && !strcmp(argv[1], "patch")) {
-            IOSurfaceRef surface = inheritedSurface();
+            IOSurfaceRef surface = inheritedSurface(1);
             if (!surface) return 9;
             BOOL ok = surfaceFrame(surface, Initial, YES);
             CFRelease(surface);

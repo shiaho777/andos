@@ -175,6 +175,8 @@ class MetalMemoryTest {
         val rendered = "reims: 1024 pixels and 2048 guard words verified"
         val waiting = "reims: two commands waiting before cross-queue signal"
         val peer = "reims: child patch exited"
+        val video = "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes"
+        val full = "reims: child video-full exited"
         val patched = "reims: IOSurface partial blits, peer pixels and padding verified"
         val resumed = "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes"
         val records = listOf("cmdline: rd=md0 hk_reims=2") + startClient(0) +
@@ -187,9 +189,12 @@ class MetalMemoryTest {
             "reims: parent buffer preserved" + computed + frame(2) +
             "reims: panel swap 1 layers=1 display=1125x2436 completed" +
             "reims: panel swap 2 layers=2 display=1125x2436 completed" + rendered + waiting +
-            peer + "reims: IOSurface CPU frame 0 and padding verified" + resumed + patched +
+            peer + "reims: IOSurface CPU frame 0 and padding verified" +
+            "reims: child video exited" + full + resumed + patched + video +
             "reims: probe finished"
         assertTrue(MetalMemory.verified(records))
+        assertFalse(MetalMemory.verified(records - full + full))
+        assertFalse(MetalMemory.verified(records + video))
         assertFalse(MetalMemory.verified(records + patched))
         assertFalse(MetalMemory.verified(records - peer + peer))
         assertFalse(MetalMemory.verified(records + resumed))

@@ -72,8 +72,10 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                 "reims: panel swap 2 layers=2 display=1125x2436 completed",
                 "reims: two commands waiting before cross-queue signal",
                 "reims: child patch exited", "reims: IOSurface CPU frame 0 and padding verified",
+                "reims: child video exited", "reims: child video-full exited",
                 "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes",
-                "reims: IOSurface partial blits, peer pixels and padding verified")
+                "reims: IOSurface partial blits, peer pixels and padding verified",
+                "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes")
 
         fun verifiedDeferredClose(host: List<String>, abrupt: String): Boolean {
             if (host.any { "its close was answered" in it || "close notification failed" in it }) return false
