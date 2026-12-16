@@ -129,6 +129,11 @@ static NSData *accessUnit(CMSampleBufferRef sample, size_t prefix, NSData *sets,
 
 - (HkAvcStatus)enqueueSampleBuffer:(CMSampleBufferRef)sample
 {
+    return [self enqueueSampleBuffer:sample identifier:nullptr];
+}
+
+- (HkAvcStatus)enqueueSampleBuffer:(CMSampleBufferRef)sample identifier:(int64_t *)identifier
+{
     if (!_codec) return HkAvcFailed;
     if (_draining || !sample || (_pending && _pending != sample)) return HkAvcInvalid;
     if (_next == INT64_MAX) return HkAvcFailed;
@@ -146,6 +151,7 @@ static NSData *accessUnit(CMSampleBufferRef sample, size_t prefix, NSData *sets,
     }
     auto status = [_codec enqueueAnnexB:_unit presentationTimeUs:_next];
     if (status == HkAvcOK) {
+        if (identifier) *identifier = _next;
         _timings.emplace(_next, _timing);
         ++_next;
     }
@@ -166,7 +172,7 @@ static NSData *accessUnit(CMSampleBufferRef sample, size_t prefix, NSData *sets,
     return status;
 }
 
-- (HkAvcStatus)copyFrame:(CVPixelBufferRef)image output:(CMSampleBufferRef *)output
+- (HkAvcStatus)copyFrame:(CVPixelBufferRef)image output:(CMSampleBufferRef *)output identifier:(int64_t *)identifier
 {
     IOSurfaceRef surface = CVPixelBufferGetIOSurface(image);
     if (!surface) return HkAvcFailed;
@@ -192,11 +198,17 @@ static NSData *accessUnit(CMSampleBufferRef sample, size_t prefix, NSData *sets,
     if (CMVideoFormatDescriptionCreateForImageBuffer(nullptr, image, &format)) return HkAvcFailed;
     OSStatus result = CMSampleBufferCreateReadyWithImageBuffer(nullptr, image, format, &entry->second, output);
     CFRelease(format);
+    if (!result && identifier) *identifier = tag;
     _timings.erase(entry);
     return result ? HkAvcFailed : HkAvcOK;
 }
 
 - (HkAvcStatus)receiveSampleBuffer:(CMSampleBufferRef *)output
+{
+    return [self receiveSampleBuffer:output identifier:nullptr];
+}
+
+- (HkAvcStatus)receiveSampleBuffer:(CMSampleBufferRef *)output identifier:(int64_t *)identifier
 {
     if (!output) return HkAvcInvalid;
     *output = nullptr;
@@ -207,7 +219,7 @@ static NSData *accessUnit(CMSampleBufferRef sample, size_t prefix, NSData *sets,
         (__bridge CFDictionaryRef)options, &image);
     if (result == kCVReturnWouldExceedAllocationThreshold) return HkAvcAgain;
     if (result) return HkAvcFailed;
-    auto status = [self copyFrame:image output:output];
+    auto status = [self copyFrame:image output:output identifier:identifier];
     CFRelease(image);
     if (status == HkAvcFailed) [self close];
     return status;

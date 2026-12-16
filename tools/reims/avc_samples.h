@@ -6,6 +6,8 @@
 + (instancetype)decoderWithFormatDescription:(CMVideoFormatDescriptionRef)format;
 - (enum HkAvcStatus)enqueueSampleBuffer:(CMSampleBufferRef)sample;
 - (enum HkAvcStatus)receiveSampleBuffer:(CMSampleBufferRef *)output;
+- (enum HkAvcStatus)enqueueSampleBuffer:(CMSampleBufferRef)sample identifier:(int64_t *)identifier;
+- (enum HkAvcStatus)receiveSampleBuffer:(CMSampleBufferRef *)output identifier:(int64_t *)identifier;
 - (enum HkAvcStatus)drain;
 - (void)close;
 @end

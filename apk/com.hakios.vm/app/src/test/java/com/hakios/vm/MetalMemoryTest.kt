@@ -178,6 +178,7 @@ class MetalMemoryTest {
         val video = "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes"
         val avc = "reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels"
         val samples = "reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709"
+        val vt = "reims: IOSurface VideoToolbox verified 6 retained frames, 2 synchronous handlers and suppressed output"
         val color = "reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples"
         val full = "reims: child video-full exited"
         val patched = "reims: IOSurface partial blits, peer pixels and padding verified"
@@ -193,11 +194,14 @@ class MetalMemoryTest {
             "reims: panel swap 1 layers=1 display=1125x2436 completed" +
             "reims: panel swap 2 layers=2 display=1125x2436 completed" + rendered + waiting +
             peer + "reims: IOSurface CPU frame 0 and padding verified" +
-            "reims: child video exited" + full + resumed + patched + video + color + avc + samples +
+            "reims: child video exited" + full + resumed + patched + video + color + avc + samples + vt +
             "reims: probe finished"
         assertTrue(MetalMemory.verified(records))
         assertFalse(MetalMemory.verified(records - full + full))
         assertFalse(MetalMemory.verified(records + video))
+        assertFalse(MetalMemory.verified(records - vt))
+        assertFalse(MetalMemory.verified(records + vt))
+        assertFalse(MetalMemory.verified(records - samples + samples))
         assertFalse(MetalMemory.verified(records - samples))
         assertFalse(MetalMemory.verified(records + samples))
         assertFalse(MetalMemory.verified(records - avc + avc))
@@ -242,15 +246,14 @@ class MetalMemoryTest {
             "reims vm method=0x103 result=0 client=$client", "reims vm wake=1 client=$client")
         val close = "reims vm closed slot=1 client=3"
         val parent = opened(0, 2)
+        fun decoder(tags: List<Int>) = listOf("reims AVC decoder=c2.test.decoder size=176x96") +
+            tags.map { "reims AVC frame pts=$it bytes=25344" } + "reims AVC closed"
         val release = "reims event released name=7"
         val records = parent + opened(1, 3) + "reims event export name=7 client=3 value=0" + close +
             "reims event import name=7 client=2 value=7" + opened(1, 4) +
             "reims event import name=7 client=4 value=7" + "reims vm closed slot=1 client=4" +
-            release + "reims AVC decoder=c2.test.decoder size=176x96" +
-            List(6) { "reims AVC frame pts=${1234 + it * 40000} bytes=25344" } +
-            "reims AVC closed" + "reims AVC decoder=c2.test.decoder size=176x96" +
-            (1..6).map { "reims AVC frame pts=$it bytes=25344" } +
-            "reims AVC closed" + "reims vm closed slot=0 client=2"
+            release + decoder(List(6) { 1234 + it * 40000 }) + decoder((1..6).toList()) +
+            decoder((1..6).toList()) + decoder(listOf(1, 2)) + "reims vm closed slot=0 client=2"
         val host = listOf("gpu-host: context 2: deferring close client=3 queues=2 blocks=6",
             "gpu-host: context 2: deferred close completed client=3")
         fun verified(trace: List<String>) = MetalMemory.verifiedSessions(trace, host)
@@ -261,7 +264,9 @@ class MetalMemoryTest {
         assertFalse(verified(records.map { it.replace("pts=41234", "pts=1234") }))
         assertFalse(verified(records.map { it.replace("25344", "25343") }))
         assertFalse(verified(records.map { it.replace("pts=5 ", "pts=6 ") }))
-        assertFalse(verified(records.dropLast(9) + records.last()))
+        assertFalse(verified(records.dropLast(5) + records.last()))
+        assertFalse(verified(records.dropLast(5) + decoder(listOf(2, 1)) + records.last()))
+        assertFalse(verified(records.dropLast(13) + decoder(listOf(1, 2)) + records.last()))
         assertFalse(verified(records.dropLast(2) + records.last() + "reims AVC closed"))
         assertFalse(verified(records + "reims AVC closed"))
         assertFalse(verified(records.map { it.replace("name=7 client=4", "name=8 client=4") }))

@@ -78,7 +78,8 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                 "reims: IOSurface NV12 and P010 luma, chroma and peer data verified across 8 planes",
                 "reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples",
                 "reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels",
-                "reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709")
+                "reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709",
+                "reims: IOSurface VideoToolbox verified 6 retained frames, 2 synchronous handlers and suppressed output")
 
         fun verifiedDeferredClose(host: List<String>, abrupt: String): Boolean {
             if (host.any { "its close was answered" in it || "close notification failed" in it }) return false
@@ -101,13 +102,17 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
             }?.groupValues?.get(1) ?: return false
             val decoder = Regex("""reims AVC decoder=\S+ size=176x96""")
             val avc = lines.filter { it.startsWith("reims AVC ") }
-            val timestamps = listOf(List(6) { 1234 + it * 40000 }, (1..6).toList())
-            val runs = avc.chunked(8)
-            if (runs.size != timestamps.size) return false
-            for ((run, tags) in runs.zip(timestamps)) {
-                if (run.size != tags.size + 2 || !decoder.matches(run.first()) || run.last() != "reims AVC closed" ||
-                    run.subList(1, run.lastIndex) != tags.map { "reims AVC frame pts=$it bytes=25344" }) return false
+            val samples = (1..6).toList()
+            val timestamps = listOf(List(6) { 1234 + it * 40000 }, samples, samples, listOf(1, 2))
+            val records = avc.iterator()
+            for (tags in timestamps) {
+                if (!records.hasNext() || !decoder.matches(records.next())) return false
+                for (tag in tags) {
+                    if (!records.hasNext() || records.next() != "reims AVC frame pts=$tag bytes=25344") return false
+                }
+                if (!records.hasNext() || records.next() != "reims AVC closed") return false
             }
+            if (records.hasNext()) return false
             val expected = listOf("reims vm opened slot=0 client=$parent", "reims vm opened slot=1 client=$abrupt",
                 "reims event export name=$name client=$abrupt value=0", "reims vm closed slot=1 client=$abrupt",
                 "reims event import name=$name client=$parent value=7", "reims vm opened slot=1 client=$normal",

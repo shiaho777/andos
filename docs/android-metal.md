@@ -89,11 +89,12 @@ cd apk/com.hakios.vm
 
 随后执行[双平面视频采样](reims-vgpu.md#双平面视频采样)，检查 8 位和 10 位的 4:2:0、4:2:2、4:4:4 纹理的直接读取、最近邻和双线性采样。成功日志须包含 `reims: IOSurface 96 YCbCr and code textures verified across 12288 reads, 12288 nearest and 24576 linear samples`。
 
-最后运行 [AVC 解码与 Metal 回读](reims-vgpu.md#avc-解码与-metal-回读)。Android 端须提供能向 AImageReader 输出可读 YUV 420 888 的 H.264 解码器。宿主依次打开和关闭两个会话，每个会话记录六帧，每帧 25,344 字节。第一组使用微秒时间戳，第二组使用 1 至 6 的帧编号，由客体恢复 [Core Media 样本](reims-vgpu.md#core-media-样本)的原始时间。请同步更新 APK、客体驱动、`video.metallib` 和 `guest.bin`。成功时客体依次输出以下两行。
+最后运行 [AVC 解码与 Metal 回读](reims-vgpu.md#avc-解码与-metal-回读)。Android 端须提供能向 AImageReader 输出可读 YUV 420 888 的 H.264 解码器。宿主依次打开和关闭四个会话，分别解码 6、6、6、2 帧，每帧 25,344 字节。第一组使用微秒时间戳，后三组使用帧编号，由客体恢复 [Core Media 样本](reims-vgpu.md#core-media-样本)的原始时间。最后两组验证[进程内 VideoToolbox 会话](reims-vgpu.md#进程内-videotoolbox-会话)的回调与图像生命周期。请同步更新 APK、客体驱动、`video.metallib` 和 `guest.bin`。成功时客体依次输出以下三行。
 
 ```text
 reims: IOSurface AVC verified 6 timestamps, 152064 NV12 bytes and 101376 Metal pixels
 reims: IOSurface Core Media verified 6 AVCC samples, exact PTS, retained pixels and BT.709
+reims: IOSurface VideoToolbox verified 6 retained frames, 2 synchronous handlers and suppressed output
 ```
 
 
