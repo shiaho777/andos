@@ -272,6 +272,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
     }
 
     internal fun testMetalBoard(widgets: Boolean, action: AppAction?, scratch: File, verify: String?, luma: Boolean,
+                                onPauseChanged: ((Boolean) -> Unit)?,
                                 onStatus: (SessionStatus) -> Unit, onScanout: (SharedScanout?) -> Unit): String =
         synchronized(runtimeLock) {
             check(BuildConfig.DEBUG && BuildConfig.METAL_BOARD && available())
@@ -291,7 +292,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                 require(!widgets && action == null && verify == null)
                 scratch.resolve("luma.bin").also { require(it.isFile) }
             } else null
-            val test = MetalBoardTest(kvm = kvmStatus() == null, widgets = widgets, luma = fixture)
+            val test = MetalBoardTest(kvmStatus() == null, widgets, fixture, onPauseChanged)
             runIos(state, RenderMode.METAL, 60f, onStatus, {}, onScanout, action, boardTest = test)
         }
 
@@ -706,6 +707,12 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         var nextSavePoll = 0L
         val console = RandomAccessFile(serial, "r")
         val serialBuffer = ByteArray(32768)
+        fun confirmPause(paused: Boolean) {
+            val notify = boardTest?.onPauseChanged ?: return
+            val status = qmp.command("query-status").getJSONObject("return")
+            check(status.getBoolean("running") == !paused && status.getString("status") == if (paused) "paused" else "running")
+            notify(paused)
+        }
         monitorThread = Thread.currentThread()
         try {
             while (!stopped && vm.isAlive &&
@@ -737,10 +744,12 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         LockSupport.parkNanos(65_000_000)
                         continue
                     }
+                    metal?.control?.setPaused(false)
                     qmp.command("cont")
                     deadline += now - pausedAt
                     kernelDeadline += now - pausedAt
                     pausedAt = null
+                    confirmPause(false)
                     Log.i("HakiOS", "iOS resumed")
                 }
                 if ((finishRequested || wantsCheckpoint) && panicAt == null && saveDeadline == null) {
@@ -852,7 +861,9 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                     }
                     if (input == null && pauseRequested && !finishRequested) {
                         qmp.command("stop")
+                        metal?.control?.setPaused(true)
                         pausedAt = now
+                        confirmPause(true)
                         Log.i("HakiOS", "iOS paused")
                         continue
                     }

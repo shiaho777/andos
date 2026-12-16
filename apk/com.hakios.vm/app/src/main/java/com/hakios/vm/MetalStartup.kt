@@ -21,7 +21,8 @@ internal fun verifyBoardPipelines(lines: Sequence<String>) {
     check(started) { "缺少 Vulkan 宿主启动记录。" }
 }
 
-internal class MetalBoardTest(val kvm: Boolean, widgets: Boolean, val luma: File? = null) {
+internal class MetalBoardTest(val kvm: Boolean, widgets: Boolean, val luma: File? = null,
+                              val onPauseChanged: ((Boolean) -> Unit)? = null) {
     val slowClock = (widgets || luma != null) && !kvm
     val arguments = if (slowClock) listOf("-fw_cfg", "name=opt/hakios/tcg-widget-clock,string=1") else emptyList()
 }

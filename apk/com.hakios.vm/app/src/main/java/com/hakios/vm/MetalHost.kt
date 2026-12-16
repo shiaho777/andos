@@ -54,7 +54,8 @@ internal fun metalBridgeError(lines: Sequence<String>): String {
     }
 }
 
-internal class MetalVm(val directory: File, val memory: MetalMemory, val failure: () -> String?) {
+internal class MetalVm(val directory: File, val memory: MetalMemory, val failure: () -> String?,
+                       val control: MetalBridgeControl) {
     fun hasCompletions() = directory.resolve("bridge.log").useLines { lines ->
         lines.any { it.startsWith("reims vm wake=") }
     }
@@ -103,9 +104,14 @@ internal class MetalHost private constructor(
     private fun start(name: String, output: File, vararg arguments: String): Process =
         ProcessBuilder(libraries.resolve(name).absolutePath, *arguments)
             .directory(directory)
-            .redirectErrorStream(true)
-            .redirectOutput(output)
             .apply {
+                if (arguments.lastOrNull() == "--vm") {
+                    redirectError(output)
+                    environment()["HAKIOS_REIMS_PAUSE"] = "1"
+                } else {
+                    redirectErrorStream(true)
+                    redirectOutput(output)
+                }
                 environment()["LD_LIBRARY_PATH"] = libraries.absolutePath
                 environment()["HOME"] = directory.absolutePath
                 environment()["TMPDIR"] = directory.absolutePath
@@ -215,25 +221,17 @@ internal class MetalHost private constructor(
             else -> null
         }
         try {
-            val deadline = SystemClock.elapsedRealtime() + 10_000
-            while (SystemClock.elapsedRealtime() < deadline) {
-                failure()?.let { error(it) }
-                val ready = trace.useLines { it.firstOrNull { line -> line.startsWith("reims vm ready ") } }
-                if (ready != null) {
-                    val memory = MetalMemory.parse(ready)
-                    memory.checkFiles(directory)
-                    val result = action(MetalVm(directory, memory, ::failure))
-                    failure()?.let { error(it) }
-                    if (verifySessions) {
-                        check(MetalMemory.verifiedSessions(trace.readLines(), log.readLines())) {
-                            "Metal 多进程队列、共享事件或资源回收验证失败。"
-                        }
-                    }
-                    return result
+            val control = MetalBridgeControl(bridge.inputStream, bridge.outputStream, ::failure)
+            val memory = control.connect()
+            memory.checkFiles(directory)
+            val result = action(MetalVm(directory, memory, ::failure, control))
+            failure()?.let { error(it) }
+            if (verifySessions) {
+                check(MetalMemory.verifiedSessions(trace.readLines(), log.readLines())) {
+                    "Metal 多进程队列、共享事件或资源回收验证失败。"
                 }
-                Thread.sleep(25)
             }
-            error("无法连接虚拟机和 Vulkan 宿主。")
+            return result
         } finally {
             stop(bridge)
             trace.useLines { lines ->

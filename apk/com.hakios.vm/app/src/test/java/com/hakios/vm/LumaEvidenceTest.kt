@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LumaEvidenceTest {
+    @Test fun pauseScansAndCheckpointsMustBracketTheRightFrames() {
+        val pauses = listOf("reims event import name=1 client=5 value=0",
+            "reims vm paused scans=10", "reims vm resumed scans=10",
+            "reims vm paused scans=20", "reims vm resumed scans=20", "reims event released name=1")
+        val guest = listOf("signal=5 readback=576", "apk-state: saved", "signal=9 readback=576",
+            "reims: luma rendered", "apk-state: saved").joinToString("\r\r\n")
+        LumaEvidence.verifyPauses(guest, pauses)
+        for (entry in pauses) assertThrows(IllegalStateException::class.java) {
+            LumaEvidence.verifyPauses(guest, pauses - entry)
+        }
+        for (broken in listOf(pauses.map { it.replace("20", "10") },
+            pauses.map { it.replace("resumed scans=20", "resumed scans=21") })) {
+            assertThrows(IllegalStateException::class.java) { LumaEvidence.verifyPauses(guest, broken) }
+        }
+        for (broken in listOf(guest.replaceFirst("apk-state: saved", "apk-state: save failed"),
+            guest.replace("signal=9 readback=576", "apk-state: saved"), guest.substringBeforeLast("apk-state: saved"))) {
+            assertThrows(IllegalStateException::class.java) { LumaEvidence.verifyPauses(broken, pauses) }
+        }
+    }
+
     @Test fun tapTheNextSceneOnlyAfterTheCurrentMarkerAndSkyMatch() {
         val buttons = listOf(110, 453, 281, 110, 453, 281)
         val sky = listOf(0x559dc7, 0x0e143c, 0x513c94)

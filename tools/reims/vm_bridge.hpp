@@ -1,6 +1,7 @@
 #pragma once
 #include <fcntl.h>
 #include <thread>
+#include "vm_pause.hpp"
 
 static_assert(sizeof(HkReimsControl) <= HK_REIMS_SIZE && HK_REIMS_SIZE <= HK_REIMS_NATIVE_SIZE);
 static_assert(HK_REIMS_FIRST_BLOCK == RGFX_ALLOCATIONS_OFFSET);
@@ -88,10 +89,13 @@ static int runVm(const char *socket)
     require(box != MAP_FAILED, "VM control mapping");
     close(control);
     box->hello = {HK_REIMS_MAGIC, HK_REIMS_VERSION, link.regionSize};
-    printf("reims vm ready %llu %u %llu %llu %llu\n", HK_REIMS_NATIVE_PA, HK_REIMS_NATIVE_SIZE,
+    const bool controlled = getenv("HAKIOS_REIMS_PAUSE") != nullptr;
+    printf("reims vm ready %llu %u %llu %llu %llu%s\n", HK_REIMS_NATIVE_PA, HK_REIMS_NATIVE_SIZE,
            HK_REIMS_DATA_PA + HK_REIMS_FIRST_BLOCK, static_cast<unsigned long long>(link.regionSize - HK_REIMS_FIRST_BLOCK),
-           HK_REIMS_FIRST_BLOCK);
+           HK_REIMS_FIRST_BLOCK, controlled ? " pause=1" : "");
+    unsigned long long scans = 0;
     for (;;) {
+        ++scans;
         bool idle = true;
         for (unsigned i = 0; i <= HK_REIMS_SESSIONS; i++) {
             auto &slot = box->boxes[i];
@@ -123,6 +127,8 @@ static int runVm(const char *socket)
             slot.message = message;
             __atomic_store_n(&slot.reply, next, __ATOMIC_RELEASE);
         }
-        if (idle) usleep(500);
+        if (!idle) continue;
+        if (controlled) require(waitForVmWork(STDIN_FILENO, STDOUT_FILENO, scans), "VM pause channel");
+        else usleep(500);
     }
 }

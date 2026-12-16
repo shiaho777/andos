@@ -13,7 +13,7 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 
 internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, install: Boolean, uninstall: Boolean, launchOrbit: Boolean,
-                                             luma: Boolean = false) {
+                                             luma: Boolean = false, pause: Boolean = false) {
     val ipa = ipaId?.let { id ->
         val library = IpaLibrary(targetContext.noBackupFilesDir.resolve("ipa"))
         val item = library.items().single { it.info?.id == id }
@@ -32,7 +32,7 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
                 scratch.resolve("luma.bin").outputStream().use { source.copyTo(it) }
             }
         }
-        bootBoard(widgets, ipa, scratch, null, luma = luma)
+        bootBoard(widgets, ipa, scratch, null, luma = luma, pause = pause)
         if (install) {
             val cache = targetContext.cacheDir
             cache.resolve("springboard.png").copyTo(cache.resolve("installed.png"), overwrite = true)
@@ -62,12 +62,13 @@ internal fun Instrumentation.verifyMetalBoard(widgets: Boolean, ipaId: String?, 
 }
 
 private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch: File, verify: String?, launchOrbit: Boolean = false,
-                                      luma: Boolean = false) {
+                                      luma: Boolean = false, pause: Boolean = false) {
     val intent = Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val activity = startActivitySync(intent) as MainActivity
     val launcher = QemuLauncher(targetContext)
     val orbit = if (launchOrbit) OrbitCheck(launcher, targetContext.cacheDir, ipa is SavedAppAction) else null
-    val stream = if (luma) LumaCheck(launcher, targetContext.cacheDir) else null
+    val stream = if (luma) LumaCheck(launcher, targetContext.cacheDir, pause) else null
+    val onPause = if (pause) checkNotNull(stream)::pauseChanged else null
     val capture = targetContext.cacheDir.resolve("springboard.png")
     capture.delete()
     val ready = AtomicBoolean()
@@ -89,7 +90,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
         }
     }
     try {
-        val result = launcher.testMetalBoard(widgets, ipa, scratch, verify, luma, { status ->
+        val result = launcher.testMetalBoard(widgets, ipa, scratch, verify, luma, onPause, { status ->
             Log.i("HakiOSMetal", status.text)
             if (status.phase == SessionPhase.READY) ready.set(true)
         }) { frame ->
@@ -102,7 +103,7 @@ private fun Instrumentation.bootBoard(widgets: Boolean, ipa: AppAction?, scratch
                         if (bitmap == null || snapshot != null) return
                         frames++
                         if (stream != null) {
-                            if (stream.observe(bitmap)) snapshot = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                            if (stream.observe(bitmap, frame)) snapshot = bitmap.copy(Bitmap.Config.ARGB_8888, false)
                             return
                         }
                         if (!ready.get()) return

@@ -192,6 +192,31 @@ done
 
 在 API 35 ARM64 模拟器上，双核 TCG 与 Android Vulkan 宿主完成了一次 iOS 16.5 冷启动测试。客体记录了五次按下和松开，Android 依次捕获星形中心横坐标为 222、192、162、132、102、72 的六帧。退出时收到 `apk-state: saved`，测试前后系统盘摘要一致。日志中的两次 `PBGRAXm_A2Xghfc` 加载失败对应[通用 BGRA8 管线缓存未命中](reims-vgpu.md#bgra8-首次绘制)。本次使用慢速客体时钟，未验证 KVM 真机或持续帧率。
 
+### 暂停和恢复 Metal 虚拟机
+
+新版 [Android 启动器](../apk/com.hakios.vm/app/src/main/java/com/hakios/vm/QemuLauncher.kt) 先用 QMP 停止虚拟 CPU，再请求 [Metal 通信进程](../tools/reims/vm_bridge.hpp) 停止扫描共享内存。切到后台时沿用原有的存档流程，在保存请求结束后暂停。通信主线程处理完已发布的请求，在一轮空闲扫描后确认暂停，随后阻塞在控制管道上。正常运行时，空闲扫描的等待时间仍为 500 微秒。等待 GPU 完成通知的线程保留连接，Vulkan 宿主可以继续处理已经提交的命令。
+
+恢复时，启动器先等通信主线程应答，再让 QEMU 继续执行。暂停应答最多等 30 秒，给已发出的宿主请求留出时间。恢复应答最多等 5 秒。超时、通信进程退出或应答错误都会结束本次运行。升级时重新构建 Metal 运行时和 APK。旧版通信进程没有在启动消息中声明 `pause=1`，启动器只暂停 QEMU。
+
+使用上节的两份调试 APK 和已导入的系统盘，执行以下测试。
+
+```sh
+adb shell am instrument -w -r -e metal luma-pause com.hakios.vm.test/com.hakios.vm.LayerReplayTest
+adb exec-out run-as com.hakios.vm cat cache/qemu/luma-bridge.log | grep -E 'paused|resumed'
+adb logcat -d -s HakiOS:I HakiOSMetal:I | grep -E 'paused|resumed|Luma presented'
+```
+
+测试在 Luma 显示第一帧后调用手动暂停，在第三帧后调用切到后台时的保存和暂停入口。每次都用 QMP 的 `query-status` 核对暂停与运行状态，并检查暂停四秒前后显示序号不变。每对 `reims vm paused` 与 `reims vm resumed` 日志中的 `scans` 必须相等，两次暂停之间必须继续扫描。恢复后通过触屏切换场景，沿用六帧像素、共享事件和纹理回读检查。客体在中途和退出时都要返回 `apk-state: saved`。这项测试没有模拟 Android 回收应用进程。
+
+API 35 ARM64 模拟器上，TCG 运行 iOS 16.5 时得到以下记录。用通信进程主线程的 `/proc/<pid>/wchan` 和 `/proc/<pid>/status` 交叉检查。两段暂停期间的采样均显示 `pipe_read`，主动上下文切换次数保持不变。
+
+| 触发方式 | 暂停时长 | 显示序号 | 共享内存扫描次数 | 主线程主动上下文切换次数 |
+| --- | ---: | --- | --- | --- |
+| 手动暂停 | 4,001 毫秒 | 586 → 586 | 376,065 → 376,065 | 376,055 → 376,055 |
+| 保存并暂停 | 4,003 毫秒 | 670 → 670 | 388,355 → 388,355 | 388,346 → 388,346 |
+
+两次恢复后均成功切换场景，六帧显示和五次纹理回读通过。这些计数只反映通信主线程的行为，未测量整机功耗或 KVM 真机表现。
+
 ### 天气和日历小组件
 
 系统盘包含小组件扩展和 `chronod`，精简启动镜像可能缺少相应的 launchd 配置。[构建脚本](../userland/build-disk-boot.sh)在 Metal 桌面镜像中补齐缺失的 `chronod`、`weatherd` 和 `maild` 按需任务。首次启动时系统还会枚举邮件等扩展，缺少 `maild` 会导致邮件扩展退出。脚本保留已有任务，沿用原来的优先级调整。普通启动和计算自检不添加这些任务。

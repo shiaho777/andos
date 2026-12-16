@@ -74,6 +74,23 @@ internal object LumaEvidence {
         }
     }
 
+    fun verifyPauses(guest: String, bridge: List<String>) {
+        val pauses = bridge.filter { it.startsWith("reims vm paused") || it.startsWith("reims vm resumed") }
+        check(pauses.size == 4) { "缺少 Metal 暂停应答，请更新通信进程。" }
+        val scans = Regex("""reims vm paused scans=([1-9]\d*)""")
+        var last = 0L
+        for ((stop, start) in pauses.chunked(2)) {
+            val count = checkNotNull(scans.matchEntire(stop)).groupValues[1].toLong()
+            check(count > last && start == "reims vm resumed scans=$count")
+            last = count
+        }
+        check(bridge.indexOfFirst { it.startsWith("reims event import ") } in 0 until bridge.indexOf(pauses.first()))
+        check(bridge.indexOf(pauses.last()) < bridge.indexOfFirst { it.startsWith("reims event released ") })
+        val saves = Regex("""(?m)^apk-state: saved$""").findAll(guest).map { it.range.first }.toList()
+        check(saves.size == 2 && saves[0] in guest.indexOf("signal=5 readback=") until guest.indexOf("signal=9 readback=") &&
+            saves[1] > guest.indexOf("reims: luma rendered")) { "未确认后台和退出时的两次 iOS 保存。" }
+    }
+
     fun verifySharing(bridge: List<String>, host: List<String>) {
         val events = bridge.filter { it.startsWith("reims event ") }
         check(events.size == 3) { "Luma 共享事件记录不完整 $events" }
