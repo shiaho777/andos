@@ -304,6 +304,41 @@ static BOOL verifySrgbCubic(const float *direct, const float *indirect, MTLPixel
     return YES;
 }
 
+static int reflectTexel(int n, int size)
+{
+    int period = 2 * size;
+    int t = (n % period + period) % period;
+    return t < size ? t : period - 1 - t;
+}
+
+static BOOL verifyMirror(const float *reads, const float *direct, const float *indirect, unsigned slot, BOOL subsampled)
+{
+    const int dx[] = {0, 1, 1, 0}, dy[] = {1, 1, 0, 0};
+    const int offset[] = {0, 1, -1};
+    for (int y = 0; y < ColorHeight; ++y) for (int x = 0; x < ColorWidth; ++x) {
+        int pixel = y * ColorWidth + x;
+        for (int channel = 0; channel < 3; ++channel) for (int tap = 0; tap < 4; ++tap) {
+            int u = 5 * x - 31 - ((x & 3) == 0) + dx[tap] + offset[channel];
+            int v = 5 * y - 13 - ((y & 3) == 0) + dy[tap] - offset[channel];
+            int edge = MAX(0, MIN(ColorWidth - 1, u));
+            u = subsampled || channel == 2 ? edge : reflectTexel(u, ColorWidth);
+            if (subsampled) v = MAX(0, MIN(ColorHeight - 1, v));
+            else if (channel == 1) v = (v % ColorHeight + ColorHeight) % ColorHeight;
+            else v = reflectTexel(v, ColorHeight);
+            int lane = 4 * channel + tap;
+            float expected = reads[(v * ColorWidth + u) * 72 + channel];
+            float a = direct[pixel * 12 + lane];
+            float b = indirect[pixel * 12 + lane];
+            if (!(fabsf(a - expected) <= 1.0f / 2048 && fabsf(b - expected) <= 1.0f / 2048)) {
+                printf("reims: mirror texture %u at %d,%d lane %d got %.8g and %.8g expected %.8g\n",
+                       slot, x, y, lane, a, b, expected);
+                return NO;
+            }
+        }
+    }
+    return YES;
+}
+
 static BOOL verifyGather(const float *reads, const float *indirect, MTLPixelFormat format)
 {
     const int dx[] = {0, 1, 1, 0}, dy[] = {1, 1, 0, 0};
@@ -358,6 +393,15 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
         printf("reims: indirect pipeline failed %s\n", error.description.UTF8String ?: "unknown");
         return NO;
     }
+    NSString *names[] = {@"hakios_mirror", @"hakios_mirror_indirect"};
+    id<MTLComputePipelineState> mirrors[2];
+    for (unsigned path = 0; path < 2; ++path) {
+        id<MTLFunction> gather = [library newFunctionWithName:names[path]];
+        if (!gather || !(mirrors[path] = [queue.device newComputePipelineStateWithFunction:gather error:&error])) {
+            printf("reims: %s pipeline failed %s\n", names[path].UTF8String, error.description.UTF8String ?: "unknown");
+            return NO;
+        }
+    }
     id<MTLArgumentEncoder> args = [indirect newArgumentEncoderWithBufferIndex:1];
     if (!args.encodedLength) {
         printf("reims: missing texture argument encoder\n");
@@ -366,6 +410,10 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     NSUInteger stride = (args.encodedLength + 255) & ~(NSUInteger)255;
     id<MTLBuffer> arguments = [queue.device newBufferWithLength:Textures * stride options:MTLResourceStorageModeShared];
     NSMutableArray<id<MTLTexture>> *images = [NSMutableArray arrayWithCapacity:Textures];
+    enum { MirrorStride = ColorWidth * ColorHeight * 12, MirrorBlock = Textures * MirrorStride };
+    id<MTLBuffer> reflected = [queue.device newBufferWithLength:2 * MirrorBlock * sizeof(float)
+                                                       options:MTLResourceStorageModeShared];
+    if (!reflected) return NO;
     id<MTLBuffer> output = [queue.device newBufferWithLength:Textures * (ColorStride + IndirectStride) * sizeof(float)
                                                     options:MTLResourceStorageModeShared];
     MTLSamplerDescriptor *sampler = [MTLSamplerDescriptor new];
@@ -476,6 +524,21 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
         [encoder dispatchThreadgroups:MTLSizeMake(ColorWidth / 8, ColorHeight / 4, 1)
                 threadsPerThreadgroup:MTLSizeMake(8, 4, 1)];
     }
+    for (unsigned path = 0; path < 2; ++path) {
+        [encoder setComputePipelineState:mirrors[path]];
+        for (unsigned slot = 0; slot < Textures; ++slot) {
+            if (path) {
+                [encoder useResource:images[slot] usage:MTLResourceUsageRead];
+                [encoder setBuffer:arguments offset:slot * stride atIndex:1];
+            } else {
+                [encoder setTexture:images[slot] atIndex:0];
+            }
+            NSUInteger offset = (path * MirrorBlock + slot * MirrorStride) * sizeof(float);
+            [encoder setBuffer:reflected offset:offset atIndex:0];
+            [encoder dispatchThreadgroups:MTLSizeMake(ColorWidth / 8, ColorHeight / 4, 1)
+                    threadsPerThreadgroup:MTLSizeMake(8, 4, 1)];
+        }
+    }
     [encoder endEncoding];
     if (!finish(command)) return NO;
     for (unsigned slot = 0; slot < Views; ++slot) {
@@ -485,6 +548,9 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     for (unsigned slot = 0; slot < Textures; ++slot) {
         const float *direct = (const float *)output.contents + slot * ColorStride;
         const float *actual = (const float *)output.contents + Textures * ColorStride + slot * IndirectStride;
+        const float *values = (const float *)reflected.contents + slot * MirrorStride;
+        BOOL subsampled = slot < Views && colorLayouts[slot / (8 * ColorViews)].dx > 1;
+        if (!verifyMirror(direct, values, values + MirrorBlock, slot, subsampled)) return NO;
         if (slot >= Views && !verifyGather(direct, actual, formats[slot - Views])) return NO;
         if (slot >= SrgbStart && !verifySrgbCubic(direct, actual, formats[slot - Views], (slot - SrgbStart) % 2)) return NO;
         for (unsigned i = 0; i < IndirectStride; ++i) {
@@ -517,6 +583,8 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
            (unsigned)(Textures * ColorWidth * ColorHeight * 3), (unsigned)Textures);
     printf("reims: %u argument buffer texture branch results matched %u direct textures\n",
            (unsigned)(Textures * ColorWidth * ColorHeight * 4), (unsigned)Textures);
+    printf("reims: %u mirrored bicubic gathers verified across %u direct and indirect textures\n",
+           (unsigned)(Textures * ColorWidth * ColorHeight * 6), (unsigned)Textures);
     unsigned count = Views * ColorWidth * ColorHeight;
     printf("reims: IOSurface %u YCbCr, code and sRGB textures verified across %u reads, %u nearest, %u linear, %u mixed, %u anisotropic, %u bicubic samples and %u gathers\n",
            Views, count, count, count * 2, count * 4, count * 4, count * 2, count * 4);

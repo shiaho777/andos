@@ -97,8 +97,11 @@ reims: 38912 argument buffer bicubic samples matched 152 direct textures
 reims: 77824 argument buffer bicubic gathers matched 152 direct textures
 reims: 58368 argument buffer bicubic selections matched 152 direct textures
 reims: 77824 argument buffer texture branch results matched 152 direct textures
+reims: 116736 mirrored bicubic gathers verified across 152 direct and indirect textures
 reims: IOSurface 144 YCbCr, code and sRGB textures verified across 18432 reads, 18432 nearest, 36864 linear, 73728 mixed, 73728 anisotropic, 36864 bicubic samples and 73728 gathers
 ```
+
+其中[镜像重复寻址](reims-vgpu.md#镜像重复寻址的四点读取)分别验证直接绑定和参数缓冲区的结果。如果报告 `mirror texture`，可按纹理序号、像素和分量定位。日志依次打印直接绑定读数、间接绑定读数和 CPU 参考值。
 
 最后运行 [AVC 解码与 Metal 回读](reims-vgpu.md#avc-解码与-metal-回读)。Android 端须提供能向 AImageReader 输出可读 YUV 420 888 的 H.264 解码器。这项单路自检与[双路 VideoToolbox 测试](reims-vgpu.md#通过系统媒体服务解码)分开运行。宿主依次打开和关闭四个会话，分别解码 6、6、6、2 帧，每帧 25,344 字节。第一组使用微秒时间戳，后三组使用帧编号，由客体恢复 [Core Media 样本](reims-vgpu.md#core-media-样本)的原始时间。最后两组验证[进程内 VideoToolbox 会话](reims-vgpu.md#进程内-videotoolbox-会话)的回调与图像生命周期。请同步更新 APK、客体驱动、`video.metallib` 和 `guest.bin`。成功时客体依次输出以下三行。
 

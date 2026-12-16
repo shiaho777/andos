@@ -100,3 +100,31 @@ kernel void hakios_indirect(constant HkVideoArguments &args [[buffer(1)]],
     pixels[index + 11] = merged.sample(tiled, uv, level(2), int2(1, -1));
     pixels[index + 12] = merged.gather(cubic, at, int2(0), component::x);
 }
+
+static inline void mirrorGather(texture2d<float> image, device float4 *pixels, uint2 position)
+{
+    uint2 size = uint2(image.get_width(), image.get_height());
+    uint index = 3 * (position.y * size.x + position.x);
+    float2 phase = float2(position & 3u) + 1019.0f;
+    constexpr sampler reflect(coord::normalized, address::mirrored_repeat, filter::bicubic);
+    constexpr sampler reflectX(coord::normalized, s_address::mirrored_repeat, t_address::repeat, filter::bicubic);
+    constexpr sampler reflectY(coord::normalized, s_address::clamp_to_edge, t_address::mirrored_repeat, filter::bicubic);
+    float2 across = (float2(position * 5u) - float2(31, 13) + phase / 2048.0f) / float2(size);
+    pixels[index] = image.gather(reflect, across, int2(0), component::x);
+    pixels[index + 1] = image.gather(reflectX, across, int2(1, -1), component::y);
+    pixels[index + 2] = image.gather(reflectY, across, int2(-1, 1), component::z);
+}
+
+kernel void hakios_mirror(texture2d<float> image [[texture(0)]],
+                          device float4 *pixels [[buffer(0)]],
+                          uint2 position [[thread_position_in_grid]])
+{
+    mirrorGather(image, pixels, position);
+}
+
+kernel void hakios_mirror_indirect(constant HkVideoArguments &args [[buffer(1)]],
+                                   device float4 *pixels [[buffer(0)]],
+                                   uint2 position [[thread_position_in_grid]])
+{
+    mirrorGather(args.image, pixels, position);
+}

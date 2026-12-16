@@ -1,0 +1,155 @@
+diff --git a/crates/metal2vulkan/src/lower/sampler/bicubic.rs b/crates/metal2vulkan/src/lower/sampler/bicubic.rs
+index 4ab68c2..bed4ca8 100644
+--- a/crates/metal2vulkan/src/lower/sampler/bicubic.rs
++++ b/crates/metal2vulkan/src/lower/sampler/bicubic.rs
+@@ -193,15 +193,10 @@ pub(super) fn state(r: SamplerRef) -> Result<Option<SamplerState>, Error> {
+     Ok((s.min_filter == Filter::Bicubic || s.mag_filter == Filter::Bicubic).then_some(s))
+ }
+
+-/// The checks every operation through bicubic sampler `s` passes, on a texture of dimension
+-/// `dim` (`depth`, `integer`: its kind; `heap`: an argument-buffer texture), the operation a
+-/// filtered sample where `sample` (not a gather or an LOD query): what the module docs refuse of
+-/// the sampler, the texture, and the operation.
+ pub(super) fn check(
+     s: &SamplerState,
+     dim: ImageDim,
+     (depth, integer, heap): (bool, bool, bool),
+-    sample: bool,
+ ) -> Result<(), Error> {
+     let axes = match dim {
+         ImageDim::D1 => 1,
+@@ -220,10 +215,8 @@ pub(super) fn check(
+         return Err(refuse());
+     }
+     let modes = plane_modes(s, axes);
+-    // A mirrored axis is measured for a 2D texture's sample at normalized coordinates (module
+-    // docs).
+     let pixel = s.coordinates == crate::air::abi::Coordinates::Pixel;
+-    if modes.contains(&AddressMode::MirroredRepeat) && (axes == 1 || pixel || !sample) {
++    if modes.contains(&AddressMode::MirroredRepeat) && (axes == 1 || pixel) {
+         return Err(refuse());
+     }
+     Ok(())
+@@ -1518,17 +1511,28 @@ mod tests {
+     use super::*;
+
+     #[test]
+-    fn heap_bicubic_gather_requires_a_supported_texture_and_address_mode() {
++    fn bicubic_requires_a_supported_texture_and_address_mode() {
+         let s = SamplerState::from_words([0x007b_ff00_0008_1400, 0]).expect("state");
+         let heap = (false, false, true);
+-        assert!(check(&s, ImageDim::D2, heap, false).is_ok());
+-        assert!(check(&s, ImageDim::D1, heap, false).is_err());
+-        assert!(check(&s, ImageDim::D3, heap, false).is_err());
+-        assert!(check(&s, ImageDim::Cube, heap, false).is_err());
+-        assert!(check(&s, ImageDim::D2, (false, true, true), false).is_err());
+-        assert!(check(&s, ImageDim::D2, (true, false, true), false).is_err());
++        assert!(check(&s, ImageDim::D2, heap).is_ok());
++        assert!(check(&s, ImageDim::D1, heap).is_err());
++        assert!(check(&s, ImageDim::D3, heap).is_err());
++        assert!(check(&s, ImageDim::Cube, heap).is_err());
++        assert!(check(&s, ImageDim::D2, (false, true, true)).is_err());
++        assert!(check(&s, ImageDim::D2, (true, false, true)).is_err());
+         let mirrored = SamplerState { address_s: AddressMode::MirroredRepeat, ..s };
+-        assert!(check(&mirrored, ImageDim::D2, heap, false).is_err());
++        let direct = (false, false, false);
++        let pixel = SamplerState {
++            coordinates: crate::air::abi::Coordinates::Pixel,
++            ..mirrored
++        };
++        for kind in [heap, direct] {
++            assert!(check(&mirrored, ImageDim::D2, kind).is_ok());
++            assert!(check(&pixel, ImageDim::D2, kind).is_err());
++            assert!(check(&mirrored, ImageDim::D1, kind).is_err());
++        }
++        assert!(check_offset(&mirrored, Some(&[1, 0])).is_err());
++        assert!(check_offset(&mirrored, Some(&[0, 1])).is_ok());
+     }
+
+     /// One axis clamping to zero beside one clamping to a colored border reads the sampler's one
+@@ -1539,14 +1543,14 @@ mod tests {
+         // Bicubic min and mag, no mip filter, normalized, clamp to zero on every axis.
+         let zero = SamplerState::from_words([0x007b_ff00_0008_1400, 0]).expect("decodes");
+         assert_eq!(zero.address_s, AddressMode::ClampToZero);
+-        assert!(check(&zero, ImageDim::D2, (false, false, false), true).is_ok());
++        assert!(check(&zero, ImageDim::D2, (false, false, false)).is_ok());
+         for border in [BorderColor::OpaqueBlack, BorderColor::OpaqueWhite] {
+             let colored = SamplerState {
+                 address_t: AddressMode::ClampToBorder,
+                 border_color: border,
+                 ..zero
+             };
+-            assert!(check(&colored, ImageDim::D2, (false, false, false), true).is_ok());
++            assert!(check(&colored, ImageDim::D2, (false, false, false)).is_ok());
+             let planned = plan(&colored, ImageDim::D2, None).expect("planned");
+             assert_eq!(planned.border, border);
+             assert_eq!(planned.address, vec![TapAddress::Border; 2]);
+diff --git a/crates/metal2vulkan/src/lower/sampler/select.rs b/crates/metal2vulkan/src/lower/sampler/select.rs
+index f6fc807..f5de650 100644
+--- a/crates/metal2vulkan/src/lower/sampler/select.rs
++++ b/crates/metal2vulkan/src/lower/sampler/select.rs
+@@ -1196,7 +1196,7 @@ fn select_extended(
+             return Err(bicubic_refused());
+         }
+         Some(s) => {
+-            super::bicubic::check(&s, shape.dim, (false, false, false), true)?;
++            super::bicubic::check(&s, shape.dim, (false, false, false))?;
+             Some(super::bicubic::plan(&s, shape.dim, offset.clone())?)
+         }
+     };
+@@ -1461,12 +1461,8 @@ fn select_one(
+         None => None,
+     };
+     if let Some(b) = &bicubic {
+-        let sample = matches!(
+-            t.op,
+-            TexOp::Sample { compare: false, .. } | TexOp::SampleGrad { compare: false, .. }
+-        );
+         let kind = (shape.depth, integer, image.heap());
+-        super::bicubic::check(b, shape.dim, kind, sample)?;
++        super::bicubic::check(b, shape.dim, kind)?;
+     }
+     let fetch = match stat {
+         Some((r, _)) => nearest_fetch(r, shape.dim, integer)?,
+diff --git a/crates/metal2vulkan/src/tests/engine_bicubic.rs b/crates/metal2vulkan/src/tests/engine_bicubic.rs
+index 6a3c0c3..0e81fa2 100644
+--- a/crates/metal2vulkan/src/tests/engine_bicubic.rs
++++ b/crates/metal2vulkan/src/tests/engine_bicubic.rs
+@@ -1028,12 +1028,10 @@ fn heap_bicubic_samples_and_gathers_validate() {
+         text.contains(linear) && text.contains(pixel) && text.matches(sample).count() == 1,
+         "handles.ll's samplers or argument_buffer_sample's linear sample moved"
+     );
++    let call = "@air.gather_texture_2d.v4f32(ptr addrspace(1) readonly captures(none) %15, ptr addrspace(2) readonly captures(none) @__air_sampler_state, <2 x float> %13, i1 true, <2 x i32> zeroinitializer, i32 0, i32 0)";
+     let gather = format!(
+         "{}\ndeclare {{ <4 x float>, i8 }} @air.gather_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i32, i32)\n",
+-        text.replace(
+-            sample,
+-            "@air.gather_texture_2d.v4f32(ptr addrspace(1) readonly captures(none) %15, ptr addrspace(2) readonly captures(none) @__air_sampler_state, <2 x float> %13, i1 true, <2 x i32> zeroinitializer, i32 0, i32 0)",
+-        )
++        text.replace(sample, call)
+     );
+     let state = |name: &str, words: u64| {
+         format!("{name} = internal addrspace(2) constant [2 x i64] [i64 {words}, i64 0]")
+@@ -1051,10 +1049,22 @@ fn heap_bicubic_samples_and_gathers_validate() {
+         linear,
+         &state("@__air_sampler_state", bicubic_words(1, false, 0)),
+     );
++    let mirrored = gather.replace(
++        linear,
++        &state("@__air_sampler_state", bicubic_words(3, false, 0)),
++    );
++    let offset = |source: &str| {
++        assert_eq!(source.matches(call).count(), 1);
++        source.replace(call, &call.replace("zeroinitializer", "<i32 1, i32 -1>"))
++    };
++    let shifted = offset(&gather);
++    let reflected = offset(&mirrored);
+     let profiles = crate::spirv::testing::committed_profiles().expect("profiles");
+     for (name, plain, bicubic) in [
+         ("sample", &text, &bicubic_sample),
+         ("gather", &gather, &bicubic_gather),
++        ("mirror gather", &gather, &mirrored),
++        ("mirror gather offset", &shifted, &reflected),
+     ] {
+         let (Some(plain), Some(bc)) = (
+             assemble_module(&format!("heap {name} plain"), plain),
