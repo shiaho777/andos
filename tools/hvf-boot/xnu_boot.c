@@ -165,7 +165,10 @@ die(const char *what, hv_return_t err)
 }
 
 static int reims_fd;
+static pthread_t reims_thread;
+static int reims_stopping;
 static int widgets;
+static int player_pending;
 static uint8_t ring_progress;
 static uint8_t *reims_data;
 static int reims_waiting[HK_REIMS_SESSIONS + 1];
@@ -225,6 +228,7 @@ reims_worker(void *memory)
 	for (;;) {
 		int idle = 1;
 		for (unsigned i = 0; i <= HK_REIMS_SESSIONS; i++) {
+			if (__atomic_load_n(&reims_stopping, __ATOMIC_ACQUIRE)) return NULL;
 			struct HkReimsMailbox *box = &control->boxes[i];
 			uint32_t next = __atomic_load_n(&box->request, __ATOMIC_ACQUIRE);
 			if (next == box->reply) {
@@ -265,9 +269,7 @@ reims_start(const char *value)
 	if (reims_data == MAP_FAILED) die("reims region allocation", -1);
 	err = hv_vm_map(reims_data, HK_REIMS_DATA_PA, limit, HV_MEMORY_READ | HV_MEMORY_WRITE);
 	if (err) die("map reims data", err);
-	pthread_t worker;
-	if (pthread_create(&worker, NULL, reims_worker, box)) die("start reims", -1);
-	pthread_detach(worker);
+	if (pthread_create(&reims_thread, NULL, reims_worker, box)) die("start reims", -1);
 }
 
 static void
@@ -1454,6 +1456,10 @@ disk_boot_result(void)
 	}
 	line = uart_log + line_start;
 	line_start = uart_len;
+	if (player_pending) {
+		if (strstr(line, "reims: player failed") || strstr(line, "userabort: media-test[")) return -1;
+		if (strstr(line, "reims: player playback verified")) player_pending = 0;
+	}
 	if (apk_probe) {
 		if (!apk_offer_at && strstr(line, "MiniIOMobileFramebuffer: draw ring mapped for a client")) {
 			apk_offer_at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + apk_host_delay_ms * 1000000ULL;
@@ -1479,6 +1485,7 @@ main(int argc, char **argv)
 	const char *panel_dir = reims ? getenv("HAKIOS_REIMS_PANEL") : NULL;
 	int metal_board = panel_dir && getenv("HAKIOS_REIMS_SPRINGBOARD");
 	widgets = metal_board && getenv("HAKIOS_REIMS_WIDGETS");
+	player_pending = metal_board && getenv("HAKIOS_REIMS_PLAYER");
 	unsigned fb_row = FB_ROW + (metal_board ? 8 : 0);
 	size_t fb_size = (fb_row * FB_HEIGHT + PAGE - 1) & ~(PAGE - 1);
 	if (disk_boot) {
@@ -1811,7 +1818,7 @@ main(int argc, char **argv)
 				}
 			}
 			uint8_t rings = __atomic_load_n(&ring_progress, __ATOMIC_ACQUIRE);
-			capture = stable && hk_panel_ready(colored_frames, widgets, rings);
+			capture = stable && !player_pending && hk_panel_ready(colored_frames, widgets, rings);
 			if (widgets && colored_frames >= 3 && rings != HK_RINGS_READY && !waiting_for_rings) {
 				fprintf(stderr, "\n[widgets] waiting for ActivityRingsUI readbacks empty=%d filled=%d\n",
 				    !!(rings & HK_RING_EMPTY), !!(rings & HK_RING_FILL));
@@ -1832,6 +1839,8 @@ main(int argc, char **argv)
 			if (n < 0 || (size_t)n >= sizeof(path)) die("panel path", -1);
 			write_panel_to(fb, path, fb_row);
 			if (metal_board) {
+				__atomic_store_n(&reims_stopping, 1, __ATOMIC_RELEASE);
+				if (pthread_join(reims_thread, NULL)) die("stop reims", -1);
 				if (widgets) {
 					fprintf(stderr, "\n[ok] Weather and Calendar content visible for three frames\n");
 					fprintf(stderr, "[ok] ActivityRingsUI empty and filled readbacks complete\n");

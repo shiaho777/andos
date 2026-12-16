@@ -1,6 +1,6 @@
 import unittest
 
-from probe import verify_asset, verify_avc, verify_media
+from probe import verify_asset, verify_avc, verify_media, verify_player
 
 
 class AVCSessionTest(unittest.TestCase):
@@ -157,3 +157,53 @@ class AssetReaderTest(unittest.TestCase):
             self.host[-2] = original.replace(old, new)
             with self.subTest(field=old), self.assertRaises(RuntimeError):
                 self.verify()
+
+
+class PlayerTest(unittest.TestCase):
+    def setUp(self):
+        frames = [f"reims: player frame {i} verified" for i in range(6)]
+        self.opened = "hakios: mediaserverd: AVC pid=29 MediaCodec=1"
+        self.guest = [
+            "reims: player client pid=8",
+            "hakios: mediaserverd: MediaCodec AVC registration status=0",
+            self.opened,
+            *frames[:2], "reims: player clock paused", *frames[2:],
+            "reims: player end start=0 layer ready at 1s",
+            "reims: player seek verified 2/6", *frames[2:],
+            "reims: player end start=2 layer ready at 1s",
+            "reims: player playback verified",
+        ]
+        self.host = ["reims AVC decoder=c2.test.decoder size=176x96"]
+        self.host.extend(f"reims AVC frame pts={i} bytes=25344" for i in range(1, 7))
+        self.host.append("reims AVC closed")
+
+    def verify(self, extra=()):
+        verify_player("\n".join(self.guest), "\n".join([*self.host, *extra]))
+
+    def test_play_pause_and_seek(self):
+        self.verify()
+        for lines in (self.guest, self.host):
+            for i in range(len(lines)):
+                line = lines.pop(i)
+                with self.subTest(index=i, missing=line), self.assertRaises(RuntimeError):
+                    self.verify()
+                lines.insert(i, line)
+
+    def test_no_restart_before_first_end(self):
+        self.guest.insert(self.guest.index("reims: player end start=0 layer ready at 1s"), self.opened)
+        with self.assertRaises(RuntimeError):
+            self.verify(self.host)
+
+    def test_extra_decode_must_be_a_complete_session(self):
+        self.guest.append(self.opened)
+        for count in range(7):
+            self.verify([*self.host[:count + 1], self.host[-1]])
+        for extra in [[], self.host[:-1], self.host * 2, [self.host[0], self.host[2], self.host[-1]]]:
+            with self.subTest(extra=extra), self.assertRaises(RuntimeError):
+                self.verify(extra)
+
+    def test_frames_must_follow_the_seek(self):
+        index = self.guest.index("reims: player seek verified 2/6")
+        self.guest[index:index + 2] = reversed(self.guest[index:index + 2])
+        with self.assertRaises(RuntimeError):
+            self.verify()

@@ -401,11 +401,32 @@ Verified two default VideoToolbox sessions and a concurrent fallback across 18 f
 2. 完整解码六帧并通过 Metal 回读。刷新纹理缓存，再将新读取器的 `timeRange` 设为从 2002/30000 秒开始、持续 3003/30000 秒。
 3. 第二次读取时，Android 从首个关键帧开始解出五帧。应用只收到索引 2、3、4 的图像。两次读取共检查 18 个纹理平面和行尾填充。宿主日志还需确认两次 MediaCodec 会话和同一队列上的九次有序回读。
 
-成功时输出以下结果。范围仅覆盖本地单视频轨道的读取和 GPU 回读，未验证 `AVPlayer` 播放、网络流、音频同步或真机解码性能。
+成功时输出以下结果。这项测试覆盖本地单视频轨道的读取和 GPU 回读。播放器的时钟和画面输出由下一项测试单独验证。
 
 ```text
 Verified MP4, full and ranged AVAssetReader output and 18 Metal plane readbacks
 ```
+
+#### 用 AVPlayer 播放本地 MP4
+
+Metal 桌面镜像将 `com.apple.coremedia.player.xpc` 和 `com.apple.coremedia.visualcontext.xpc` 交给 iOS 16.5 的 `mediaserverd`。应用可以通过 `AVPlayerItem`、`AVPlayer` 和 `AVPlayerLayer` 播放本地 H.264 文件。应用需要逐帧处理时，还可以在播放条目上添加 `AVPlayerItemVideoOutput`，用播放时钟查询当前图像。
+
+[测试客户端](../tools/reims/player_test.m)使用系统框架，未指定解码器。执行[桌面测试](#用-android-vulkan-绘制-springboard)时将 `--springboard` 换为 `--player`，可同时加 `--widgets`。探针需要 iOS 16.5 SDK。与 `--asset` 和 `--media` 分开运行，每次指定新的输出目录。测试客户端及影片只加入临时启动镜像。
+
+- 影片是一秒钟的无声 MP4，含一个关键帧和五个预测帧。用每秒六帧的时间轴，给模拟环境留出逐帧比对的时间。
+- 正常速率播放，收到第二帧后暂停。时钟稳定后再等待 200 毫秒，要求播放时间不变。恢复播放后，检查系统发出的片尾通知、播放时间和图层就绪状态。
+- 精确跳到 2/6 秒，要求跳转完成时的时钟命中目标。再次播放到一秒钟，检查第二次片尾通知。两次播放分别核对六帧和四帧，逐帧验证显示时间及 IOSurface 上的 NV12 像素。
+- 核对媒体服务与客户端属于不同进程，首次 MediaCodec 会话完成六帧。系统可以复用已解码的画面。若片尾后再次打开解码器，也检查服务进程、连续帧编号、每帧字节数及会话关闭。
+
+成功时输出以下结果。
+
+```text
+Verified AVPlayer pause, exact seek, two end notifications and 10 NV12 frames
+```
+
+这项检查在独立进程中验证图层就绪和视频输出，未将播放器图层嵌入前台应用窗口。桌面截图用于检查 SpringBoard。测试不衡量视频流畅度，也没有覆盖网络播放、音视频同步或真机硬件解码性能。
+
+如果旧镜像能读取轨道，但 `AVPlayerItemVideoOutput` 初始化返回空值，先检查 `visualcontext.xpc`。如果创建播放器后得到 `-11819`，检查日志中是否有 `player.xpc` 查找失败。重新构建带 `--springboard-root` 的运行时并打包 APK 可更新服务配置。
 
 #### Android 通道测试
 
