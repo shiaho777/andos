@@ -1,10 +1,133 @@
+diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
+--- a/guest/bundle/src/RgfxCommandObjects.mm
++++ b/guest/bundle/src/RgfxCommandObjects.mm
+@@ -3055 +3055 @@ - (void)rgfxWriteBackCopies
+-	rgfxIOSurfaceWriteBack(_surfaceWrites);
++	rgfxIOSurfaceWriteBack(_surfaceWrites, _encoder);
+@@ -3077 +3077 @@ - (void)rgfxDeliverCompletion:(const RgfxCbComplete *)msg
+-	rgfxIOSurfaceWriteBack(_surfaceWrites);
++	rgfxIOSurfaceWriteBack(_surfaceWrites, _encoder);
+@@ -6504 +6504,2 @@ - (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
+-	rgfxIOSurfaceNoteWrite(_enc, destinationTexture);
++	rgfxIOSurfaceNoteBlit(_enc, destinationTexture, destinationSlice, destinationLevel,
++	                     MTLRegion{destinationOrigin, sourceSize});
+@@ -6522 +6523,5 @@ - (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
+-	rgfxIOSurfaceNoteWrite(_enc, destinationTexture);
++	if (options == MTLBlitOptionNone)
++		rgfxIOSurfaceNoteBlit(_enc, destinationTexture, destinationSlice, destinationLevel,
++		                     MTLRegion{destinationOrigin, sourceSize});
++	else
++		rgfxIOSurfaceNoteWrite(_enc, destinationTexture);
+@@ -6573 +6578,2 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
+-	rgfxIOSurfaceNoteWrite(_enc, destinationTexture);
++	rgfxIOSurfaceNoteBlit(_enc, destinationTexture, destinationSlice, destinationLevel,
++	                     MTLRegion{destinationOrigin, sourceSize});
+diff --git a/guest/bundle/src/RgfxEncoder.cpp b/guest/bundle/src/RgfxEncoder.cpp
+--- a/guest/bundle/src/RgfxEncoder.cpp
++++ b/guest/bundle/src/RgfxEncoder.cpp
+@@ -2105,0 +2106 @@ void RgfxEncoder::appendSegment(RgfxEncoder &segment, uint32_t reset,
++	appendAll(m_surfaceRanges, segment.m_surfaceRanges);
+diff --git a/guest/bundle/src/RgfxEncoder.hpp b/guest/bundle/src/RgfxEncoder.hpp
+--- a/guest/bundle/src/RgfxEncoder.hpp
++++ b/guest/bundle/src/RgfxEncoder.hpp
+@@ -598,0 +599,6 @@ public:
++	struct SurfaceRange {
++		const void *shadow;
++		size_t plane;
++		uint64_t row, byte, rows, bytes;
++	};
++	const std::vector<SurfaceRange> &surfaceRanges() const { return m_surfaceRanges; }
+@@ -602 +608 @@ public:
+-	void noteSurfaceWrite(std::shared_ptr<void> shadow)
++	void noteSurfaceWrite(std::shared_ptr<void> shadow, SurfaceRange range = {})
+@@ -603,0 +610,4 @@ public:
++		range.shadow = shadow.get();
++		if (m_surfaceRanges.empty() || m_surfaceRanges.back().shadow != range.shadow ||
++		    m_surfaceRanges.back().rows != 0)
++			m_surfaceRanges.push_back(range);
+@@ -842,0 +853 @@ private:
++	std::vector<SurfaceRange> m_surfaceRanges;
+diff --git a/guest/bundle/src/RgfxIOSurface.h b/guest/bundle/src/RgfxIOSurface.h
+--- a/guest/bundle/src/RgfxIOSurface.h
++++ b/guest/bundle/src/RgfxIOSurface.h
+@@ -261,0 +262,2 @@ void rgfxIOSurfaceNoteWrite(RgfxEncoder *_Nullable enc, __unsafe_unretained id _
++void rgfxIOSurfaceNoteBlit(RgfxEncoder *_Nullable enc, __unsafe_unretained id _Nullable texture,
++                           NSUInteger slice, NSUInteger level, MTLRegion region);
+@@ -464 +466 @@ void rgfxIOSurfaceNoteCommitted(const std::vector<std::shared_ptr<void>> &writes
+-void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes);
++void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes, const RgfxEncoder *_Nonnull enc);
 diff --git a/guest/bundle/src/RgfxIOSurface.mm b/guest/bundle/src/RgfxIOSurface.mm
 --- a/guest/bundle/src/RgfxIOSurface.mm
 +++ b/guest/bundle/src/RgfxIOSurface.mm
-@@ -2440,2 +2440,4 @@
--		ViewLock g(s->lock);
--		s->writeBack();
+@@ -1054,0 +1055,34 @@ void writeBack(CopyWriteLock *cpu = nullptr)
++	bool writeBackRanges(CopyWriteLock &cpu, const std::vector<RgfxEncoder::SurfaceRange> &ranges)
++	{
++		bool found = false;
++		for (const auto &r : ranges) {
++			if (r.shadow != this)
++				continue;
++			if (r.rows == 0)
++				return false;
++			found = true;
++		}
++		if (!found)
++			return false;
++		const uint64_t start = nowNs();
++		uint64_t copied = 0;
++		for (const auto &r : ranges) {
++			if (r.shadow != this)
++				continue;
++			const ShadowPlane &p = planes[r.plane];
++			uint8_t *dst = planeBase(surface, r.plane);
++			if (dst == nullptr)
++				continue;
++			for (uint64_t y = r.row; y < r.row + r.rows; ++y)
++				memcpy(dst + y * p.shape.rowBytes + r.byte,
++				       copy() + p.offset + y * p.pitch + r.byte, r.bytes);
++			copied += r.rows * r.bytes;
++		}
++		const uint32_t expectedAfterLockAndUnlock = seed + 2u;
++		const uint32_t current = cpu.unlock();
++		if (current == expectedAfterLockAndUnlock)
++			setSynced(current, writeNow());
++		countCopy(gWriteBacks, copied, start);
++		return true;
++	}
++
+@@ -2076,0 +2111,25 @@ void rgfxIOSurfaceNoteWrite(RgfxEncoder *enc, __unsafe_unretained id texture)
++void rgfxIOSurfaceNoteBlit(RgfxEncoder *_Nullable enc, __unsafe_unretained id _Nullable texture,
++                           NSUInteger slice, NSUInteger level, MTLRegion region)
++{
++	if (enc == nullptr)
++		return;
++	const auto *view = rgfxSurfaceView(texture);
++	if (view == nullptr)
++		return;
++	__unsafe_unretained RgfxIOSurfaceTexture *root = ((RgfxResource *)texture)->_rgfxSurfaceRoot;
++	const size_t plane = root.iosurfacePlane;
++	const MTLOrigin o = region.origin;
++	const MTLSize size = region.size;
++	RgfxSurfaceCpuSpan span = {};
++	if (root != texture || (*view)->shared || (*view)->inPlace || [root rgfxOffsetInPlane] != 0 ||
++	    slice != 0 || level != 0 || o.z != 0 || size.depth != 1 || !size.width || !size.height ||
++	    o.x >= root.width || size.width > root.width - o.x ||
++	    o.y >= root.height || size.height > root.height - o.y || plane >= (*view)->planes.size() ||
++	    !cpuSpan(root.pixelFormat, (*view)->planes[plane].shape, region, &span)) {
++		rgfxIOSurfaceNoteWrite(enc, texture);
++		return;
++	}
++	enc->noteSurfaceWrite(*view, {nullptr, plane, span.row, span.byte, span.rows, span.bytes});
++	rgfxNoteSync(enc, *view);
++}
++
+@@ -2431 +2490 @@ bool rgfxIOSurfaceWritesInPlace(const std::vector<std::shared_ptr<void>> &writes
+-void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
++void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes, const RgfxEncoder *enc)
+@@ -2439,0 +2499,2 @@ void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
 +		const bool publish = !s->shared && !s->inPlace;
 +		CopyWriteLock write(s->surface, publish);
-+		ViewLock g(s->lock);
+@@ -2441 +2502,3 @@ void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
+-		s->writeBack();
++		if (write.held() && s->writeBackRanges(write, enc->surfaceRanges()))
++			continue;
 +		s->writeBack(publish ? &write : nullptr);

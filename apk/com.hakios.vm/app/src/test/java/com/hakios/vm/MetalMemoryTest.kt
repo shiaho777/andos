@@ -161,6 +161,8 @@ class MetalMemoryTest {
         val computed = "reims: 1024 compute results verified"
         val rendered = "reims: 1024 pixels and 2048 guard words verified"
         val waiting = "reims: two commands waiting before cross-queue signal"
+        val peer = "reims: child patch exited"
+        val patched = "reims: IOSurface partial blits, peer pixels and padding verified"
         val resumed = "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes"
         val records = listOf("cmdline: rd=md0 hk_reims=2") + startClient(0) +
             startClient(0) + "reims: event port sent" + computed + rendered +
@@ -171,9 +173,12 @@ class MetalMemoryTest {
             "reims: IOSurface CPU frame 2 and padding verified" + "reims: cross-process GPU event notification at 19 verified" +
             "reims: parent buffer preserved" + computed + frame(2) +
             "reims: panel swap 1 layers=1 display=1125x2436 completed" +
-            "reims: panel swap 2 layers=2 display=1125x2436 completed" + rendered + waiting + resumed +
+            "reims: panel swap 2 layers=2 display=1125x2436 completed" + rendered + waiting +
+            peer + "reims: IOSurface CPU frame 0 and padding verified" + resumed + patched +
             "reims: probe finished"
         assertTrue(MetalMemory.verified(records))
+        assertFalse(MetalMemory.verified(records + patched))
+        assertFalse(MetalMemory.verified(records - peer + peer))
         assertFalse(MetalMemory.verified(records + resumed))
         assertFalse(MetalMemory.verified(records - waiting + waiting))
         for (record in records) assertFalse(MetalMemory.verified(records - record))

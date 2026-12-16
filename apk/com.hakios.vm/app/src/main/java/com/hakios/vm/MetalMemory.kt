@@ -57,14 +57,11 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                     lines.count { it == "reims: $expected" } == 3
                 } && listOf("event port sent", "event survived exporter exit at 7", "peer imported event at 7",
                     "cross-process GPU event notification at 19 verified", "parent buffer preserved",
-                    "probe finished").all { "reims: $it" in lines } && verifiedFrames(lines) &&
-                lines.filter { it.startsWith("reims: ") && "cross-queue" in it } == listOf(
-                    "reims: two commands waiting before cross-queue signal",
-                    "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes")
+                    "probe finished").all { "reims: $it" in lines } && verifiedFrames(lines)
 
         private fun verifiedFrames(lines: List<String>) =
             lines.filter { it.startsWith("reims: IOSurface ") || it.startsWith("reims: child ") ||
-                it.startsWith("reims: exporter exiting ") ||
+                it.startsWith("reims: exporter exiting ") || (it.startsWith("reims: ") && "cross-queue" in it) ||
                 it.startsWith("reims: panel ") } == listOf(
                 "reims: IOSurface GPU frame 0 verified", "reims: IOSurface GPU frame 0 verified",
                 "reims: exporter exiting while waiting for 19 at 7",
@@ -72,7 +69,11 @@ internal class MetalMemory private constructor(private val dataBytes: Long) {
                 "reims: IOSurface GPU frame 1 verified", "reims: child normal exited",
                 "reims: IOSurface CPU frame 2 and padding verified", "reims: IOSurface GPU frame 2 verified",
                 "reims: panel swap 1 layers=1 display=1125x2436 completed",
-                "reims: panel swap 2 layers=2 display=1125x2436 completed")
+                "reims: panel swap 2 layers=2 display=1125x2436 completed",
+                "reims: two commands waiting before cross-queue signal",
+                "reims: child patch exited", "reims: IOSurface CPU frame 0 and padding verified",
+                "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes",
+                "reims: IOSurface partial blits, peer pixels and padding verified")
 
         fun verifiedDeferredClose(host: List<String>, abrupt: String): Boolean {
             if (host.any { "its close was answered" in it || "close notification failed" in it }) return false

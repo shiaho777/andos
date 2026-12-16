@@ -24,51 +24,6 @@ static BOOL finish(id<MTLCommandBuffer> command)
     return NO;
 }
 
-static BOOL checkQueueWait(id<MTLCommandQueue> consumer)
-{
-    id<MTLDevice> device = consumer.device;
-    id<MTLCommandQueue> producer = [device newCommandQueue];
-    id<MTLSharedEvent> gate = [device newSharedEvent];
-    id<MTLBuffer> input = [device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
-    id<MTLBuffer> output = [device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
-    if (!producer || !gate || gate.signaledValue || !input.contents || !output.contents) return NO;
-    memset(input.contents, 0x37, 4096);
-    memset(output.contents, 0x92, 4096);
-    id<MTLCommandBuffer> read = [consumer commandBuffer];
-    [read encodeWaitForEvent:gate value:31];
-    id<MTLBlitCommandEncoder> blit = [read blitCommandEncoder];
-    [blit copyFromBuffer:input sourceOffset:0 toBuffer:output destinationOffset:0 size:4096];
-    [blit endEncoding];
-    id<MTLCommandBuffer> tail = [consumer commandBuffer];
-    blit = [tail blitCommandEncoder];
-    [blit fillBuffer:output range:NSMakeRange(1024, 2048) value:0xb4];
-    [blit endEncoding];
-    id<MTLCommandBuffer> write = [producer commandBuffer];
-    blit = [write blitCommandEncoder];
-    [blit fillBuffer:input range:NSMakeRange(0, 4096) value:0x68];
-    [blit endEncoding];
-    [write encodeSignalEvent:gate value:31];
-    [read commit];
-    [tail commit];
-    usleep(150000);
-    if (read.status >= MTLCommandBufferStatusCompleted || tail.status >= MTLCommandBufferStatusCompleted ||
-        gate.signaledValue) return NO;
-    printf("reims: two commands waiting before cross-queue signal\n");
-    if (!finish(write)) return NO;
-    [tail waitUntilCompleted];
-    if (read.status != MTLCommandBufferStatusCompleted || tail.status != MTLCommandBufferStatusCompleted ||
-        gate.signaledValue != 31) return NO;
-    const uint8_t *bytes = output.contents;
-    for (unsigned i = 0; i < 4096; ++i) {
-        if (bytes[i] != (i >= 1024 && i < 3072 ? 0xb4 : 0x68)) {
-            printf("reims: cross-queue mismatch at %u got %02x\n", i, bytes[i]);
-            return NO;
-        }
-    }
-    printf("reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes\n");
-    return YES;
-}
-
 #ifdef HK_TEST_PIPELINES
 #include "rgb444_test.h"
 #endif
@@ -128,7 +83,7 @@ static BOOL sendEvent(mach_port_t event)
                     MACH_PORT_NULL, 2000, MACH_PORT_NULL) == KERN_SUCCESS;
 }
 
-enum Frame { Initial, FirstDraw, SecondDraw };
+enum Frame { Initial, FirstDraw, SecondDraw, Patched };
 
 static BOOL checkFrame(const uint32_t *pixels, size_t stride, enum Frame frame)
 {
@@ -136,7 +91,10 @@ static BOOL checkFrame(const uint32_t *pixels, size_t stride, enum Frame frame)
         for (unsigned x = 0; x < stride; ++x) {
             uint32_t expected = 0xababababu;
             if (x < 64) {
-                if (frame == Initial) expected = 0xff123400u + 64 * y + x;
+                if (frame == Patched && x >= 14 && x < 22 && y >= 7 && y < 10) expected = 0xff0000ffu;
+                else if (frame == Patched && x >= 5 && x < 18 && y >= 3 && y < 10) expected = 0x68686868u;
+                else if (frame == Patched && x >= 57 && y >= 14) expected = 0x68686868u;
+                else if (frame == Initial || frame == Patched) expected = 0xff123400u + 64 * y + x;
                 else expected = ((x < 32) == (frame == FirstDraw)) ? 0xff0000ffu : 0xff00ff00u;
             }
             if (pixels[stride * y + x] != expected) {
@@ -149,14 +107,14 @@ static BOOL checkFrame(const uint32_t *pixels, size_t stride, enum Frame frame)
     return YES;
 }
 
-static BOOL surfaceFrame(IOSurfaceRef surface, enum Frame frame)
+static BOOL surfaceFrame(IOSurfaceRef surface, enum Frame frame, BOOL initialize)
 {
-    IOSurfaceLockOptions options = frame == Initial ? 0 : kIOSurfaceLockReadOnly;
+    IOSurfaceLockOptions options = initialize ? 0 : kIOSurfaceLockReadOnly;
     if (IOSurfaceLock(surface, options, NULL)) return NO;
     size_t stride = IOSurfaceGetBytesPerRow(surface) / sizeof(uint32_t);
     uint32_t *pixels = IOSurfaceGetBaseAddress(surface);
     BOOL valid = pixels && stride == 80 && IOSurfaceGetAllocSize(surface) >= 16 * 320;
-    if (valid && frame == Initial) {
+    if (valid && initialize) {
         memset(pixels, 0xab, 16 * 320);
         for (unsigned i = 0; i < 1024; ++i) pixels[i / 64 * stride + i % 64] = 0xff123400u + i;
     }
@@ -174,7 +132,7 @@ static BOOL runWriter(char *mode, mach_port_t event, IOSurfaceRef surface, enum 
     if (!registered) return NO;
     uint32_t seed = IOSurfaceGetSeed(surface);
     BOOL success = runChild(mode);
-    if (mach_ports_register(task, NULL, 0) || !success || !surfaceFrame(surface, frame)) return NO;
+    if (mach_ports_register(task, NULL, 0) || !success || !surfaceFrame(surface, frame, NO)) return NO;
     if (seed == IOSurfaceGetSeed(surface)) {
         printf("reims: IOSurface frame %u left the seed unchanged\n", frame);
         return NO;
@@ -241,6 +199,77 @@ static IOSurfaceRef createSurface(uint32_t format) CF_RETURNS_RETAINED
     });
 }
 
+static BOOL checkQueueWait(id<MTLCommandQueue> consumer, id<MTLTexture> source)
+{
+    id<MTLDevice> device = consumer.device;
+    id<MTLCommandQueue> producer = [device newCommandQueue];
+    id<MTLSharedEvent> gate = [device newSharedEvent];
+    id<MTLBuffer> input = [device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> output = [device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    if (!producer || !gate || gate.signaledValue || !input.contents || !output.contents) return NO;
+    memset(input.contents, 0x37, 4096);
+    memset(output.contents, 0x92, 4096);
+    IOSurfaceRef surface = createSurface('RGBA');
+    if (!surface) return NO;
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:source.pixelFormat
+                                                                                 width:64 height:16 mipmapped:NO];
+    desc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> target = [device newTextureWithDescriptor:desc iosurface:surface plane:0];
+    CFRelease(surface);
+    if (!target || target.iosurface != surface || IOSurfaceGetAllocSize(surface) < 16 * 320 ||
+        !IOSurfaceGetBaseAddress(surface) || IOSurfaceLock(surface, 0, NULL)) return NO;
+    memset(IOSurfaceGetBaseAddress(surface), 0x68, 16 * 320);
+    if (IOSurfaceUnlock(surface, 0, NULL)) return NO;
+    id<MTLCommandBuffer> read = [consumer commandBuffer];
+    [read encodeWaitForEvent:gate value:31];
+    id<MTLBlitCommandEncoder> blit = [read blitCommandEncoder];
+    [blit copyFromBuffer:input sourceOffset:0 toBuffer:output destinationOffset:0 size:4096];
+    [blit copyFromBuffer:input sourceOffset:0 sourceBytesPerRow:256 sourceBytesPerImage:4096
+              sourceSize:MTLSizeMake(13, 7, 1) toTexture:target destinationSlice:0 destinationLevel:0
+       destinationOrigin:MTLOriginMake(5, 3, 0)];
+    [blit copyFromBuffer:input sourceOffset:0 sourceBytesPerRow:256 sourceBytesPerImage:4096
+              sourceSize:MTLSizeMake(7, 2, 1) toTexture:target destinationSlice:0 destinationLevel:0
+       destinationOrigin:MTLOriginMake(57, 14, 0) options:MTLBlitOptionNone];
+    [blit copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(8, 3, 1) toTexture:target destinationSlice:0 destinationLevel:0
+        destinationOrigin:MTLOriginMake(14, 7, 0)];
+    [blit endEncoding];
+    id<MTLCommandBuffer> tail = [consumer commandBuffer];
+    blit = [tail blitCommandEncoder];
+    [blit fillBuffer:output range:NSMakeRange(1024, 2048) value:0xb4];
+    [blit endEncoding];
+    id<MTLCommandBuffer> write = [producer commandBuffer];
+    blit = [write blitCommandEncoder];
+    [blit fillBuffer:input range:NSMakeRange(0, 4096) value:0x68];
+    [blit endEncoding];
+    [write encodeSignalEvent:gate value:31];
+    [read commit];
+    [tail commit];
+    usleep(150000);
+    if (read.status >= MTLCommandBufferStatusCompleted || tail.status >= MTLCommandBufferStatusCompleted ||
+        gate.signaledValue) return NO;
+    printf("reims: two commands waiting before cross-queue signal\n");
+    if (!runWriter("patch", MACH_PORT_NULL, surface, Initial)) return NO;
+    if (!finish(write)) return NO;
+    [tail waitUntilCompleted];
+    if (read.status != MTLCommandBufferStatusCompleted || tail.status != MTLCommandBufferStatusCompleted ||
+        gate.signaledValue != 31) return NO;
+    const uint8_t *bytes = output.contents;
+    for (unsigned i = 0; i < 4096; ++i) {
+        if (bytes[i] != (i >= 1024 && i < 3072 ? 0xb4 : 0x68)) {
+            printf("reims: cross-queue mismatch at %u got %02x\n", i, bytes[i]);
+            return NO;
+        }
+    }
+    printf("reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes\n");
+    if (!surfaceFrame(surface, Patched, NO)) return NO;
+    uint32_t pixels[1024] = {0};
+    [target getBytes:pixels bytesPerRow:256 fromRegion:MTLRegionMake2D(0, 0, 64, 16) mipmapLevel:0];
+    if (!checkFrame(pixels, 64, Patched)) return NO;
+    printf("reims: IOSurface partial blits, peer pixels and padding verified\n");
+    return YES;
+}
+
 static BOOL presentLayers(IOSurfaceRef base, IOSurfaceRef overlay)
 {
     io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOMobileFramebuffer"));
@@ -294,14 +323,20 @@ static void drawFrame(id<MTLCommandBuffer> command, id<MTLTexture> texture, id<M
     [draw endEncoding];
 }
 
+static IOSurfaceRef inheritedSurface(void) CF_RETURNS_RETAINED
+{
+    mach_port_t port = inheritedPort(1);
+    if (!MACH_PORT_VALID(port)) return NULL;
+    IOSurfaceRef surface = IOSurfaceLookupFromMachPort(port);
+    mach_port_deallocate(mach_task_self(), port);
+    return surface;
+}
+
 static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *mode)
 {
     IOSurfaceRef surface;
     if (mode) {
-        mach_port_t port = inheritedPort(1);
-        if (!MACH_PORT_VALID(port)) return NO;
-        surface = IOSurfaceLookupFromMachPort(port);
-        mach_port_deallocate(mach_task_self(), port);
+        surface = inheritedSurface();
     } else {
         surface = createSurface('RGBA');
     }
@@ -313,7 +348,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     id<MTLTexture> image = [metal newTextureWithDescriptor:desc iosurface:surface plane:0];
     CFRelease(surface);
     if (!image || image.iosurface != surface || image.iosurfacePlane != 0) return NO;
-    if (!mode && !surfaceFrame(surface, Initial)) return NO;
+    if (!mode && !surfaceFrame(surface, Initial, YES)) return NO;
     id<MTLBuffer> output = [metal newBufferWithLength:4096 options:MTLResourceStorageModeShared];
     if (!output.contents) return NO;
     BOOL exporting = mode && !strcmp(mode, "abrupt");
@@ -443,7 +478,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
 #ifdef HK_TEST_PIPELINES
     if (!mode && (!checkRGB444(queue, library) || !checkXRFetch(queue, library))) return NO;
 #endif
-    if (!mode && !checkQueueWait(queue)) return NO;
+    if (!mode && !checkQueueWait(queue, texture)) return NO;
     if (exporting) {
         id<MTLCommandBuffer> blocked = [queue commandBuffer];
         [blocked encodeWaitForEvent:event value:19];
@@ -464,6 +499,13 @@ int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     @autoreleasepool {
+        if (argc == 2 && !strcmp(argv[1], "patch")) {
+            IOSurfaceRef surface = inheritedSurface();
+            if (!surface) return 9;
+            BOOL ok = surfaceFrame(surface, Initial, YES);
+            CFRelease(surface);
+            return ok ? 0 : 9;
+        }
         printf("reims: begin\n");
         if (NSClassFromString(@"RgfxMetalDevice")) return 2;
         id<MTLDevice> metal = MTLCreateSystemDefaultDevice();

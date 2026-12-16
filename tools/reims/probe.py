@@ -545,12 +545,17 @@ def verify_android(out, pipelines=False):
                                             "reims: invalid event requests rejected"]):
         raise RuntimeError(f"Missing guest event verification, see {out}")
     verify_deferred_close(host, abrupt, normal)
-    frames = [line for line in results if line.startswith(("reims: IOSurface ", "reims: child ", "reims: exporter exiting "))]
+    frames = [line for line in results if "cross-queue" in line or
+              line.startswith(("reims: IOSurface ", "reims: child ", "reims: exporter exiting "))]
     if frames != ["reims: IOSurface GPU frame 0 verified"] * 2 + [
             "reims: exporter exiting while waiting for 19 at 7",
             "reims: child abrupt exited", "reims: IOSurface CPU frame 1 and padding verified",
             "reims: IOSurface GPU frame 1 verified", "reims: child normal exited",
-            "reims: IOSurface CPU frame 2 and padding verified", "reims: IOSurface GPU frame 2 verified"]:
+            "reims: IOSurface CPU frame 2 and padding verified", "reims: IOSurface GPU frame 2 verified",
+            "reims: two commands waiting before cross-queue signal",
+            "reims: child patch exited", "reims: IOSurface CPU frame 0 and padding verified",
+            "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes",
+            "reims: IOSurface partial blits, peer pixels and padding verified"]:
         raise RuntimeError(f"Unexpected IOSurface readback {frames}, see {out}")
     completions = re.findall(r"reims host completed id=(\d+) seq=(\d+) status=(\d+) error=(\d+) queue=([1-9]\d*)", host)
     sequences = [(0, 1), (1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3), (0, 2), (0, 3)]
@@ -581,10 +586,6 @@ def verify_android(out, pipelines=False):
     end = host.index(f"reims host completed id={completions[-3][0]} ")
     if wait not in host[start:end].splitlines():
         raise RuntimeError(f"Missing outstanding cross-queue commands, see {log}")
-    if [line for line in results if "cross-queue" in line] != [
-            "reims: two commands waiting before cross-queue signal",
-            "reims: cross-queue wait at 31 and ordered blits verified across 4096 bytes"]:
-        raise RuntimeError(f"Missing cross-queue readback, see {out}")
     expected = ["reims: default=RgfxMetalDevice registry verified", "reims: private texture 64x16 RGBA8",
                 "reims: queue created", "reims: blit verified",
                 "reims: 1024 compute results verified", "reims: 1024 pixels and 2048 guard words verified"]

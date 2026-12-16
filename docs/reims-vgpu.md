@@ -240,11 +240,25 @@ Verified IOSurface sharing, GPU events, three Metal clients, nine Vulkan complet
 | 第一帧 | 第一个子进程把左红右绿的绘制结果复制到共享图像，等命令完成后直接退出。父进程用 CPU 检查像素、填充和版本号，第二个子进程用 GPU 读取该帧 |
 | 第二帧 | 第二个子进程交换左右两半后写回。父进程再次检查 CPU 数据和版本号，复用最初的 Metal 纹理从 GPU 回读左绿右红的结果 |
 
-当前使用驱动的复制路径。各进程共享 IOSurface 的 CPU 内存，分别持有 GPU 副本。[客体补丁](../tools/reims/ios-surface.patch)在命令完成时，先取得 IOSurface 写锁，再锁定进程内的副本并写回。解锁后记录新版本号，其他进程在下一次提交时据此刷新副本。缺少这一步时，父进程在 CPU 上可见第二帧，原有 GPU 纹理仍读到初始帧。测试按命令完成和子进程退出顺序交接图像，尚未验证并发写入、零拷贝和多平面视频。
+当前使用驱动的复制路径。各进程共享 IOSurface 的 CPU 内存，分别持有 GPU 副本。[客体补丁](../tools/reims/ios-surface.patch)在命令完成时，先取得 IOSurface 写锁，再锁定进程内的副本并写回。解锁后记录新版本号，其他进程在下一次提交时据此刷新副本。缺少这一步时，父进程在 CPU 上可见第二帧，原有 GPU 纹理仍读到初始帧。
+
+### 等待期间的局部写回
+
+[跨队列等待](#跨队列等待)还使用另一张相同布局的 IOSurface。父进程先将整张图填成 `0x68`，再提交等待事件的命令。第三个子进程只用 CPU 写入随坐标变化的图案和 `0xab` 填充。父进程以只读方式核对版本号、像素和填充后才允许 GPU 继续执行。
+
+| 拷贝来源 | 目标起点 | 宽 × 高 | 预期结果 |
+| --- | --- | --- | --- |
+| 缓冲区 | (5, 3) | 13 × 7 | 写入与旧副本相同的 `0x68`，覆盖子进程的图案 |
+| 带选项参数的缓冲区拷贝 | (57, 14) | 7 × 2 | 写至右下角，保留行尾填充 |
+| 纹理 | (14, 7) | 8 × 3 | 红色覆盖与第一块重叠的 4 × 3 区域，并延伸到其右侧 |
+
+旧驱动回写整张图，左上角从子进程写入的 `0xff123400` 变回了 `0x68686868`。现在命令缓冲区记录目标平面和各行的字节范围，完成时只复制这些范围。[MiniIOSurface](../xnu/files/iokit/Kernel/MiniIOSurface.cpp) 每次取得和释放写锁都将版本号加一。若解锁后的版本号与副本记录的值相差超过这两次变动，下一次使用纹理时驱动重新加载共享内存。自检先核对共享内存的 1,024 个像素和 1,024 字节填充，再用原纹理的 `getBytes` 核对所有像素。
+
+局部写回适用于进程私有副本上有明确范围的二维原始纹理拷贝。若同一命令还含有无法确定写入范围的操作，例如着色器写入、偏移视图或特殊拷贝选项，仍按整张图写回。此测试用事件确定写入顺序，尚未覆盖同时写入同一像素、零拷贝或多平面视频。
 
 ## 双图层显示
 
-父进程在最后一个命令缓冲区中直接向 BGRA8 格式的 IOSurface 绘制左红右绿的图案。命令完成后，探针通过 IOKit 打开 IOMobileFramebuffer，按[共享的交换请求布局](../xnu/files/bsd/sys/hakios.panel.h)提交两帧。第一帧只显示第二个子进程写回的 RGBA8 底图。第二帧在相同底图上放置父进程的 BGRA8 图层，覆盖逻辑屏幕中心的 563 × 1218 区域。
+父进程在绘制命令缓冲区中直接向 BGRA8 格式的 IOSurface 绘制左红右绿的图案。命令完成后，探针通过 IOKit 打开 IOMobileFramebuffer，按[共享的交换请求布局](../xnu/files/bsd/sys/hakios.panel.h)提交两帧。第一帧只显示第二个子进程写回的 RGBA8 底图。第二帧在相同底图上放置父进程的 BGRA8 图层，覆盖逻辑屏幕中心的 563 × 1218 区域。
 
 [显示驱动](../xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp)在写入面板时将 RGBA 转换成 BGRA。每次入队都在当前连接记录交换 ID 和排队顺序。传入单个交换 ID 的 `SwapWait` 等待对应提交完成，最多等待 5 秒。普通启动的其他等待参数沿用原行为。
 
@@ -347,6 +361,6 @@ reims: probe finished
 
 1. 在支持 KVM 的设备上复测 Android 本机自检，验证多队列并发、虚拟机暂停和恢复。
 2. 补齐跨进程资源共享相关的 [RGFX 客户端协议](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/guest/kext/src/RgfxUserClientABI.hpp)。校验选择器版本、页对齐、偏移范围、对象归属，测试断线、等待超时及宿主重启后的恢复。
-3. 测试 IOSurface 并发访问、长时间跨队列事件等待和 SpringBoard 的连续显示。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
+3. 测试 IOSurface 的多平面写入和着色器并发访问、长时间跨队列事件等待和 SpringBoard 的连续显示。覆盖后台恢复及宿主退出，最后按[现有基准](android-benchmarks.md)比较帧时间、内存和触摸延迟。
 
 默认构建不向 APK 添加第三方驱动。集成时要分别核对 [HakiOS 的目录许可](../LICENSE)、[reims-vgpu 的许可](https://github.com/steelbrain/reims-vgpu/blob/abc5591f05303feed659d4236edfdef15c03aec7/LICENSE) 和 [iDroid 的 GPU 实现](https://github.com/tiann/iDroid/blob/b0ccb2d2b7c7880657cec43f5c7a2874ae032ad5/gpu/README.md)，保留组件边界和相应的源码及构建说明。
