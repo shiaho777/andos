@@ -58,7 +58,7 @@ HakiOS 在搭载高通 SoC 的 Android 手机上运行开源的 XNU 内核（xnu
 
 在「查看 iOS 已安装应用」中可以选择[下次启动时打开应用](docs/android-install.md#打开已安装应用)，也可以[安排卸载](docs/android-install.md#查看和卸载应用)。卸载会移除应用及其数据，Android 上的 IPA 仍可用于重新安装。
 
-应用默认使用通过自检的硬件 GPU。设备不支持时，会自动使用 [CoreAnimation 软件渲染](docs/android-software-rendering.md)。两种模式都需要 KVM 和本地 APFS 系统镜像。运行时按 Android 返回键可打开[会话控制面板](docs/android-gestures.md)。
+完整 iOS 桌面需要本地 APFS 系统镜像。KVM 可用时，应用默认使用通过自检的硬件 GPU，设备不支持时会自动使用 [CoreAnimation 软件渲染](docs/android-software-rendering.md)。没有 KVM 时，如果随包的 QEMU 支持 TCG，主页会提供[模拟启动 iOS](docs/android-install.md#无-kvm-时模拟启动-ios)，可用软件渲染或在配套构建中选择 Metal。模拟执行可能需要数分钟才能进入桌面。运行时按 Android 返回键可打开[会话控制面板](docs/android-gestures.md)。
 
 [基准测试指南](docs/android-benchmarks.md) 包含图层回放、上屏帧率、冷启动、触摸延迟、长时间运行与跨版本结果对比。
 

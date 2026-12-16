@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -14,6 +15,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.Chronometer
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -48,6 +50,12 @@ internal class GuestSession(
     private val title = label(22f, Color.WHITE)
     private val detail = label(15f, 0xffc5cbd6.toInt())
     private val hint = label(14f, 0xffa9b4c6.toInt())
+    private val elapsed = Chronometer(context).apply {
+        format = "TCG 模拟启动 · 已等待 %s"
+        textSize = 14f
+        setTextColor(0xffa9b4c6.toInt())
+        visibility = GONE
+    }
     private val spinner = ProgressBar(context)
     private val actions = LinearLayout(context)
     private val home = action("主屏幕") { sendKey("h") }
@@ -92,6 +100,7 @@ internal class GuestSession(
         header.addView(spinner, dp(24), dp(24))
         card.addView(header)
         card.addView(detail, row(6))
+        card.addView(elapsed, row(10))
         card.addView(hint, row(10))
         card.addView(actions, row(20))
         for (key in listOf(home, lock, pause)) {
@@ -140,7 +149,7 @@ internal class GuestSession(
         setOnClickListener { click() }
     }
 
-    fun enter() {
+    fun enter(cpu: GuestCpu = GuestCpu.KVM) {
         setup.visibility = GONE
         visibility = VISIBLE
         window.setDecorFitsSystemWindows(false)
@@ -154,6 +163,11 @@ internal class GuestSession(
             val callback = OnBackInvokedCallback { back() }
             dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
             unregisterBack = { dispatcher.unregisterOnBackInvokedCallback(callback) }
+        }
+        if (cpu == GuestCpu.TCG) {
+            elapsed.base = SystemClock.elapsedRealtime()
+            elapsed.visibility = VISIBLE
+            elapsed.start()
         }
         update(SessionStatus("正在启动 iOS…"))
     }
@@ -175,6 +189,7 @@ internal class GuestSession(
         stopping = false
         paused = false
         visibility = GONE
+        hideElapsed()
         keepScreenOn = false
         updateEdge()
         setup.visibility = VISIBLE
@@ -184,6 +199,11 @@ internal class GuestSession(
             systemBarsBehavior = originalBehavior
             show(bars)
         }
+    }
+
+    private fun hideElapsed() {
+        elapsed.stop()
+        elapsed.visibility = GONE
     }
 
     fun update(next: SessionStatus) {
@@ -225,6 +245,7 @@ internal class GuestSession(
     }
 
     private fun render() {
+        if (stopping || status.phase != SessionPhase.STARTING) hideElapsed()
         keepScreenOn = !paused || stopping
         updateEdge()
         overlay.visibility = if (interactive) GONE else VISIBLE
@@ -242,7 +263,7 @@ internal class GuestSession(
         detail.text = if (stopping && status.phase != SessionPhase.SAVING && status.phase != SessionPhase.PANIC)
             "正在处理退出请求…" else status.text
         hint.text = "按 Android 返回键或轻点黑边可打开此面板。从左侧边缘中段右滑可在 iOS 内返回。"
-        hint.visibility = if (controls || (!stopping && status.phase == SessionPhase.STARTING)) VISIBLE else GONE
+        hint.visibility = if (controls || (!stopping && status.phase == SessionPhase.STARTING && elapsed.visibility == GONE)) VISIBLE else GONE
         spinner.visibility = if (controls) GONE else VISIBLE
         actions.visibility = if (controls) VISIBLE else GONE
         home.visibility = if (paused) GONE else VISIBLE

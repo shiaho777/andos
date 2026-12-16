@@ -29,6 +29,20 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+internal fun Activity.showTcgBoot(launch: (RenderMode) -> Unit): AlertDialog {
+    val metal = BuildConfig.METAL_BOARD
+    val graphics = if (metal) "Metal 需要兼容的 Vulkan 设备和系统镜像。首次使用建议先运行高级选项里的 Metal 自检。" else "此版本使用软件渲染。"
+    return AlertDialog.Builder(this)
+        .setTitle("使用 TCG 模拟启动 iOS？")
+        .setMessage("TCG 会模拟 CPU 来运行完整 iOS。启动可能需要数分钟，操作会有延迟，耗电和发热也会增加。\n\n$graphics\n\n本次将沿用当前镜像的 iOS 数据盘和待办应用操作。退出时请选择「保存并退出」。")
+        .setPositiveButton("软件启动") { _, _ -> launch(RenderMode.SOFTWARE) }
+        .apply {
+            if (metal) setNeutralButton("Metal 启动") { _, _ -> launch(RenderMode.METAL) }
+        }
+        .setNegativeButton("取消", null)
+        .show()
+}
+
 internal fun Activity.showMetalRecovery(loss: MetalSessionLost, normal: RenderMode, restart: (RenderMode) -> Unit): AlertDialog {
     require(normal != RenderMode.METAL)
     val software = if (normal == RenderMode.GPU) CheckBox(this).apply {
@@ -69,7 +83,7 @@ class MainActivity : Activity() {
     private val importing get() = request != null
     private var checking = false
     private var userspacePanel: WindowPanel? = null
-    private var recoveryDialog: AlertDialog? = null
+    private var bootDialog: AlertDialog? = null
     private var readiness: LaunchReadiness? = null
     private val pendingFrame = AtomicReference<Bitmap?>()
     private val frameScheduled = AtomicBoolean(false)
@@ -126,7 +140,15 @@ class MainActivity : Activity() {
         setup.install.setOnClickListener { selection?.let { install(it) } }
         setup.cancel.setOnClickListener { cancelInstall() }
         setup.forceSoftware.setOnCheckedChangeListener { _, _ -> updateControls() }
-        setup.start.setOnClickListener { boot(true) }
+        setup.start.setOnClickListener {
+            if (readiness?.useTcg == true) {
+                bootDialog = showTcgBoot { selected ->
+                    if (!isDestroyed && !isFinishing && !running && !importing) {
+                        boot(true, mode = selected, cpu = GuestCpu.TCG)
+                    }
+                }.apply { setOnDismissListener { bootDialog = null } }
+            } else boot(true)
+        }
         setup.test.setOnClickListener { boot(false) }
         setup.compatibility.setOnClickListener { refreshReadiness(true) }
         setup.metalBoard.setOnClickListener { boot(true, mode = RenderMode.METAL) }
@@ -335,13 +357,13 @@ class MainActivity : Activity() {
 
     private fun boot(ios: Boolean, decision: LegacyDecision? = null,
                      mode: RenderMode = checkNotNull(readiness).renderMode(setup.forceSoftware.isChecked),
-                     recovery: MetalSessionLost? = null) {
+                     recovery: MetalSessionLost? = null, cpu: GuestCpu = GuestCpu.KVM) {
         input.lastGuestTap = -1
         launcher.prepare()
         running = true
         showingIos = ios
         updateControls()
-        if (ios) guest.enter() else setup.status("正在启动 XNU…")
+        if (ios) guest.enter(cpu) else setup.status("正在启动 XNU…")
         display.setImageDrawable(null)
         if (ios && mode == RenderMode.GPU && gpuDisplay == null) {
             gpuDisplay = GpuScanoutView(this).apply {
@@ -383,13 +405,13 @@ class MainActivity : Activity() {
                 }, { frame ->
                     pendingFrame.set(frame)
                     if (frameScheduled.compareAndSet(false, true)) display.postOnAnimation(renderFrame)
-                }, onScanout, decision, ipa, recovery)
+                }, onScanout, decision, ipa, recovery, cpu)
             } catch (loss: MetalSessionLost) {
                 Log.w("HakiOSMetal", "Metal session interrupted", loss)
-                finishRun("Metal 连接中断，iOS 已停止。未保存的更改可能丢失。", recovery = loss)
+                finishRun("Metal 连接中断，iOS 已停止。未保存的更改可能丢失。", recovery = loss, cpu = cpu)
                 return@execute
             } catch (legacy: LegacyStateFound) {
-                finishRun("请选择如何处理旧版数据盘。", legacy.sha256, mode)
+                finishRun("请选择如何处理旧版数据盘。", legacy.sha256, mode, cpu = cpu)
                 return@execute
             } catch (error: Exception) {
                 "启动失败：${error.message}"
@@ -481,7 +503,7 @@ class MainActivity : Activity() {
     }
 
     private fun finishRun(result: String, legacyImage: String? = null, mode: RenderMode? = null,
-                          recovery: MetalSessionLost? = null) {
+                          recovery: MetalSessionLost? = null, cpu: GuestCpu = GuestCpu.KVM) {
         runOnUiThread {
             if (!isDestroyed) {
                 if (showingIos && legacyImage == null) ipaToSend = null
@@ -497,12 +519,13 @@ class MainActivity : Activity() {
                 setup.status(result, recovery != null)
                 if (recovery != null && !isFinishing) {
                     updateControls()
-                    val normal = readiness?.renderMode(setup.forceSoftware.isChecked) ?: RenderMode.SOFTWARE
-                    recoveryDialog = showMetalRecovery(recovery, normal) { selected ->
+                    val normal = if (cpu == GuestCpu.TCG) RenderMode.SOFTWARE else
+                        readiness?.renderMode(setup.forceSoftware.isChecked) ?: RenderMode.SOFTWARE
+                    bootDialog = showMetalRecovery(recovery, normal) { selected ->
                         if (isDestroyed || isFinishing || running || importing) return@showMetalRecovery
-                        boot(true, mode = selected, recovery = recovery)
+                        boot(true, mode = selected, recovery = recovery, cpu = cpu)
                     }
-                    recoveryDialog?.setOnDismissListener { recoveryDialog = null }
+                    bootDialog?.setOnDismissListener { bootDialog = null }
                 } else if (legacyImage == null || isFinishing) {
                     refreshReadiness()
                 } else {
@@ -510,8 +533,8 @@ class MainActivity : Activity() {
                     AlertDialog.Builder(this)
                         .setTitle("发现旧版 iOS 数据盘")
                         .setMessage("旧版仅记录了镜像 UUID 和大小，无法确认数据属于当前镜像（SHA-256 前 12 位 ${legacyImage.take(12)}）。仅在确认匹配时复制。两种选择都会保留旧盘。")
-                        .setPositiveButton("复制旧数据") { _, _ -> boot(true, LegacyDecision(legacyImage, true), checkNotNull(mode)) }
-                        .setNegativeButton("使用新盘") { _, _ -> boot(true, LegacyDecision(legacyImage, false), checkNotNull(mode)) }
+                        .setPositiveButton("复制旧数据") { _, _ -> boot(true, LegacyDecision(legacyImage, true), checkNotNull(mode), cpu = cpu) }
+                        .setNegativeButton("使用新盘") { _, _ -> boot(true, LegacyDecision(legacyImage, false), checkNotNull(mode), cpu = cpu) }
                         .setNeutralButton("取消") { _, _ -> setup.status("已取消启动，旧盘未改动。") }
                         .setOnCancelListener { setup.status("已取消启动，旧盘未改动。") }
                         .show()
@@ -538,7 +561,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        recoveryDialog?.dismiss()
+        bootDialog?.dismiss()
         userspacePanel?.close()
         request?.cancel()
         unregisterBack?.invoke()

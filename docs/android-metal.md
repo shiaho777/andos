@@ -205,7 +205,7 @@ adb exec-out run-as com.hakios.vm cat cache/video-dual-1.png > video-dual-1.png
 
 ## 用 Metal 启动 iOS
 
-使用上面的 `--springboard-root` 构建选项。在单独的工作目录按项目说明运行 `make fetch` 和 `SHARE=1 make images`，保留原有系统盘和用户数据。导入更新后的 `userland/system.apfs`，在提供 KVM 的设备上打开「高级选项」，点「使用 Metal 启动 iOS（实验）」。普通启动的自动选择和手动软件渲染保持原样。
+使用上面的 `--springboard-root` 构建选项。在单独的工作目录按项目说明运行 `make fetch` 和 `SHARE=1 make images`，保留原有系统盘和用户数据。导入更新后的 `userland/system.apfs`，在提供 KVM 的设备上打开「高级选项」，点「使用 Metal 启动 iOS（实验）」。KVM 普通启动的自动选择和手动软件渲染保持原样。没有 KVM 且 QEMU 支持 TCG 时，在主页点[「模拟启动 iOS · TCG」](android-install.md#无-kvm-时模拟启动-ios)，再选「Metal 启动」。
 
 系统盘应包含 iOS 16.5 20F66 的 QuartzCore、MPSImage、SiriUICore、RenderBox、ActivityRingsUI 和 VectorKit 六个框架的 `default.metallib`。若要验证活动圆环，需更新系统盘和客体驱动，保留 `System/Library/PrivateFrameworks/ActivityRingsUI.framework/default.metallib`（50,648 字节）。SpringBoard 初始化 Siri 界面时会加载 SiriUICore，小组件服务使用 RenderBox。缺少 RenderBox 时，服务会反复崩溃，因此新版 Metal 启动镜像会提前提示更新系统盘。旧盘可继续普通启动。系统盘内容变化会改变 SHA-256，新镜像使用独立的用户数据盘。同一系统镜像的普通启动与 Metal 启动共用数据盘。
 

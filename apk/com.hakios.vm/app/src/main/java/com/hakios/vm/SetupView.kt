@@ -107,7 +107,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         header.addView(action("帮助").apply {
             setOnClickListener {
                 AlertDialog.Builder(activity).setTitle("准备系统镜像")
-                    .setMessage("在电脑上按项目说明运行 make fetch 和 make images，将 userland/system.apfs 传到手机。也可以用 GZIP 压缩，或制作仅含 system.apfs 的 ZIP。\n\n应用会在手机上解压并校验镜像。原始 IPSW 和 DMG 不能直接安装。IPA 请从「管理 IPA 应用包」导入。请使用你有权使用的文件。\n\n安装后，启动 iOS 仍需要系统允许应用使用 KVM。")
+                    .setMessage("在电脑上按项目说明运行 make fetch 和 make images，将 userland/system.apfs 传到手机。也可以用 GZIP 压缩，或制作仅含 system.apfs 的 ZIP。\n\n应用会在手机上解压并校验镜像。原始 IPSW 和 DMG 不能直接安装。IPA 请从「管理 IPA 应用包」导入。请使用你有权使用的文件。\n\n安装后优先使用 KVM。没有 KVM 时，支持 TCG 的运行时提供模拟启动，速度较慢。")
                     .setPositiveButton("知道了", null).show()
             }
         })
@@ -251,7 +251,9 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         userspace.visibility = if (BuildConfig.USERSPACE && ready) VISIBLE else GONE
         userspace.isEnabled = idle && ready
         start.visibility = if (ready && (!BuildConfig.USERSPACE || state?.runtimeAvailable == true)) VISIBLE else GONE
-        start.isEnabled = idle && state != null && state.iosIssue == null
+        val tcg = state?.useTcg == true
+        start.text = if (tcg) "模拟启动 iOS · TCG" else context.getString(R.string.start_ios)
+        start.isEnabled = ready && idle && state != null && state.iosIssue == null
         secondary.visibility = if (ready || reviewing) VISIBLE else GONE
         secondary.isEnabled = idle
         secondary.text = if (ready) "更换镜像" else "返回"
@@ -272,8 +274,10 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         notice.text = when {
             !enough -> "存储空间不足，请释放空间后重试。"
             state == null && !checking -> "未能检查设备，请在高级选项中重新自检。"
+            tcg && ready -> "当前无法使用 KVM。TCG 通过软件模拟 CPU，启动可能需要数分钟，运行时耗电较高。"
+            tcg -> "安装后可使用 TCG 模拟启动 iOS，速度较慢。"
             BuildConfig.USERSPACE && ready && (state?.runtimeAvailable != true || state.kvmIssue != null) ->
-                "可选择 Atlas 或 Orbit 进行自检。启动完整 iOS 桌面仍需虚拟机和 KVM。"
+                "可选择 Atlas 或 Orbit 进行自检。当前运行时无法启动 iOS 桌面。"
             state?.runtimeAvailable == false -> state.xnuIssue
             state?.kvmIssue != null -> if (ready) "启动 iOS 需要 KVM。请在高级选项中查看自检结果。"
                 else "这台设备暂时无法使用 KVM，可以安装镜像，但无法启动 iOS。"
@@ -284,16 +288,18 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         virtualization.text = when {
             state == null -> "—"
             state.kvmIssue == null -> "KVM 可用"
+            tcg -> "无 KVM · 可用 TCG"
             else -> "KVM 不可用"
         }
         virtualization.setTextColor(if (state == null) muted else if (state.kvmIssue == null) green else amber)
-        graphics.text = state?.renderMode(forceSoftware.isChecked)?.label ?: "—"
+        graphics.text = if (tcg && BuildConfig.METAL_BOARD) "启动时选择" else state?.renderMode(forceSoftware.isChecked)?.label ?: "—"
         storage.text = state?.let { size(it.freeBytes) } ?: "—"
         forceSoftware.visibility = if (state?.renderMode(false) == RenderMode.GPU) VISIBLE else GONE
         forceSoftware.isEnabled = idle
         test.isEnabled = idle && state != null && state.xnuIssue == null && !reviewing
         compatibility.isEnabled = idle
-        metalBoard.isEnabled = BuildConfig.METAL_BOARD && start.isEnabled && ready
+        metalBoard.visibility = if (BuildConfig.METAL_BOARD && !tcg) VISIBLE else GONE
+        metalBoard.isEnabled = BuildConfig.METAL_BOARD && !tcg && start.isEnabled
         metal.isEnabled = idle && !reviewing
         guestMetal.isEnabled = idle && ready && state?.runtimeAvailable == true
         avf.isEnabled = idle && state != null && state.avfIssue == null && !reviewing

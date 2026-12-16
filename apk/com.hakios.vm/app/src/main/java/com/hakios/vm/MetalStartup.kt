@@ -26,11 +26,8 @@ internal class MetalBoardTest(val kvm: Boolean, widgets: Boolean, val luma: File
                               processors: Int = Runtime.getRuntime().availableProcessors(),
                               cap: Int = BuildConfig.GUEST_CPU_CAP) {
     val slowClock = (widgets || luma != null) && !kvm
-    val tcgMetalCpus = when {
-        kvm -> null
-        !slowClock && minOf(processors, cap) >= 4 -> 4
-        else -> 2
-    }
+    val cpu = if (kvm) GuestCpu.KVM else GuestCpu.TCG
+    val tcgMetalCpus = if (kvm) null else cpu.cores(true, slowClock, processors, cap)
     val arguments = if (slowClock) listOf("-fw_cfg", "name=opt/hakios/tcg-widget-clock,string=1") else emptyList()
 
     fun verifyTcgBoot(lines: Sequence<String>): String {

@@ -69,7 +69,7 @@ internal fun Instrumentation.verifyLauncherChecks() {
             check(repeated.gpu == actual.gpu) { repeated.gpu.description() }
             check(android.opengl.EGL14.eglGetCurrentContext() == android.opengl.EGL14.EGL_NO_CONTEXT)
             check((actual.gpu.issue != null) == softwareRenderer(actual.gpu.renderer))
-            val expected = if (softwareRenderer(actual.gpu.renderer)) RenderMode.SOFTWARE else RenderMode.GPU
+            val expected = if (actual.useTcg || softwareRenderer(actual.gpu.renderer)) RenderMode.SOFTWARE else RenderMode.GPU
             check(actual.renderMode(false) == expected)
             android.util.Log.i("HakiOSReplay", "Selected $expected · GPU probe: ${actual.gpu.description()}")
         }
@@ -100,6 +100,39 @@ internal fun Instrumentation.verifyLauncherChecks() {
         val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val activity = startActivitySync(intent)
         try {
+            val tcg = ready.copy(kvmIssue = "No KVM", tcgAvailable = true)
+            runOnMainSync {
+                val setup = SetupView(activity)
+                fun show(state: LaunchReadiness, idle: Boolean = true) =
+                    setup.update(state, idle, false, null, null, false, false)
+                show(tcg)
+                check(setup.start.isEnabled && "TCG" in setup.start.text)
+                check(!setup.test.isEnabled && !setup.metalBoard.isEnabled && setup.forceSoftware.visibility == android.view.View.GONE)
+                show(tcg, false)
+                check(!setup.start.isEnabled)
+                show(tcg.copy(imageBytes = null))
+                check(!setup.start.isEnabled)
+                show(tcg.copy(tcgAvailable = false))
+                check(!setup.start.isEnabled)
+                show(ready)
+                check(setup.start.isEnabled && "TCG" !in setup.start.text && setup.test.isEnabled)
+                check(setup.metalBoard.isEnabled == BuildConfig.METAL_BOARD)
+            }
+            fun simulate(button: Int, expected: RenderMode?) {
+                val choices = mutableListOf<RenderMode>()
+                runOnMainSync {
+                    val dialog = activity.showTcgBoot { choices.add(it) }
+                    check((dialog.getButton(AlertDialog.BUTTON_NEUTRAL).visibility == android.view.View.VISIBLE) ==
+                        BuildConfig.METAL_BOARD)
+                    dialog.getButton(button).performClick()
+                }
+                waitForIdleSync()
+                check(choices == listOfNotNull(expected))
+            }
+            simulate(AlertDialog.BUTTON_NEGATIVE, null)
+            simulate(AlertDialog.BUTTON_POSITIVE, RenderMode.SOFTWARE)
+            if (BuildConfig.METAL_BOARD) simulate(AlertDialog.BUTTON_NEUTRAL, RenderMode.METAL)
+            android.util.Log.i("HakiOSReplay", "TCG desktop choices verified; runtime=${actual.runtimeAvailable} tcg=${actual.useTcg}")
             fun choose(normal: RenderMode, button: Int, force: Boolean, expected: RenderMode?) {
                 val choices = mutableListOf<RenderMode>()
                 runOnMainSync {
