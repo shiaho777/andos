@@ -47,6 +47,16 @@ SKIP_SYSTEM_LIBRARY = ('LinguisticData', 'PreinstalledAssetsV2', 'NanoTimeKit', 
                        'ImagingNetworks', 'ProductDocuments', 'AppPlaceholders', 'UserNotifications',
                        'Caches')
 FRAMEWORKS = ('System/Library/Frameworks/', 'System/Library/PrivateFrameworks/')
+GRAPHICS_BUDGET = 96 << 20
+GRAPHICS_FRAMEWORKS = (
+    'Metal', 'MetalKit', 'CoreImage', 'CoreVideo', 'CoreText', 'CoreGraphics', 'QuartzCore',
+    'MetalPerformanceShaders', 'MetalPerformanceShadersGraph', 'MetalFX', 'SpriteKit', 'SceneKit',
+    'ModelIO', 'GLKit', 'AVFoundation', 'AVKit', 'VideoToolbox', 'ImageIO', 'UIKitCore', 'SwiftUI',
+    'RenderBox', 'VectorKit', 'MapKit', 'PencilKit', 'PDFKit', 'WebCore', 'WebKit', 'RealityKit',
+    'RealityFoundation', 'CoreRE', 'ARKit', 'CoreAnimation', 'PhotosUI', 'Photos', 'Vision',
+    'CoreML', 'GameKit', 'GameplayKit', 'CoreMedia', 'CoreMediaIO', 'CoreBrightness',
+    'LocalAuthenticationPrivateUI', 'NanoTimeKit', 'PassKitUIFoundation', 'SiriUICore', 'TextInputUI',
+)
 SMALL = 4 << 20
 # never from frameworks: machine-learning models, shader libraries, sound and video, big tables.
 # (Not the data models, .mom: an application that keeps its data with Core Data dies without its
@@ -171,6 +181,36 @@ def wanted_file(path, size):
     return path.startswith(WHOLE)
 
 
+def include_graphics(meta, chosen):
+    ranks = {name + '.framework': rank for rank, name in enumerate(GRAPHICS_FRAMEWORKS)}
+    groups = {}
+    for path, (mode, _, _, _, size) in meta.items():
+        if not stat.S_ISREG(mode) or path in chosen or not path.startswith(FRAMEWORKS):
+            continue
+        framework = path.split('/', 4)[3]
+        if framework not in ranks or '.mlmodelc/' in path or '.lproj/' in path:
+            continue
+        folder, name = path.rsplit('/', 1)
+        if folder.endswith('.pipelinelib') and name in ('functions', 'pipelines.desc'):
+            key = (ranks[framework], 1, folder)
+        elif name.lower().endswith('.metallib'):
+            key = (ranks[framework], 0 if name == 'default.metallib' else 2, path)
+        else:
+            continue
+        groups.setdefault(key, []).append((path, size))
+
+    remaining = GRAPHICS_BUDGET
+    for key in sorted(groups):
+        group = groups[key]
+        size = sum(amount for _, amount in group)
+        if size > remaining:
+            print(f'select-system: shader budget skipped {key[2]} ({size} bytes)', file=sys.stderr)
+            continue
+        chosen.update(path for path, _ in group)
+        remaining -= size
+    print(f'select-system: extra graphics resources {(GRAPHICS_BUDGET - remaining) / 1048576:.1f} MiB')
+
+
 def main():
     listing, files_out, manifest_out = sys.argv[1:4]
     meta = {}                   # path in our image -> (mode, uid, gid, target, size)
@@ -206,7 +246,7 @@ def main():
                  path.startswith(AUDIO) and not path.startswith(SKIP_AUDIO))
         if keep:
             chosen.add(path)
-    # every directory on the way to something chosen
+    include_graphics(meta, chosen)
     for path in list(chosen):
         while '/' in path:
             path = path.rsplit('/', 1)[0]
