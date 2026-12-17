@@ -10,7 +10,9 @@ import java.security.MessageDigest
 import java.util.zip.Inflater
 import kotlin.math.min
 
-internal class UserspaceCache(private val source: RandomAccessFile) : Closeable {
+internal class UserspaceCache(
+    private val source: RandomAccessFile, private val cancelled: () -> Boolean = { false }
+) : Closeable {
     private val compressed = ByteArray(65537)
     private val block = ByteArray(65536)
     private val inflater = Inflater()
@@ -18,7 +20,7 @@ internal class UserspaceCache(private val source: RandomAccessFile) : Closeable 
     override fun close() = inflater.end()
 
     private fun active() {
-        if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+        if (cancelled() || Thread.currentThread().isInterrupted) throw InterruptedIOException()
     }
 
     fun unpack(output: File, offset: Long, length: Long, size: Int, sha256: String, reads: IntArray) {

@@ -15,6 +15,8 @@ internal class WindowEditor(context: Context, private val inputs: WindowInputs) 
     private var session = 0
     private var pending: WindowEdit? = null
     private var updating = false
+    private var multiline = false
+    private var traits = -1
 
     init {
         visibility = GONE
@@ -31,20 +33,21 @@ internal class WindowEditor(context: Context, private val inputs: WindowInputs) 
         setPadding(padding, 0, padding, 0)
         filters = arrayOf(InputFilter { source, start, end, dest, from, to ->
             val next = dest.toString().replaceRange(from, to, source.subSequence(start, end))
-            if (WindowEdit.valid(next)) null else dest.subSequence(from, to)
+            if (WindowEdit.valid(next, multiline)) null else dest.subSequence(from, to)
         })
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable) {
                 if (updating || session == 0) return
-                val edit = WindowEdit(session, s.toString())
+                val edit = WindowEdit(session, s.toString(), multiline)
                 pending = edit
                 inputs.offer(edit)
             }
         })
         setOnEditorActionListener { _, action, event ->
-            if (action != EditorInfo.IME_ACTION_DONE && event?.keyCode != KeyEvent.KEYCODE_ENTER) {
+            if (multiline || (action != (imeOptions and EditorInfo.IME_MASK_ACTION) &&
+                    event?.keyCode != KeyEvent.KEYCODE_ENTER)) {
                 return@setOnEditorActionListener false
             }
             if (session != 0 && (event == null || event.action == KeyEvent.ACTION_DOWN)) {
@@ -52,6 +55,35 @@ internal class WindowEditor(context: Context, private val inputs: WindowInputs) 
             }
             true
         }
+    }
+
+    fun finish() {
+        if (session != 0) inputs.offer(WindowDone(session))
+    }
+
+    private fun configure(field: WindowField) {
+        multiline = field.multiline
+        isSingleLine = !multiline
+        maxLines = if (multiline) 4 else 1
+        val text = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        setRawInputType(if (multiline) text or InputType.TYPE_TEXT_FLAG_MULTI_LINE else when (field.keyboard) {
+            2 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            3, 10 -> text or InputType.TYPE_TEXT_VARIATION_URI
+            4, 11 -> InputType.TYPE_CLASS_NUMBER
+            5 -> InputType.TYPE_CLASS_PHONE
+            6 -> text or InputType.TYPE_TEXT_VARIATION_PERSON_NAME
+            7 -> text or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            8 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            else -> text
+        })
+        val action = if (multiline) EditorInfo.IME_ACTION_NONE else when (field.action) {
+            1, 3, 5 -> EditorInfo.IME_ACTION_GO
+            2, 6, 8 -> EditorInfo.IME_ACTION_SEARCH
+            4, 11 -> EditorInfo.IME_ACTION_NEXT
+            7 -> EditorInfo.IME_ACTION_SEND
+            else -> EditorInfo.IME_ACTION_DONE
+        }
+        imeOptions = action or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
     }
 
     fun sync(field: WindowField?, input: WindowInput?) {
@@ -62,9 +94,13 @@ internal class WindowEditor(context: Context, private val inputs: WindowInputs) 
         session = id
         if (field == null && !switched) return
         val value = field?.value.orEmpty()
-        if (switched || text.toString() != value) {
+        val flags = if (field == null) -1 else field.action * 32 + field.keyboard * 2 + if (field.multiline) 1 else 0
+        val reconfigure = switched || flags != traits
+        traits = flags
+        if (reconfigure || text.toString() != value) {
             updating = true
             try {
+                if (field != null && reconfigure) configure(field)
                 setText(value)
                 setSelection(length())
             } finally {
@@ -75,10 +111,10 @@ internal class WindowEditor(context: Context, private val inputs: WindowInputs) 
             keyboard.hideSoftInputFromWindow(windowToken, 0)
             clearFocus()
             visibility = GONE
-        } else if (switched || input is WindowTap || input is WindowDone) {
+        } else if (reconfigure || input is WindowTap || input is WindowDone) {
             visibility = VISIBLE
             requestFocus()
-            if (switched) keyboard.restartInput(this)
+            if (reconfigure) keyboard.restartInput(this)
             post {
                 if (session == id && isAttachedToWindow) keyboard.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
             }

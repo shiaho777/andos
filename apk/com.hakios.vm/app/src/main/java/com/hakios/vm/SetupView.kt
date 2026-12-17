@@ -53,7 +53,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
     val cancel = action("取消安装")
     val test = action(context.getString(R.string.xnu_self_test))
     val compatibility = action("兼容性自检")
-    val userspace = action("无 KVM · 运行示例应用（实验）")
+    val userspace = action("无 KVM · 运行应用（实验）")
     val metal = action("Metal → Vulkan 宿主自检").apply { if (!BuildConfig.METAL_HOST) visibility = GONE }
     val metalBoard = action("使用 Metal 启动 iOS（实验）").apply { if (!BuildConfig.METAL_BOARD) visibility = GONE }
     val guestMetal = action("iOS Metal 计算与显示自检").apply { if (!BuildConfig.METAL_GUEST) visibility = GONE }

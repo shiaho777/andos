@@ -16,6 +16,8 @@ internal class WindowStream(file: File, private val app: WindowApp) : AutoClosea
     private val source = RandomAccessFile(file, "rw")
     var sequence = 0
         private set
+    var exitRequested = false
+        private set
     var revision = 0
         private set
 
@@ -49,16 +51,23 @@ internal class WindowStream(file: File, private val app: WindowApp) : AutoClosea
         val version = header.int
         check(version > 0 && (version == revision || version == revision + 1)) { "UIKit 画面版本无效。" }
         val session = header.int
-        val size = header.int
-        check(session >= 0 && size in 0..WindowEdit.MAX_BYTES && (session != 0 || size == 0)) {
+        val status = header.int
+        exitRequested = status < 0
+        val metadata = status and Int.MAX_VALUE
+        val size = metadata and 0xffff
+        val multiline = metadata and 0x10000 != 0
+        val keyboard = (metadata ushr 17) and 15
+        val action = (metadata ushr 21) and 15
+        check(session >= 0 && (metadata ushr 25) == 0 && size <= WindowEdit.MAX_BYTES &&
+            (session != 0 || metadata == 0)) {
             "UIKit 输入框数据无效。"
         }
         field = if (session == 0) null else {
             val bytes = ByteBuffer.allocate(size)
             read(bytes, offset)
             val value = bytes.array().decodeToString(throwOnInvalidSequence = true)
-            check(WindowEdit.valid(value)) { "UIKit 输入框内容无效。" }
-            WindowField(session, value)
+            check(WindowEdit.valid(value, multiline)) { "UIKit 输入框内容无效。" }
+            WindowField(session, value, multiline, keyboard, action)
         }
         val changed = revision != version
         if (changed) read(pixels, header.capacity().toLong())
@@ -79,6 +88,8 @@ internal class WindowPacer(start: Long) {
     private var lastInput = start
     private var nextFrame = start + 33
     private var unchanged = 0
+
+    fun frameDelay(now: Long) = (nextFrame - now).coerceAtLeast(0)
 
     fun delay(now: Long): Long? {
         val remaining = 120_000 - (now - lastInput)

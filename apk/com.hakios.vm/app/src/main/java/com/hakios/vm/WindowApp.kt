@@ -6,6 +6,7 @@ internal data class WindowApp private constructor(
 ) {
     val viewport = "${width / 2}x${height / 2}"
     val sample get() = digest == null
+    val trustMessage get() = "$title\n$bundle\n\n此应用与 HakiOS 共享 Android 权限，可以访问应用内数据。请仅运行自己构建并信任的版本。应用文件按包标识保留，可在应用包列表底部清除。"
 
     fun verifyDeveloper(selected: IpaSelection): String {
         val pin = requireNotNull(digest)

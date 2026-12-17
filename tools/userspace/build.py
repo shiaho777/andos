@@ -43,7 +43,8 @@ def build_window(sdk, output):
         "-framework", "Foundation", "-framework", "UIKit", "-framework", "CoreGraphics",
         "-framework", "CoreFoundation", "-framework", "QuartzCore",
         "-install_name", "/Library/HakiOS/HakiOSWindow.dylib", HERE / "UIKitMain.m",
-        HERE / "UIKitEditor.m", HERE / "UIKitDefaults.m", "-o", output)
+        HERE / "UIKitLifecycle.m", HERE / "UIKitControls.m", HERE / "UIKitEditor.m",
+        HERE / "UIKitScroll.m", HERE / "UIKitDefaults.m", "-o", output)
     run("codesign", "--force", "--sign", "-", "--timestamp=none", output)
     run("codesign", "--verify", "--strict", output)
 
@@ -152,6 +153,34 @@ def cache_layout(data, uuid):
     return thread_reads, slides
 
 
+def prepared_digest(data, reads, slides):
+    if not reads and not slides:
+        return hashlib.sha256(data).hexdigest()
+    output = bytearray(data)
+    for offset in reads:
+        insn, = struct.unpack_from("<I", output, offset)
+        if insn >> 5 != 0xd53bd060 >> 5:
+            raise ValueError("Unexpected thread register instruction")
+        struct.pack_into("<I", output, offset, 0xaa1203e0 | (insn & 31))
+    for offset, table, pages in slides:
+        starts = struct.unpack_from(f"<{pages}H", output, table)
+        for index, first in enumerate(starts):
+            if first == 0x4000:
+                continue
+            page = offset + index * 4096
+            pointer = first * 4
+            while True:
+                if pointer > 4096 - 8:
+                    raise ValueError("Invalid slide chain")
+                value, = struct.unpack_from("<Q", output, page + pointer)
+                delta = value & 0xffff0000000000
+                if not delta:
+                    break
+                struct.pack_into("<Q", output, page + pointer, value ^ delta)
+                pointer += delta >> 38
+    return hashlib.sha256(output).hexdigest()
+
+
 def index_image(path):
     disk = apfs.Container(path)
     try:
@@ -179,7 +208,8 @@ def index_image(path):
                 raise ValueError(f"Invalid length for {name}")
             reads, slides = cache_layout(data, uuid) if name.startswith(CACHE + "/") else ([], [])
             files.append(dict(name=name, offset=offset, length=length, size=len(data),
-                              sha256=hashlib.sha256(data).hexdigest(), reads=reads, slides=slides))
+                              sha256=hashlib.sha256(data).hexdigest(), reads=reads, slides=slides,
+                              prepared=prepared_digest(data, reads, slides)))
             del data
         return dict(image=digest(path), files=files, revision=REV, archive=DIGEST)
     finally:
@@ -220,7 +250,7 @@ def main():
         index["kernel"] = digest(kernel)
         index["window"] = digest(window)
         index["windowFormat"] = "rgba-v2"
-        index["windowInput"] = "input-v3"
+        index["windowInput"] = "input-v4"
         index["windowDefaults"] = "plist-v1"
         index["atlas"] = digest(assets / "Atlas.ipa")
         index["orbit"] = digest(assets / "Orbit.ipa")

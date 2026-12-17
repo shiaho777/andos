@@ -6,9 +6,10 @@ import android.util.Log
 import java.util.zip.CRC32
 
 internal class WindowFrames(private val app: WindowApp, private val process: Process, private val stream: WindowStream) {
-    private fun receive(): Boolean {
+    private fun receive(starting: WindowPanel? = null): Boolean {
         val deadline = SystemClock.elapsedRealtime() + 15_000
         while (true) {
+            if (starting?.closed == true) throw java.io.InterruptedIOException()
             stream.poll()?.let { return it }
             check(process.isAlive) { "${app.title} 已退出，未收到第 ${stream.sequence + 1} 帧。" }
             check(SystemClock.elapsedRealtime() < deadline) { "等待 UIKit 画面超时。" }
@@ -58,8 +59,8 @@ internal class WindowFrames(private val app: WindowApp, private val process: Pro
     }
 
     fun run(panel: WindowPanel?, verifyMotion: Boolean) {
-        check(receive())
-        app.button?.let { verifySample(it) }
+        check(receive(panel))
+        if (panel == null) app.button?.let { verifySample(it) }
         if (panel == null && !verifyMotion) return
         panel?.show(stream.frame(), stream.field, null)
         val start = SystemClock.elapsedRealtime()
@@ -68,24 +69,40 @@ internal class WindowFrames(private val app: WindowApp, private val process: Pro
         if (verifyMotion) hashes.add(checksum())
         var taps = 0
         var moves = 0
+        var suspended = false
         while (true) {
             val now = SystemClock.elapsedRealtime()
-            val delay = pacer.delay(now) ?: break
+            val delay = when {
+                suspended -> 5_000L
+                panel != null -> pacer.frameDelay(now)
+                else -> pacer.delay(now) ?: break
+            }
             if (verifyMotion && now - start >= 10_000) break
             val input = if (panel == null) {
                 Thread.sleep(delay)
                 null
             } else panel.nextInput(delay)
             val at = SystemClock.elapsedRealtime()
-            if (panel?.closed == true || pacer.delay(at) == null) break
+            if (input == WindowState.CLOSE) break
+            if (suspended && input != WindowState.FOREGROUND) {
+                check(process.isAlive) { "应用在后台退出。" }
+                continue
+            }
+            if (input == WindowState.BACKGROUND) suspended = true
+            if (input == WindowState.FOREGROUND) suspended = false
             if (input is WindowTap) taps++
-            if (input is WindowDrag) moves++
+            if (input is WindowDrag || input is WindowZoom) moves++
             val previous = stream.field
             val changed = request(input)
+            if (stream.exitRequested) {
+                check(input == WindowState.BACK) { "意外的 UIKit 退出请求。" }
+                break
+            }
             pacer.requested(at, input != null, changed)
             if (changed && verifyMotion) hashes.add(checksum())
-            if (changed || previous != stream.field || input is WindowEdit || input is WindowDone ||
-                input is WindowTap && stream.field != null) {
+            if (suspended) continue
+            if (input == WindowState.FOREGROUND || changed || previous != stream.field ||
+                input is WindowEdit || input is WindowDone || input is WindowTap && stream.field != null) {
                 panel?.show(if (changed) stream.frame() else null, stream.field, input)
             }
         }

@@ -117,6 +117,7 @@ class MainActivity : Activity() {
     private var showingIos = false
     private val importing get() = request != null
     private var checking = false
+    private var userspaceScan: InstallRequest? = null
     private var userspacePanel: WindowPanel? = null
     private var bootDialog: AlertDialog? = null
     private var readiness: LaunchReadiness? = null
@@ -176,13 +177,13 @@ class MainActivity : Activity() {
         }
         setup.secondary.setOnClickListener { if (selection != null) cancelInstall() else chooseImage() }
         setup.install.setOnClickListener { selection?.let { install(it) } }
-        setup.cancel.setOnClickListener { cancelInstall() }
+        setup.cancel.setOnClickListener { cancelCurrent() }
         setup.forceSoftware.setOnCheckedChangeListener { _, _ -> updateControls() }
         setup.start.setOnClickListener { startIos() }
         setup.test.setOnClickListener { boot(false) }
         setup.compatibility.setOnClickListener { refreshReadiness(true) }
         setup.metalBoard.setOnClickListener { boot(true, mode = RenderMode.METAL) }
-        setup.userspace.setOnClickListener { probeUserspace() }
+        setup.userspace.setOnClickListener { chooseUserspaceApp() }
         setup.metal.setOnClickListener { probeMetal(false) }
         setup.guestMetal.setOnClickListener { probeMetal(true) }
         setup.avf.setOnClickListener { probeAvf() }
@@ -193,7 +194,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             guest.visibility == View.VISIBLE -> guest.back()
-            selection != null || importing -> cancelInstall()
+            selection != null || importing || userspacePanel != null || userspaceScan != null -> cancelCurrent()
             else -> super.onBackPressed()
         }
     }
@@ -206,6 +207,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         started = true
+        userspacePanel?.setBackground(false)
         if (!guest.paused) panelDisplay?.resume()
         gpuDisplay?.onResume()
         if (running && showingIos) launcher.setPaused(guest.paused)
@@ -317,12 +319,18 @@ class MainActivity : Activity() {
     private fun updateControls() {
         val idle = !running && !importing && !checking
         setup.update(readiness, idle, checking, selection?.info, selection?.name, importing, request?.cancelled == true, ipaToSend)
+        val launching = userspacePanel != null || userspaceScan != null
+        setup.cancel.text = if (launching) "取消启动" else "取消安装"
+        if (launching) {
+            setup.cancel.visibility = View.VISIBLE
+            setup.cancel.isEnabled = userspacePanel?.closed != true && userspaceScan?.cancelled != true
+        }
         if (Build.VERSION.SDK_INT >= 33) {
-            if (selection == null && !importing) {
+            if (selection == null && !importing && !launching) {
                 unregisterBack?.invoke()
                 unregisterBack = null
             } else if (unregisterBack == null) {
-                val callback = OnBackInvokedCallback { cancelInstall() }
+                val callback = OnBackInvokedCallback { cancelCurrent() }
                 onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
                 unregisterBack = { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback) }
             }
@@ -416,6 +424,17 @@ class MainActivity : Activity() {
         setup.status("")
         updateControls()
         return job
+    }
+
+    private fun cancelCurrent() {
+        if (userspacePanel == null && userspaceScan == null) {
+            cancelInstall()
+            return
+        }
+        userspaceScan?.cancel()
+        userspacePanel?.close()
+        setup.status("正在取消启动…")
+        updateControls()
     }
 
     private fun cancelInstall() {
@@ -543,15 +562,48 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun probeUserspace() {
-        val apps = WindowApp.samples
-        AlertDialog.Builder(this)
-            .setTitle("选择无 KVM 示例应用")
-            .setItems(apps.map { "${it.title} · ${it.label}" }.toTypedArray()) { _, index ->
-                runUserspace(apps[index])
+    private fun chooseUserspaceApp() {
+        if (checking || !started) return
+        val scan = InstallRequest()
+        userspaceScan = scan
+        checking = true
+        updateControls()
+        setup.status("正在核对无 KVM 应用包…")
+        executor.execute {
+            val result = runCatching { WindowCatalog.available(applicationContext, scan) }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                userspaceScan = null
+                checking = false
+                updateControls()
+                if (scan.cancelled || !started || isFinishing) {
+                    setup.status("已取消应用包核对。")
+                    return@runOnUiThread
+                }
+                val apps = result.getOrElse {
+                    setup.status("无法读取应用清单 · ${it.message.orEmpty()}", true)
+                    return@runOnUiThread
+                }
+                val count = apps.count { !it.sample }
+                setup.status(if (count == 0) "可运行内置示例。导入已登记的开发版 IPA 后也可在这里启动。"
+                    else "已核对 $count 个开发应用。")
+                AlertDialog.Builder(this)
+                    .setTitle("选择无 KVM 应用")
+                    .setItems(apps.map { "${it.title} · ${it.label}" }.toTypedArray()) { _, index ->
+                        val app = apps[index]
+                        if (app.sample) runUserspace(app)
+                        else AlertDialog.Builder(this)
+                            .setTitle("运行已登记的开发应用？")
+                            .setMessage(app.trustMessage)
+                            .setNegativeButton("取消", null)
+                            .setPositiveButton("核对并运行") { _, _ ->
+                                runUserspace(app, IpaSelection(app.bundle, requireNotNull(app.digest)))
+                            }.show()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
             }
-            .setNegativeButton("取消", null)
-            .show()
+        }
     }
 
     private fun runUserspace(app: WindowApp, selected: IpaSelection? = null) {
@@ -562,21 +614,26 @@ class MainActivity : Activity() {
         executor.execute {
             val result = runCatching {
                 launcher.verifyUserspace(panel, selected) { text ->
-                    runOnUiThread { if (!isDestroyed) setup.status(text) }
+                    runOnUiThread { if (!isDestroyed && !panel.closed) setup.status(text) }
                 }.getValue(app)
             }
             runOnUiThread {
+                val cancelled = panel.closed && !panel.opened
                 panel.close()
                 userspacePanel = null
                 if (isDestroyed) return@runOnUiThread
                 checking = false
+                if (cancelled) {
+                    setup.status("已取消启动。")
+                    updateControls()
+                    return@runOnUiThread
+                }
                 result.onSuccess { summary ->
                     val title = if (selected == null) app.title else "导入的 ${app.title}"
-                    if (app.sample) setup.status("无 KVM 自检通过。$title 已完成 UIKit 窗口绘制、按钮交互和退出。\n$summary")
-                    else setup.status("$title 已退出。\n$summary")
+                    setup.status("$title 已退出。\n$summary")
                 }.onFailure {
-                    Log.w("HakiOSUserspace", "Probe failed", it)
-                    setup.status("用户空间自检失败 · ${it.message ?: it.javaClass.simpleName}", true)
+                    Log.w("HakiOSUserspace", "Userspace launch failed", it)
+                    setup.status("应用运行失败 · ${it.message ?: it.javaClass.simpleName}", true)
                 }
                 updateControls()
             }
@@ -696,7 +753,8 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         shortcutCheck?.cancel()
-        userspacePanel?.close()
+        userspaceScan?.cancel()
+        userspacePanel?.setBackground(true)
         started = false
         launchOnReturn = null
         panelDisplay?.pause()
@@ -721,7 +779,7 @@ class MainActivity : Activity() {
             executor.shutdown()
         } else {
             launcher.stop()
-            executor.shutdownNow()
+            if (userspacePanel != null) executor.shutdown() else executor.shutdownNow()
         }
         super.onDestroy()
     }

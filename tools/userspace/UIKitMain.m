@@ -1,4 +1,7 @@
 #import "UIKitEditor.h"
+#import "UIKitLifecycle.h"
+#import "UIKitControls.h"
+#import "UIKitScroll.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include <errno.h>
@@ -7,7 +10,6 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "ScrollMotion.h"
 
 extern void UIApplicationInstantiateSingleton(Class principal);
 extern BOOL HakiOSSavePreferences(void);
@@ -53,7 +55,8 @@ typedef struct {
     uint8_t pixels[];
 } WindowBuffer;
 
-static BOOL publish(UIWindow *window, CGContextRef context, WindowBuffer *buffer, uint32_t frame, HakiOSEditor *editor)
+static BOOL publish(UIWindow *window, CGContextRef context, WindowBuffer *buffer, uint32_t frame,
+                    HakiOSEditor *editor, BOOL exitRequested)
 {
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.003, false);
     if (window.hidden || !window.rootViewController ||
@@ -73,6 +76,7 @@ static BOOL publish(UIWindow *window, CGContextRef context, WindowBuffer *buffer
         buffer->revision++;
     }
     buffer->session = [editor publish:buffer->pixels + size length:&buffer->textLength];
+    if (exitRequested) buffer->textLength |= 1u << 31;
     __atomic_store_n(&buffer->sequence, frame + 1, __ATOMIC_RELEASE);
     if (frame < 4) {
         printf("UIKit frame %u OK\n", frame);
@@ -81,140 +85,89 @@ static BOOL publish(UIWindow *window, CGContextRef context, WindowBuffer *buffer
     return YES;
 }
 
-static ScrollRange scrollRange(UIScrollView *view, BOOL vertical)
-{
-    UIEdgeInsets inset = view.adjustedContentInset;
-    double length = vertical ? view.bounds.size.height : view.bounds.size.width;
-    double content = vertical ? view.contentSize.height : view.contentSize.width;
-    double lower = vertical ? -inset.top : -inset.left;
-    double upper = MAX(lower, content - length + (vertical ? inset.bottom : inset.right));
-    BOOL always = vertical ? view.alwaysBounceVertical : view.alwaysBounceHorizontal;
-    return (ScrollRange){lower, upper, length, view.bounces && (upper > lower || always)};
-}
-
-static UIScrollView *scrollTarget(UIWindow *window, CGPoint start, CGPoint point)
-{
-    BOOL vertical = fabs(point.y - start.y) >= fabs(point.x - start.x);
-    for (UIView *hit = [window hitTest:start withEvent:nil]; hit; hit = hit.superview) {
-        if (![hit isKindOfClass:UIScrollView.class]) continue;
-        UIScrollView *view = (UIScrollView *)hit;
-        if (!view.scrollEnabled) continue;
-        ScrollRange range = scrollRange(view, vertical);
-        if (range.maximum > range.minimum || range.elastic) return view;
-    }
-    return nil;
-}
-
-@interface HakiOSScroll : NSObject {
-    __weak UIScrollView *_target;
-    unsigned _identifier;
-    CGPoint _initialOffset;
-    ScrollAxis _x, _y;
-    CFTimeInterval _last;
-    BOOL _running;
-}
-@end
-
-@implementation HakiOSScroll
-- (BOOL)stop
-{
-    UIScrollView *view = _target;
-    BOOL interrupted = _running;
-    if (view && view.window) {
-        CGPoint position = view.contentOffset;
-        CGPoint clamped = CGPointMake(scrollLimit(scrollRange(view, NO), position.x),
-                                      scrollLimit(scrollRange(view, YES), position.y));
-        if (!CGPointEqualToPoint(position, clamped)) [view setContentOffset:clamped animated:NO];
-    }
-    _running = NO;
-    _target = nil;
-    _identifier = 0;
-    return interrupted;
-}
-
-- (void)drag:(unsigned)identifier in:(UIWindow *)window from:(CGPoint)start to:(CGPoint)point
-{
-    if (_identifier != identifier) {
-        _identifier = identifier;
-        _target = scrollTarget(window, start, point);
-        _initialOffset = _target.contentOffset;
-    }
-    UIScrollView *view = _target;
-    if (!view.scrollEnabled || view.window != window) return;
-    CGPoint before = [view convertPoint:start fromView:window];
-    CGPoint after = [view convertPoint:point fromView:window];
-    CGPoint position = CGPointMake(scrollDrag(scrollRange(view, NO), _initialOffset.x + before.x - after.x),
-                                   scrollDrag(scrollRange(view, YES), _initialOffset.y + before.y - after.y));
-    [view setContentOffset:position animated:NO];
-}
-
-- (void)releaseWithVelocity:(CGPoint)velocity
-{
-    UIScrollView *view = _target;
-    if (!view.scrollEnabled || !view.window) return;
-    CGPoint origin = [view convertPoint:CGPointZero fromView:view.window];
-    CGPoint end = [view convertPoint:velocity fromView:view.window];
-    ScrollRange horizontal = scrollRange(view, NO), vertical = scrollRange(view, YES);
-    _x = scrollRelease(horizontal, view.contentOffset.x, origin.x - end.x);
-    _y = scrollRelease(vertical, view.contentOffset.y, origin.y - end.y);
-    _last = CACurrentMediaTime();
-    _running = _x.velocity != 0 || _y.velocity != 0 ||
-        _x.position != scrollLimit(horizontal, _x.position) || _y.position != scrollLimit(vertical, _y.position);
-    if (!_running) _target = nil;
-}
-
-- (void)advance
-{
-    if (!_running) return;
-    UIScrollView *view = _target;
-    if (!view.scrollEnabled || !view.window) {
-        [self stop];
-        return;
-    }
-    CFTimeInterval now = CACurrentMediaTime();
-    double seconds = MAX(0, now - _last);
-    _last = now;
-    double decay = scrollDecay(view.decelerationRate);
-    BOOL horizontal = scrollAdvance(&_x, scrollRange(view, NO), seconds, decay);
-    BOOL vertical = scrollAdvance(&_y, scrollRange(view, YES), seconds, decay);
-    [view setContentOffset:CGPointMake(_x.position, _y.position) animated:NO];
-    _running = horizontal || vertical;
-    if (!_running) _target = nil;
-}
-@end
-
-static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buffer)
+static int driveWindow(HakiOSLifecycle *lifecycle, CGContextRef context, WindowBuffer *buffer)
 {
     struct pollfd input = {STDIN_FILENO, POLLIN, 0};
-    HakiOSEditor *editor = [HakiOSEditor new];
+    HakiOSEditor *editor = HakiOSEditor.sharedEditor;
     HakiOSScroll *scroll = [HakiOSScroll new];
+    HakiOSControls *controls = [HakiOSControls new];
+    HakiOSZoom *zoom = [HakiOSZoom new];
     BOOL suppressTap = NO;
+    BOOL exitRequested = NO;
     setvbuf(stdin, NULL, _IONBF, 0);
     for (unsigned frame = 0; ; frame++) {
+        UIWindow *window;
         @autoreleasepool {
-            if (!publish(window, context, buffer, frame, editor)) return 21;
+            window = lifecycle.window;
+            if (lifecycle.active) {
+                if (!publish(window, context, buffer, frame, editor, exitRequested)) return 21;
+            } else {
+                size_t size = (size_t)buffer->stride * buffer->height;
+                memset(buffer->pixels + size, 0, HakiOSEditCapacity);
+                buffer->session = 0;
+                buffer->textLength = 0;
+                __atomic_store_n(&buffer->sequence, frame + 1, __ATOMIC_RELEASE);
+            }
         }
         for (;;) {
-            int result = poll(&input, 1, 0);
+            int result = poll(&input, 1, lifecycle.active ? 0 : -1);
             if (result > 0) break;
             if (result < 0 && errno != EINTR) return 22;
+            if (!lifecycle.active) continue;
             @autoreleasepool {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.008, true);
             }
         }
         @autoreleasepool {
             char line[4160];
-            if (!fgets(line, sizeof(line), stdin)) return feof(stdin) ? 0 : 23;
+            if (!fgets(line, sizeof(line), stdin)) {
+                [zoom finish];
+                [controls cancel];
+                [scroll stop];
+                [window endEditing:YES];
+                return feof(stdin) ? 0 : 23;
+            }
+            if (strcmp(line, "background\n") == 0) {
+                suppressTap = NO;
+                [zoom finish];
+                [controls cancel];
+                [scroll stop];
+                [window endEditing:YES];
+                [lifecycle suspend];
+                if (!HakiOSSavePreferences()) {
+                    fputs("HakiOS preferences unavailable\n", stderr);
+                    return 34;
+                }
+                continue;
+            }
+            if (strcmp(line, "foreground\n") == 0) {
+                [lifecycle resume];
+                continue;
+            }
+            if (!lifecycle.active || exitRequested) return 23;
+            if (strcmp(line, "back\n") == 0) {
+                [zoom finish];
+                [controls cancel];
+                [scroll stop];
+                suppressTap = NO;
+                if (buffer->session) [editor focus:nil];
+                else exitRequested = ![lifecycle navigateBack];
+                continue;
+            }
             if (strcmp(line, "refresh\n") == 0) {
                 [scroll advance];
                 continue;
             }
             if (strcmp(line, "down\n") == 0) {
+                [zoom finish];
+                [controls cancel];
                 suppressTap = [scroll stop];
                 continue;
             }
             if (strcmp(line, "cancel\n") == 0) {
-                [scroll releaseWithVelocity:CGPointZero];
+                [zoom finish];
+                [controls cancel];
+                [scroll stop];
                 suppressTap = NO;
                 continue;
             }
@@ -223,8 +176,22 @@ static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buf
                 continue;
             }
             int x, y, sx, sy, vx = 0, vy = 0;
-            unsigned identifier;
+            unsigned identifier, scale;
             char extra;
+            BOOL zoomEnd = sscanf(line, "zoomend %u %d %d %d %d %u %c",
+                                  &identifier, &sx, &sy, &x, &y, &scale, &extra) == 6;
+            if (zoomEnd || sscanf(line, "zoom %u %d %d %d %d %u %c",
+                                  &identifier, &sx, &sy, &x, &y, &scale, &extra) == 6) {
+                CGPoint start = CGPointMake(sx * 0.5, sy * 0.5);
+                CGPoint point = CGPointMake(x * 0.5, y * 0.5);
+                if (!identifier || !scale || scale > 100000 || !CGRectContainsPoint(window.bounds, start) ||
+                    !CGRectContainsPoint(window.bounds, point)) return 24;
+                [scroll stop];
+                [controls cancel];
+                [zoom zoom:identifier in:window from:start to:point scale:scale / 1000.0];
+                if (zoomEnd) [zoom finish];
+                continue;
+            }
             BOOL released = sscanf(line, "end %u %d %d %d %d %d %d %c",
                                    &identifier, &sx, &sy, &x, &y, &vx, &vy, &extra) == 7;
             if (released || sscanf(line, "drag %u %d %d %d %d %c", &identifier, &sx, &sy, &x, &y, &extra) == 5) {
@@ -234,6 +201,7 @@ static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buf
                     !CGRectContainsPoint(window.bounds, point) ||
                     vx < -12000 || vx > 12000 || vy < -12000 || vy > 12000) return 24;
                 suppressTap = NO;
+                if ([controls drag:identifier in:window from:start to:point end:released]) continue;
                 [scroll drag:identifier in:window from:start to:point];
                 if (released) [scroll releaseWithVelocity:CGPointMake(vx * 0.5, vy * 0.5)];
                 continue;
@@ -247,24 +215,22 @@ static int driveWindow(UIWindow *window, CGContextRef context, WindowBuffer *buf
             if (!CGRectContainsPoint(window.bounds, point)) return 24;
             UIView *hit = [window hitTest:point withEvent:nil];
             for (UIView *view = hit; view; view = view.superview) {
-                if ([view isKindOfClass:UITextField.class]) {
+                if ([view isKindOfClass:UITextField.class] || [view isKindOfClass:UITextView.class]) {
                     hit = view;
                     break;
                 }
             }
-            if ([hit isKindOfClass:UITextField.class]) {
-                [editor focus:(UITextField *)hit];
+            if ([hit isKindOfClass:UITextField.class] || [hit isKindOfClass:UITextView.class]) {
+                [editor focus:hit];
                 continue;
             }
             if (![editor focus:nil]) continue;
-            while (hit && ![hit isKindOfClass:UIControl.class]) hit = hit.superview;
-            UIControl *control = (UIControl *)hit;
-            if (control.enabled) [control sendActionsForControlEvents:UIControlEventTouchUpInside];
+            [controls tap:hit at:point];
         }
     }
 }
 
-static int runWindow(UIWindow *window)
+static int runWindow(HakiOSLifecycle *lifecycle)
 {
     size_t width = viewport.width * 2, height = viewport.height * 2;
     size_t length = sizeof(WindowBuffer) + width * height * 4 + HakiOSEditCapacity;
@@ -291,7 +257,7 @@ static int runWindow(UIWindow *window)
     if (context) {
         CGContextTranslateCTM(context, 0, height);
         CGContextScaleCTM(context, 2, -2);
-        result = driveWindow(window, context, buffer);
+        result = driveWindow(lifecycle, context, buffer);
         CGContextRelease(context);
     }
     printf("UIKit stream %u frames, %u changes\n", buffer->sequence, buffer->revision);
@@ -313,27 +279,14 @@ static int HakiOSWindowMain(int argc, char **argv, NSString *principalName, NSSt
         UIApplicationInstantiateSingleton(principal);
         UIApplication *app = UIApplication.sharedApplication;
         id<UIApplicationDelegate> delegate = [handler new];
-        app.delegate = delegate;
-        if (!app || app.delegate != delegate || ![delegate respondsToSelector:@selector(window)]) return 26;
-        if ([delegate respondsToSelector:@selector(application:willFinishLaunchingWithOptions:)] &&
-            ![delegate application:app willFinishLaunchingWithOptions:nil]) return 27;
-        if (![delegate respondsToSelector:@selector(application:didFinishLaunchingWithOptions:)] ||
-            ![delegate application:app didFinishLaunchingWithOptions:nil]) return 28;
-        UIWindow *window = delegate.window;
-        if (!window || window.hidden || !window.rootViewController) return 29;
-        window.frame = (CGRect){CGPointZero, viewport};
-        if ([delegate respondsToSelector:@selector(applicationDidBecomeActive:)])
-            [delegate applicationDidBecomeActive:app];
+        HakiOSLifecycle *lifecycle = [HakiOSLifecycle new];
+        [HakiOSEditor sharedEditor];
+        int launched = [lifecycle launch:app delegate:delegate];
+        if (launched) return launched;
         printf("UIKit window %s %s OK %s\n", NSBundle.mainBundle.bundleIdentifier.UTF8String,
                getenv("HAKIOS_VIEWPORT"), argv[1]);
-        int result = runWindow(window);
-        if ([delegate respondsToSelector:@selector(applicationWillResignActive:)])
-            [delegate applicationWillResignActive:app];
-        if ([delegate respondsToSelector:@selector(applicationDidEnterBackground:)])
-            [delegate applicationDidEnterBackground:app];
-        if ([delegate respondsToSelector:@selector(applicationWillTerminate:)])
-            [delegate applicationWillTerminate:app];
-        app.delegate = nil;
+        int result = runWindow(lifecycle);
+        [lifecycle terminate];
         if (!HakiOSSavePreferences()) {
             fputs("HakiOS preferences unavailable\n", stderr);
             return 34;

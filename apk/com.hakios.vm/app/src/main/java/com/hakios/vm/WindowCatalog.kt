@@ -24,6 +24,20 @@ internal object WindowCatalog {
         }
     }
 
+    fun available(context: Context, request: InstallRequest): List<WindowApp> {
+        val catalog = preflight(context) ?: return emptyList()
+        val registered = catalog.apps.filterNot { it.sample }.mapTo(mutableSetOf()) { it.bundle }
+        if (registered.isEmpty()) return WindowApp.samples
+        val store = IpaLibrary(context.noBackupFilesDir.resolve("ipa"))
+        val imported = store.items().mapNotNull { item ->
+            request.checkActive()
+            val id = item.info?.id ?: return@mapNotNull null
+            if (id !in registered) return@mapNotNull null
+            catalog.check(item, request)?.matched
+        }
+        return imported.distinctBy { it.bundle } + WindowApp.samples
+    }
+
     fun load(context: Context): List<WindowApp> {
         if (!BuildConfig.USERSPACE) return emptyList()
         val apps = try {

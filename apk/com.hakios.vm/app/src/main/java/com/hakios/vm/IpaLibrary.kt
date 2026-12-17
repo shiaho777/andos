@@ -73,18 +73,19 @@ internal class IpaLibrary(private val folder: File) {
         val info = bundle.info
         val bytes = temp.length()
 
-        private fun checkStaged(expectedId: String, expectedDigest: String) {
+        private fun checkStaged(expectedId: String, expectedDigest: String, request: InstallRequest) {
             require(info.id == expectedId && sha256 == expectedDigest) { "用户空间应用包与构建记录不匹配。" }
-            check(temp.length() == bytes && temp.inputStream().use { IpaTransfer.hash(it) { false }.hex() } == sha256) {
+            check(temp.length() == bytes && temp.inputStream().use { IpaTransfer.hash(it) { request.cancelled }.hex() } == sha256) {
                 "用户空间应用包已变化。"
             }
         }
 
-        fun unpackImported(root: File, store: IpaLibrary, selected: IpaSelection, trustedDigest: String): String {
-            checkStaged(selected.id, trustedDigest)
-            return stageSelected(store, selected).use { candidate ->
-                require(matchesContents(candidate)) { "该 IPA 的文件与已验证的示例版本不同，无法在无 KVM 模式下运行。" }
-                candidate.unpackForUserspace(root, info.id, selected.sha256)
+        fun unpackImported(root: File, store: IpaLibrary, selected: IpaSelection, trustedDigest: String,
+                           request: InstallRequest = InstallRequest()): String {
+            checkStaged(selected.id, trustedDigest, request)
+            return stageSelected(store, selected, request).use { candidate ->
+                require(matchesContents(candidate) { request.cancelled }) { "该 IPA 的文件与已验证的示例版本不同，无法在无 KVM 模式下运行。" }
+                candidate.unpackForUserspace(root, info.id, selected.sha256, request)
             }
         }
 
@@ -105,16 +106,19 @@ internal class IpaLibrary(private val folder: File) {
             }
         }
 
-        fun unpackForUserspace(root: File, expectedId: String, expectedDigest: String): String {
+        fun unpackForUserspace(root: File, expectedId: String, expectedDigest: String,
+                               request: InstallRequest = InstallRequest()): String {
             info.checkPlatform()
-            checkStaged(expectedId, expectedDigest)
+            checkStaged(expectedId, expectedDigest, request)
             val prefix = "Payload/${bundle.directory}/"
             val path = "Applications/${bundle.directory}"
             val output = root.resolve(path)
             check(output.mkdirs()) { "无法创建临时应用目录。" }
             try {
+                val buffer = ByteArray(128 * 1024)
                 ZipFile(temp).use { zip ->
                     for (entry in zip.entries()) {
+                        request.checkActive()
                         if (!entry.name.startsWith(prefix)) continue
                         val name = entry.name.removePrefix(prefix)
                         if (name.isEmpty()) continue
@@ -125,7 +129,20 @@ internal class IpaLibrary(private val folder: File) {
                         } else {
                             val parent = checkNotNull(target.parentFile)
                             check(parent.isDirectory || parent.mkdirs())
-                            zip.getInputStream(entry).use { check(Files.copy(it, target.toPath()) == entry.size) }
+                            zip.getInputStream(entry).use { input ->
+                                Files.newOutputStream(target.toPath(), java.nio.file.StandardOpenOption.CREATE_NEW).use { out ->
+                                    var bytes = 0L
+                                    while (true) {
+                                        request.checkActive()
+                                        val count = input.read(buffer)
+                                        if (count < 0) break
+                                        bytes += count
+                                        check(bytes <= entry.size)
+                                        out.write(buffer, 0, count)
+                                    }
+                                    check(bytes == entry.size)
+                                }
+                            }
                         }
                     }
                 }
@@ -297,14 +314,14 @@ internal class IpaLibrary(private val folder: File) {
         return IpaTransfer.openBatch(state.disk, files, batch, cancelled)
     }
 
-    private fun stageSelected(store: IpaLibrary, selected: IpaSelection): Pending {
+    private fun stageSelected(store: IpaLibrary, selected: IpaSelection, request: InstallRequest): Pending {
         require(!selected.install)
         val source = store.locked {
             val saved = store.target(selected.id)
             check(saved.parentFile == store.folder && saved.isFile) { "所选 IPA 已删除，请重新选择。" }
             saved.inputStream()
         }
-        val staged = source.use { prepare(it, InstallRequest()) }
+        val staged = source.use { prepare(it, request) }
         if (staged.sha256 != selected.sha256 || staged.info.id != selected.id) {
             staged.close()
             throw IllegalArgumentException("所选 IPA 已变更，请重新选择。")
@@ -312,9 +329,10 @@ internal class IpaLibrary(private val folder: File) {
         return staged
     }
 
-    fun unpackDeveloper(root: File, store: IpaLibrary, selected: IpaSelection, app: WindowApp): String {
+    fun unpackDeveloper(root: File, store: IpaLibrary, selected: IpaSelection, app: WindowApp,
+                        request: InstallRequest = InstallRequest()): String {
         val digest = app.verifyDeveloper(selected)
-        return stageSelected(store, selected).use { it.unpackForUserspace(root, app.bundle, digest) }
+        return stageSelected(store, selected, request).use { it.unpackForUserspace(root, app.bundle, digest, request) }
     }
 
     fun prepare(input: InputStream, request: InstallRequest, progress: (Long) -> Unit = {}): Pending {

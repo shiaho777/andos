@@ -930,7 +930,7 @@ class IpaActivity : Activity() {
                         card.addView(action("核对并运行 · 无 KVM（实验）", true) {
                             if (window.sample) select(file, userspace = true)
                             else show(AlertDialog.Builder(this).setTitle("运行已登记的开发应用？")
-                                .setMessage("${window.title}\n${window.bundle}\n\n此应用与 HakiOS 共享 Android 权限，可以访问应用内数据。请仅运行自己构建并信任的版本。应用文件按包标识保留，可在应用包列表底部清除。")
+                                .setMessage(window.trustMessage)
                                 .setNegativeButton("取消", null)
                                 .setPositiveButton("核对并运行") { _, _ -> select(file, userspace = true) })
                         }, row(12))

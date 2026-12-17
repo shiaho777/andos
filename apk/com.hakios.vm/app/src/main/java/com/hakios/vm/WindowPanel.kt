@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import android.view.Window
@@ -16,14 +17,66 @@ import android.widget.LinearLayout
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
+    val startup = InstallRequest()
     private val velocity = VelocityTracker.obtain()
     private val inputs = WindowInputs()
-    private val dialog = Dialog(activity)
+    private var background = false
+    private val gesture = WindowGesture(app, ViewConfiguration.get(activity).scaledTouchSlop)
+    private val dialog = object : Dialog(activity) {
+        override fun cancel() {
+            if (!closed && !background) inputs.offer(WindowState.BACK)
+        }
+    }
     private val editor = WindowEditor(activity, inputs)
+    private val editing = LinearLayout(activity)
+    private val done = Button(activity)
     private val image = ImageView(activity)
+    private val zoom = object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        private var id = 0
+        private var span = 0f
+        private var last: WindowZoom? = null
+
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            val anchor = app.mapTap(image.width, image.height, detector.focusX, detector.focusY) ?: return false
+            span = detector.currentSpan
+            if (!span.isFinite() || span < 1) return false
+            id = if (id == Int.MAX_VALUE) 1 else id + 1
+            last = WindowZoom(id, anchor, anchor, 1000, false)
+            return true
+        }
+
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            val previous = last ?: return false
+            val center = app.mapTap(image.width, image.height, detector.focusX, detector.focusY, clamp = true)
+                ?: return false
+            val ratio = detector.currentSpan / span
+            if (!ratio.isFinite()) return false
+            val scale = (ratio * 1000).roundToInt().coerceIn(1, 100_000)
+            val next = previous.copy(center = center, scale = scale)
+            if (next != previous) inputs.offer(next)
+            last = next
+            return true
+        }
+
+        override fun onScaleEnd(detector: ScaleGestureDetector) {
+            finish()
+        }
+
+        fun finish() {
+            last?.let { inputs.offer(it.copy(ended = true)) }
+            last = null
+        }
+    }
+    private val scaleDetector = ScaleGestureDetector(activity, zoom).apply {
+        isQuickScaleEnabled = false
+        isStylusScaleEnabled = false
+    }
     private val bitmap by lazy { Bitmap.createBitmap(app.width, app.height, Bitmap.Config.ARGB_8888) }
+    @Volatile var opened = false
+        private set
     @Volatile var closed = false
         private set
 
@@ -41,15 +94,16 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
             clipToOutline = true
         }
         val config = ViewConfiguration.get(activity)
-        val gesture = WindowGesture(app, config.scaledTouchSlop)
         image.scaleType = ImageView.ScaleType.FIT_CENTER
         app.button?.let { button -> image.setOnClickListener { inputs.offer(button) } }
         image.setOnTouchListener { _, event ->
             val action = event.actionMasked
             if (action == MotionEvent.ACTION_DOWN) velocity.clear()
             velocity.addMovement(event)
+            if (event.pointerCount > 1) gesture.cancel()?.let(inputs::offer)
+            scaleDetector.onTouchEvent(event)
             val input = when {
-                event.pointerCount != 1 -> gesture.cancel()
+                event.pointerCount != 1 -> null
                 action == MotionEvent.ACTION_DOWN -> gesture.down(image.width, image.height, event.x, event.y)
                 action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP -> {
                     val release = if (action == MotionEvent.ACTION_UP) {
@@ -66,7 +120,12 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
             true
         }
         content.addView(image, LinearLayout.LayoutParams(width, height, 1f))
-        content.addView(editor, width, (50 * metrics.density).toInt())
+        editing.visibility = LinearLayout.GONE
+        editing.addView(editor, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        done.text = "完成"
+        done.setOnClickListener { editor.finish() }
+        editing.addView(done, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT)
+        content.addView(editing, width, (50 * metrics.density).toInt())
         content.addView(Button(activity).apply {
             text = "返回 HakiOS"
             isAllCaps = false
@@ -76,13 +135,27 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
             setOnClickListener { close() }
         }, width, (52 * metrics.density).toInt())
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setCanceledOnTouchOutside(false)
         dialog.setContentView(content)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         dialog.setOnDismissListener { close() }
     }
 
-    fun nextInput(delay: Long): WindowInput? = if (closed) null else inputs.poll(delay)
+    fun setBackground(value: Boolean) {
+        if (closed || background == value) return
+        background = value
+        if (value) {
+            gesture.cancel()?.let(inputs::offer)
+            zoom.finish()
+            velocity.clear()
+            editor.sync(null, null)
+            dialog.hide()
+        }
+        inputs.offer(if (value) WindowState.BACKGROUND else WindowState.FOREGROUND)
+    }
+
+    fun nextInput(delay: Long): WindowInput? = inputs.poll(delay)
 
     fun show(frame: ByteBuffer?, field: WindowField?, input: WindowInput?) {
         if (closed) return
@@ -94,8 +167,18 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
                     return@runOnUiThread
                 }
                 if (frame != null) display(frame)
-                if (!dialog.isShowing) dialog.show()
-                editor.sync(field, input)
+                if (!background) {
+                    if (!dialog.isShowing) dialog.show()
+                    opened = true
+                    editing.visibility = if (field == null) LinearLayout.GONE else LinearLayout.VISIBLE
+                    done.visibility = if (field?.multiline == true) Button.VISIBLE else Button.GONE
+                    val height = if (field?.multiline == true) 96 else 50
+                    val pixels = (height * activity.resources.displayMetrics.density).toInt()
+                    if (editing.layoutParams.height != pixels) {
+                        editing.layoutParams = editing.layoutParams.apply { this.height = pixels }
+                    }
+                    editor.sync(field, input)
+                }
             } finally {
                 copied.countDown()
             }
@@ -118,7 +201,8 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
     fun close() {
         if (closed) return
         closed = true
-        inputs.offer(WindowContact.CANCEL)
+        startup.cancel()
+        inputs.offer(WindowState.CLOSE)
         image.setOnTouchListener(null)
         velocity.recycle()
         editor.sync(null, null)

@@ -1,37 +1,113 @@
 #import "UIKitEditor.h"
+#import <objc/runtime.h>
 
-static BOOL singleLine(NSString *value)
+static BOOL validText(NSString *value, BOOL multiline)
 {
     for (NSUInteger i = 0; i < value.length; i++) {
         unichar c = [value characterAtIndex:i];
-        if (c == 0 || c == '\r' || c == '\n') return NO;
+        if (c == 0 || c == '\r' || (!multiline && c == '\n')) return NO;
     }
     return YES;
 }
 
-static BOOL editable(UITextField *field)
+static BOOL multiline(UIView *field)
 {
-    if (!field.enabled || !field.window || field.hidden || field.secureTextEntry) return NO;
+    return [field isKindOfClass:UITextView.class];
+}
+
+static NSString *valueOf(UIView *field)
+{
+    return (multiline(field) ? ((UITextView *)field).text : ((UITextField *)field).text) ?: @"";
+}
+
+static BOOL editable(UIView<UITextInputTraits> *field)
+{
+    if (!field || !field.window) return NO;
+    if (multiline(field)) {
+        if (!((UITextView *)field).editable) return NO;
+    } else if (![field isKindOfClass:UITextField.class] || !((UITextField *)field).enabled) {
+        return NO;
+    }
+    if (field.secureTextEntry) return NO;
+    for (UIView *view = field; view; view = view.superview) {
+        if (view.hidden || view.alpha <= 0.01 || !view.userInteractionEnabled) return NO;
+    }
     NSString *type = field.textContentType;
     if ([type isEqualToString:UITextContentTypePassword] || [type isEqualToString:UITextContentTypeNewPassword] ||
         [type isEqualToString:UITextContentTypeOneTimeCode]) return NO;
-    NSString *value = field.text;
-    return [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= HakiOSEditCapacity && singleLine(value);
+    NSString *value = valueOf(field);
+    return [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= HakiOSEditCapacity && validText(value, multiline(field));
+}
+
+@interface HakiOSEditor ()
+@property(nonatomic, readonly) UIView *current;
+- (BOOL)endInView:(UIView *)view force:(BOOL)force;
+@end
+
+@implementation UIView (HakiOSEditing)
+- (BOOL)hakiosEndEditing:(BOOL)force
+{
+    HakiOSEditor *editor = HakiOSEditor.sharedEditor;
+    if ([editor.current isDescendantOfView:self]) return [editor endInView:self force:force];
+    return [self hakiosEndEditing:force];
+}
+@end
+
+static BOOL responder(UIView *view, SEL command)
+{
+    HakiOSEditor *editor = HakiOSEditor.sharedEditor;
+    if (command == @selector(isFirstResponder)) return editor.current == view;
+    if (command == @selector(resignFirstResponder)) return editor.current != view || [editor focus:nil];
+    if (!editable((UIView<UITextInputTraits> *)view)) return NO;
+    return [editor focus:view] && editor.current == view;
 }
 
 @implementation HakiOSEditor {
-    __weak UITextField *_field;
+    __weak UIView<UITextInputTraits> *_field;
+    uint32_t _publishedLength;
     uint32_t _session;
+    BOOL _changing;
 }
 
-- (BOOL)finish:(BOOL)submit
++ (instancetype)sharedEditor
 {
-    UITextField *field = _field;
-    if (!field) return YES;
+    static HakiOSEditor *editor;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        editor = [HakiOSEditor new];
+        SEL commands[] = {@selector(becomeFirstResponder), @selector(resignFirstResponder), @selector(isFirstResponder)};
+        for (Class type in @[UITextField.class, UITextView.class]) {
+            for (NSUInteger i = 0; i < sizeof(commands) / sizeof(SEL); i++) {
+                SEL command = commands[i];
+                Method method = class_getInstanceMethod(type, command);
+                class_replaceMethod(type, command, (IMP)responder, method_getTypeEncoding(method));
+            }
+        }
+        method_exchangeImplementations(class_getInstanceMethod(UIView.class, @selector(endEditing:)),
+                                       class_getInstanceMethod(UIView.class, @selector(hakiosEndEditing:)));
+    });
+    return editor;
+}
+
+- (UIView *)current { return _field; }
+
+- (BOOL)finish:(BOOL)submit force:(BOOL)force
+{
+    if (!_field) return YES;
+    if (multiline(_field)) {
+        UITextView *view = (UITextView *)_field;
+        id<UITextViewDelegate> delegate = view.delegate;
+        if (!force && [delegate respondsToSelector:@selector(textViewShouldEndEditing:)] &&
+            ![delegate textViewShouldEndEditing:view]) return NO;
+        _field = nil;
+        if ([delegate respondsToSelector:@selector(textViewDidEndEditing:)])
+            [delegate textViewDidEndEditing:view];
+        [NSNotificationCenter.defaultCenter postNotificationName:UITextViewTextDidEndEditingNotification object:view];
+        return YES;
+    }
+    UITextField *field = (UITextField *)_field;
     id<UITextFieldDelegate> delegate = field.delegate;
-    if (submit && [delegate respondsToSelector:@selector(textFieldShouldReturn:)] &&
-        ![delegate textFieldShouldReturn:field]) return NO;
-    if ([delegate respondsToSelector:@selector(textFieldShouldEndEditing:)] &&
+    if (!force && [delegate respondsToSelector:@selector(textFieldShouldEndEditing:)] &&
         ![delegate textFieldShouldEndEditing:field]) return NO;
     _field = nil;
     if (submit) [field sendActionsForControlEvents:UIControlEventEditingDidEndOnExit];
@@ -44,11 +120,23 @@ static BOOL editable(UITextField *field)
     return YES;
 }
 
-- (BOOL)focus:(UITextField *)field
+- (BOOL)begin:(UIView *)target
 {
-    if (_field == field) return YES;
-    if (![self finish:NO]) return NO;
-    if (!field || !editable(field)) return YES;
+    if (!target) return YES;
+    if (!editable((UIView<UITextInputTraits> *)target)) return NO;
+    if (multiline(target)) {
+        UITextView *view = (UITextView *)target;
+        id<UITextViewDelegate> delegate = view.delegate;
+        if ([delegate respondsToSelector:@selector(textViewShouldBeginEditing:)] &&
+            ![delegate textViewShouldBeginEditing:view]) return NO;
+        _session = _session == INT32_MAX ? 1 : _session + 1;
+        _field = view;
+        if ([delegate respondsToSelector:@selector(textViewDidBeginEditing:)])
+            [delegate textViewDidBeginEditing:view];
+        [NSNotificationCenter.defaultCenter postNotificationName:UITextViewTextDidBeginEditingNotification object:view];
+        return YES;
+    }
+    UITextField *field = (UITextField *)target;
     id<UITextFieldDelegate> delegate = field.delegate;
     if ([delegate respondsToSelector:@selector(textFieldShouldBeginEditing:)] &&
         ![delegate textFieldShouldBeginEditing:field]) return NO;
@@ -61,10 +149,43 @@ static BOOL editable(UITextField *field)
     return YES;
 }
 
+- (BOOL)changeTo:(UIView *)target submit:(BOOL)submit force:(BOOL)force
+{
+    if (_field == target) return YES;
+    if (_changing) return NO;
+    _changing = YES;
+    BOOL changed = [self finish:submit force:force] && [self begin:target];
+    _changing = NO;
+    return changed;
+}
+
+- (BOOL)focus:(UIView *)target
+{
+    return [self changeTo:target submit:NO force:NO];
+}
+
+- (BOOL)endInView:(UIView *)view force:(BOOL)force
+{
+    if (![_field isDescendantOfView:view]) return YES;
+    return [self changeTo:nil submit:NO force:force];
+}
+
+- (void)submit
+{
+    UIView *current = _field;
+    if (!current) return;
+    uint32_t session = _session;
+    if (!multiline(current)) {
+        UITextField *field = (UITextField *)current;
+        if ([field.delegate respondsToSelector:@selector(textFieldShouldReturn:)] &&
+            ![field.delegate textFieldShouldReturn:field]) return;
+    }
+    if (current == _field && session == _session) [self changeTo:nil submit:YES force:NO];
+}
+
 - (void)replace:(NSString *)text
 {
-    UITextField *field = _field;
-    NSString *old = field.text ?: @"";
+    NSString *old = valueOf(_field);
     if ([old isEqualToString:text]) return;
     NSUInteger prefix = [old commonPrefixWithString:text options:NSLiteralSearch].length;
     NSUInteger suffix = 0;
@@ -76,9 +197,24 @@ static BOOL editable(UITextField *field)
     if (suffix && CFStringIsSurrogateLowCharacter([old characterAtIndex:old.length - suffix])) suffix--;
     NSRange range = NSMakeRange(prefix, old.length - prefix - suffix);
     NSString *replacement = [text substringWithRange:NSMakeRange(prefix, text.length - prefix - suffix)];
+    if (multiline(_field)) {
+        UITextView *view = (UITextView *)_field;
+        id<UITextViewDelegate> delegate = view.delegate;
+        if ([delegate respondsToSelector:@selector(textView:shouldChangeTextInRange:replacementText:)] &&
+            ![delegate textView:view shouldChangeTextInRange:range replacementText:replacement]) return;
+        if (!editable(view) || _field != view) return;
+        [view.textStorage replaceCharactersInRange:range withString:replacement];
+        view.selectedRange = NSMakeRange(prefix + replacement.length, 0);
+        [view scrollRangeToVisible:view.selectedRange];
+        if ([delegate respondsToSelector:@selector(textViewDidChange:)]) [delegate textViewDidChange:view];
+        [NSNotificationCenter.defaultCenter postNotificationName:UITextViewTextDidChangeNotification object:view];
+        return;
+    }
+    UITextField *field = (UITextField *)_field;
     id<UITextFieldDelegate> delegate = field.delegate;
     if ([delegate respondsToSelector:@selector(textField:shouldChangeCharactersInRange:replacementString:)] &&
         ![delegate textField:field shouldChangeCharactersInRange:range replacementString:replacement]) return;
+    if (!editable(field) || _field != field) return;
     field.text = text;
     [field sendActionsForControlEvents:UIControlEventEditingChanged];
     [NSNotificationCenter.defaultCenter postNotificationName:UITextFieldTextDidChangeNotification object:field];
@@ -90,7 +226,7 @@ static BOOL editable(UITextField *field)
     int offset = 0;
     char extra;
     if (sscanf(line, "done %u %c", &session, &extra) == 1) {
-        if (session == _session && editable(_field)) [self finish:YES];
+        if (session == _session && editable(_field)) [self submit];
         return YES;
     }
     if (sscanf(line, "edit %u%n", &session, &offset) != 1 || offset <= 0 || line[offset] != ' ') return NO;
@@ -106,24 +242,28 @@ static BOOL editable(UITextField *field)
     NSData *data = [[NSData alloc] initWithBase64EncodedData:encoded options:0];
     if (!data || data.length > HakiOSEditCapacity) return NO;
     NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    if (!text || !singleLine(text)) return NO;
+    if (!text || !validText(text, multiline(_field))) return NO;
     [self replace:text];
     return YES;
 }
 
 - (uint32_t)publish:(uint8_t *)bytes length:(uint32_t *)length
 {
-    UITextField *field = _field;
-    if (!editable(field)) {
+    UIView<UITextInputTraits> *field = _field;
+    NSData *data = editable(field) ? [valueOf(field) dataUsingEncoding:NSUTF8StringEncoding] : nil;
+    if (data.length > HakiOSEditCapacity) data = nil;
+    if (data.length) memcpy(bytes, data.bytes, data.length);
+    if (_publishedLength > data.length) memset(bytes + data.length, 0, _publishedLength - data.length);
+    _publishedLength = (uint32_t)data.length;
+    if (!data) {
         _field = nil;
-        if (*length) memset(bytes, 0, *length);
         *length = 0;
         return 0;
     }
-    NSData *data = [field.text dataUsingEncoding:NSUTF8StringEncoding];
-    if (data.length) memcpy(bytes, data.bytes, data.length);
-    if (*length > data.length) memset(bytes + data.length, 0, *length - data.length);
-    *length = (uint32_t)data.length;
+    uint32_t keyboard = (uint32_t)field.keyboardType;
+    uint32_t action = (uint32_t)field.returnKeyType;
+    *length = _publishedLength | (multiline(field) ? 1u << 16 : 0) |
+              (keyboard <= 15 ? keyboard << 17 : 0) | (action <= 15 ? action << 21 : 0);
     return _session;
 }
 @end
