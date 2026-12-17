@@ -28,6 +28,12 @@ shader cache translated=0 loaded=3 renderRecords=1 writtenBytes=0
 
 `translated` 是本次新翻译的模块数，`loaded` 是从缓存读取的模块数，`renderRecords` 是读取的渲染描述符记录数，`writtenBytes` 是写入缓存的字节数。同一进程内也会重复使用模块，判断跨进程复用时需对照两次启动和新翻译数量。个别管线仍可能需要首次编译，详见 [BGRA8 首次绘制](reims-vgpu.md#bgra8-首次绘制)。
 
+## 大型计算着色器
+
+当计算内核的入口权重超过 39,014 时，[翻译器](../tools/reims/kernel-expressions.patch)会在每个基本块内查找结果类型、操作和输入都相同的纯计算及图像尺寸等查询，复用先前结果，再移除无用指令。它不会合并内存读取、纹理取样或同步操作。优化后仍超过阈值的内核继续由独立进程在时间和内存限制内编译。翻译缓存的语义版本已更新为 2471。
+
+在 Android 15 ARM64 模拟器上，用包含三次镜像采样的原始 `hakios_indirect` 内核复测，入口权重由 46,548 降到 34,806。优化前也曾通过独立编译器完成运行。优化后该内核可在图形宿主内编译，冷启动和重启均通过 152 张纹理的结果核对，重启时新翻译数为零。首次编译仍可能等待数十秒。入口权重衡量编译规模，不能据此推算帧率或编译耗时。
+
 ## 在 Apple Silicon 上构建
 
 使用安装了 Metal Toolchain 的 Xcode、Android SDK、NDK、Rustup、Git 和 Python 3。已测试 Xcode 26.3、NDK 28.2.13676358、Rust 1.99.0。以下命令从仓库根目录运行。

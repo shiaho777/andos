@@ -1,0 +1,118 @@
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 5a7eeb2..2dfc694 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -62,3 +62,3 @@ mod tests;
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2470;
++pub const SEMANTICS_VERSION: u32 = 2471;
+
+diff --git a/crates/metal2vulkan/src/pipeline/compile/stage_bound.rs b/crates/metal2vulkan/src/pipeline/compile/stage_bound.rs
+index e86da79..c80de75 100644
+--- a/crates/metal2vulkan/src/pipeline/compile/stage_bound.rs
++++ b/crates/metal2vulkan/src/pipeline/compile/stage_bound.rs
+@@ -219,3 +219,7 @@ fn made(
+     crate::spirv::carry::end_dead_carries(&mut emitted.module, m)?;
+-    let weight = crate::spirv::roll::bound_weight(&emitted.module, m)?;
++    let mut weight = crate::spirv::roll::bound_weight(&emitted.module, m)?;
++    if plan.stage == Stage::Kernel && weight > COMPILED_STAGE_WEIGHT {
++        crate::spirv::hoist::reuse_expressions(&mut emitted.module, m)?;
++        weight = crate::spirv::roll::bound_weight(&emitted.module, m)?;
++    }
+     Ok(Made {
+diff --git a/crates/metal2vulkan/src/spirv/hoist/mod.rs b/crates/metal2vulkan/src/spirv/hoist/mod.rs
+index 8b38f30..2130c2e 100644
+--- a/crates/metal2vulkan/src/spirv/hoist/mod.rs
++++ b/crates/metal2vulkan/src/spirv/hoist/mod.rs
+@@ -596 +596,47 @@ fn uniform_view(m: &TypedModule, s: &Scratch, v: Value) -> bool {
+ }
++
++pub(crate) fn reuse_expressions(m: &mut TypedModule, meter: &mut Meter) -> Result<(), Error> {
++    use std::collections::HashMap;
++
++    let mut changed = false;
++    for block in &mut m.blocks {
++        let n = block.insts.len();
++        if n < 2 {
++            continue;
++        }
++        meter.tick(u32::try_from(n).unwrap_or(u32::MAX))?;
++        const TABLE_BYTES_PER_INST: usize = 96;
++        let bytes = n.saturating_mul(TABLE_BYTES_PER_INST);
++        meter.charge(bytes)?;
++        {
++            let mut expressions = HashMap::with_capacity(n);
++            let mut replacements = HashMap::new();
++            for node in &mut block.insts {
++                node.inst.for_each_value_mut(|v| {
++                    if let Some(&previous) = replacements.get(v) {
++                        *v = previous;
++                    }
++                });
++                let Some(result) = node.result else {
++                    continue;
++                };
++                if !pure(&node.inst) && !matches!(node.inst, Inst::ImageQuery { .. }) {
++                    continue;
++                }
++                let Some(def) = m.values.get(result.index()) else {
++                    continue;
++                };
++                let first = expressions.entry((def.ty, &node.inst)).or_insert(result);
++                if *first != result {
++                    replacements.insert(result, *first);
++                    changed = true;
++                }
++            }
++        }
++        meter.release(bytes);
++    }
++    if changed {
++        crate::spirv::dead::remove_dead_keeping(m, &[], meter)?;
++    }
++    Ok(())
++}
+diff --git a/crates/metal2vulkan/src/spirv/hoist/tests.rs b/crates/metal2vulkan/src/spirv/hoist/tests.rs
+index a8383bf..3e86ee7 100644
+--- a/crates/metal2vulkan/src/spirv/hoist/tests.rs
++++ b/crates/metal2vulkan/src/spirv/hoist/tests.rs
+@@ -372 +372,39 @@ fn only_a_block_is_a_uniform_view() {
+ }
++
++#[test]
++fn repeated_arithmetic_shares_results_but_reads_after_a_store_stay() -> BResult<()> {
++    let mut b = ModuleBuilder::new();
++    let out = declare_at(&mut b, slot(2))?.global;
++    let void = b.ty(Type::Void)?;
++    let mut f = b.function(void)?;
++    let zero = c32(&mut f, 0);
++    let one = c32(&mut f, 1);
++    let base = f.module().global_value(out)?;
++    let ptr = f.access_chain(base, &[zero, zero])?;
++    let input = f.load(ptr, MemAccess::default())?;
++    let twice = |f: &mut FunctionBuilder<'_>| {
++        let x = f.binary(BinOp::IAdd, input, one)?;
++        f.binary(BinOp::IAdd, x, x)
++    };
++    let a = twice(&mut f)?;
++    f.store(ptr, a, MemAccess::default())?;
++    let b_read = f.load(ptr, MemAccess::default())?;
++    let b_value = twice(&mut f)?;
++    let sum = f.binary(BinOp::IAdd, b_read, b_value)?;
++    f.store(ptr, sum, MemAccess::default())?;
++    f.ret(None)?;
++    let main = f.finish()?;
++    b.entry(
++        ExecModel::GLCompute,
++        main,
++        vec![ExecMode::LocalSize { x: 1, y: 1, z: 1 }],
++    )?;
++    let mut module = b.finalize()?;
++    let before = crate::spirv::roll::bound_weight(&module, &mut meter()).expect("weight");
++    reuse_expressions(&mut module, &mut meter()).expect("reuse");
++    let after = crate::spirv::roll::bound_weight(&module, &mut meter()).expect("weight");
++    assert_eq!(before - after, 2);
++    assert_eq!(out_word(&module, &[], &[]), 4);
++    assert_valid(module, &lavapipe());
++    Ok(())
++}

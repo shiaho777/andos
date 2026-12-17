@@ -96,6 +96,7 @@ def build(work, args):
     run("git", "apply", HERE / "texture-select.patch", cwd=work / "metal2vulkan")
     run("git", "apply", HERE / "texture-merge.patch", cwd=work / "metal2vulkan")
     run("git", "apply", HERE / "mirror-gather.patch", cwd=work / "metal2vulkan")
+    run("git", "apply", HERE / "kernel-expressions.patch", cwd=work / "metal2vulkan")
     run("git", "apply", HERE / "android-queue-progress.patch", cwd=work)
     if args.queue_stall_test:
         run("git", "apply", HERE / "test-queue-stall.patch", cwd=work)
