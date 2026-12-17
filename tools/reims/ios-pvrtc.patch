@@ -1,0 +1,133 @@
+diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
+index 3757289..f13b44a 100644
+--- a/guest/bundle/src/RgfxCommandObjects.mm
++++ b/guest/bundle/src/RgfxCommandObjects.mm
+@@ -1779,0 +1780 @@ @interface RgfxBlitCommandEncoder ()
++- (void)hkSetBlitUploads:(std::shared_ptr<RgfxUploadArena>)uploads;
+@@ -2272,0 +2274 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
++	[enc hkSetBlitUploads:_uploads];
+@@ -6391,0 +6394,2 @@ - (nullable id)endEncodingAndRetrieveProgramAddressTable
++#include "pvrtc_blit.hpp"
++
+@@ -6392,0 +6397 @@ @implementation RgfxBlitCommandEncoder {
++	HKPVBlit _hkBlit;
+@@ -6405,0 +6411,5 @@ @implementation RgfxBlitCommandEncoder {
++- (void)hkSetBlitUploads:(std::shared_ptr<RgfxUploadArena>)uploads
++{
++	_hkBlit.uploads = uploads;
++}
++
+@@ -6505,0 +6516,4 @@ - (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
++	if (_hkBlit.transfer(_enc, destinationTexture, destinationLevel, destinationSlice,
++	                     MTLRegion{destinationOrigin, sourceSize}, sourceBuffer, sourceOffset,
++	                     sourceBytesPerRow, MTLBlitOptionNone, false))
++		return;
+@@ -6524,0 +6539,4 @@ - (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
++	if (_hkBlit.transfer(_enc, destinationTexture, destinationLevel, destinationSlice,
++	                     MTLRegion{destinationOrigin, sourceSize}, sourceBuffer, sourceOffset,
++	                     sourceBytesPerRow, options, false))
++		return;
+@@ -6546,0 +6565,4 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
++	if (_hkBlit.transfer(_enc, sourceTexture, sourceLevel, sourceSlice,
++	                     MTLRegion{sourceOrigin, sourceSize}, destinationBuffer, destinationOffset,
++	                     destinationBytesPerRow, MTLBlitOptionNone, true))
++		return;
+@@ -6563,0 +6586,4 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
++	if (_hkBlit.transfer(_enc, sourceTexture, sourceLevel, sourceSlice,
++	                     MTLRegion{sourceOrigin, sourceSize}, destinationBuffer, destinationOffset,
++	                     destinationBytesPerRow, options, true))
++		return;
+@@ -6579,0 +6606,6 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
++	MTLRegion area = {sourceOrigin, sourceSize};
++	if (!hkPVCopy(_enc, sourceTexture, sourceLevel, sourceSlice, destinationTexture,
++	              destinationLevel, destinationSlice, 1, 1, &area, destinationOrigin)) {
++		NSLog(@"HakiOS incompatible PVRTC texture copy");
++		return;
++	}
+@@ -6596,0 +6629,5 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
++	if (!hkPVCopy(_enc, sourceTexture, sourceLevel, sourceSlice, destinationTexture,
++	              destinationLevel, destinationSlice, levelCount, sliceCount, nullptr, MTLOrigin{})) {
++		NSLog(@"HakiOS incompatible PVRTC texture copy");
++		return;
++	}
+diff --git a/guest/bundle/src/RgfxHeap.mm b/guest/bundle/src/RgfxHeap.mm
+index de63b10..e68b726 100644
+--- a/guest/bundle/src/RgfxHeap.mm
++++ b/guest/bundle/src/RgfxHeap.mm
+@@ -11,0 +12 @@
++#import "pvrtc.h"
+@@ -36,0 +38,2 @@ MTLSizeAndAlign rgfxHeapTextureSizeAndAlign(RgfxSerializer *serializer,
++	if (hkPVFormat(descriptor.pixelFormat))
++		descriptor = hkPVDescriptor(descriptor);
+@@ -468,0 +472,2 @@ - (RgfxBuffer *)rgfxBufferAt:(uint64_t)offset
++	if (hkPVFormat(descriptor.pixelFormat))
++		return hkPVNewTexture(self.device, descriptor, self, offset);
+@@ -571,0 +577,2 @@ - (RgfxBuffer *)rgfxPlaceBufferOfLength:(NSUInteger)length
++	if (hkPVFormat(descriptor.pixelFormat))
++		return hkPVNewTexture(self.device, descriptor, self);
+diff --git a/guest/bundle/src/RgfxMetalDevice+Resources.mm b/guest/bundle/src/RgfxMetalDevice+Resources.mm
+index bfb25e2..9ed41b8 100644
+--- a/guest/bundle/src/RgfxMetalDevice+Resources.mm
++++ b/guest/bundle/src/RgfxMetalDevice+Resources.mm
+@@ -21,0 +22 @@
++#import "pvrtc.h"
+@@ -232,0 +234,2 @@ @implementation RgfxMetalDevice (Resources)
++	if (hkPVFormat(descriptor.pixelFormat))
++		return hkPVNewTexture(self, descriptor);
+diff --git a/guest/bundle/src/RgfxTexture.h b/guest/bundle/src/RgfxTexture.h
+index ea77f5f..27c092c 100644
+--- a/guest/bundle/src/RgfxTexture.h
++++ b/guest/bundle/src/RgfxTexture.h
+@@ -102,0 +103 @@ const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatu
++@class HKPVTexture;
+@@ -103,0 +105 @@ const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatu
++@property(nonatomic, strong, nullable) HKPVTexture *hkPV;
+diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
+index 00961d2..68ae02d 100644
+--- a/guest/bundle/src/RgfxTexture.mm
++++ b/guest/bundle/src/RgfxTexture.mm
+@@ -31,0 +32 @@
++#import "pvrtc.h"
+@@ -268,0 +270,8 @@ bool rgfxPackedImageShape(MTLPixelFormat format, NSUInteger width, NSUInteger he
++	if (hkPVFormat(format)) {
++		if (!width || !height || width > 16384 || height > 16384 ||
++		    (width & (width - 1)) || (height & (height - 1)))
++			return false;
++		*rowBytes = 8 * std::max<NSUInteger>(2, width / ((format & 2) ? 4 : 8));
++		*rows = std::max<NSUInteger>(2, height / 4);
++		return true;
++	}
+@@ -1840 +1849 @@ - (MTLPixelFormat)pixelFormat
+-	return static_cast<MTLPixelFormat>(_desc.pixel_format);
++	return _hkPV ? _hkPV.format : static_cast<MTLPixelFormat>(_desc.pixel_format);
+@@ -2002,0 +2012,6 @@ - (MTLHazardTrackingMode)hazardTrackingMode
++	const MTLPixelFormat logical = format;
++	if (_hkPV) {
++		if ((_hkPV.format ^ format) > 1)
++			return nil;
++		format = hkPVBacking(logical);
++	}
+@@ -2008 +2023 @@ - (MTLHazardTrackingMode)hazardTrackingMode
+-	rgfxEndAtViewMetalEnds(self.pixelFormat, parentType, parentLevels, parentSlices, format, type,
++	rgfxEndAtViewMetalEnds(static_cast<MTLPixelFormat>(_desc.pixel_format), parentType, parentLevels, parentSlices, format, type,
+@@ -2015 +2030 @@ - (MTLHazardTrackingMode)hazardTrackingMode
+-	} else if (!rgfxViewFormatsMayMatch(self.pixelFormat, format)) {
++	} else if (!rgfxViewFormatsMayMatch(static_cast<MTLPixelFormat>(_desc.pixel_format), format)) {
+@@ -2108,0 +2124,2 @@ - (MTLHazardTrackingMode)hazardTrackingMode
++		if (_hkPV)
++			view.hkPV = [_hkPV view:logical level:base slice:view->_parentSlice];
+@@ -2671,0 +2689,14 @@ - (void)rgfxCopyRegion:(MTLRegion)region
++	if (_hkPV) {
++		if (!bytes || ![self rgfxViewHoldsLevel:level slice:slice])
++			return;
++		HKPVGrid grid = [_hkPV gridForLevel:level slice:slice];
++		if (!grid.matches(region) || (bytesPerImage && bytesPerImage < grid.bytes())) {
++			NSLog(@"HakiOS PVRTC CPU copies require a complete mip level");
++			return;
++		}
++		shape = {grid.bytes(), 1, 1};
++		[self rgfxCopyRegionByBlit:region mipmapLevel:level slice:slice shape:shape
++		                     bytes:static_cast<uint8_t *>(bytes) bytesPerRow:shape.rowBytes
++		                imageBytes:shape.rowBytes toBytes:toBytes];
++		return;
++	}

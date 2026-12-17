@@ -102,9 +102,19 @@ def build_guest(idroid, reims, sdk16, bootstrap, work, pipelines=False, draw_err
         HERE / "ios-profile.patch", HERE / "ios-pipeline.patch", HERE / "ios-avc.patch",
         HERE / "ios-texture.patch", cwd=reims)
     run("git", "apply", "--unidiff-zero", HERE / "ios-argument-texture.patch", cwd=reims)
+    run("git", "apply", "--unidiff-zero", HERE / "ios-pvrtc.patch", cwd=reims)
+    air = work / "pvrtc.air"
+    library = work / "pvrtc.metallib"
+    run("xcrun", "-sdk", "iphoneos", "metal", "-target", "air64-apple-ios16.5",
+        "-c", HERE / "pvrtc.metal", "-o", air)
+    run("xcrun", "-sdk", "iphoneos", "metallib", air, "-o", library)
+    data = library.read_bytes()
+    rows = [",".join(map(str, data[i:i + 32])) for i in range(0, len(data), 32)]
+    (work / "hk_pvrtc_data.h").write_text("static const unsigned char hkPVBytes[] = {\n" +
+                                         ",\n".join(rows) + "\n};\n")
     source = reims / "guest/bundle/src"
     flags = ["xcrun", "clang++", *TARGET, "-isysroot", sdk, "-std=c++17", "-Os",
-             "-I", idroid / "gpu/bundle/compat", "-I", HERE, "-I", source, "-I", reims / GRAPHICS]
+             "-I", idroid / "gpu/bundle/compat", "-I", HERE, "-I", work, "-I", source, "-I", reims / GRAPHICS]
     objc = ["-fobjc-arc", "-Wno-unguarded-availability-new", "-Wno-deprecated-declarations",
             "-Wno-objc-protocol-method-implementation", "-Wno-protocol", "-Wno-incomplete-implementation",
             "-Wno-objc-protocol-property-synthesis", "-include", HERE / "domains.h"]
@@ -115,7 +125,7 @@ def build_guest(idroid, reims, sdk16, bootstrap, work, pipelines=False, draw_err
         return obj
 
     files = sorted(source.glob("*.cpp")) + sorted(source.glob("*.mm")) + [
-        HERE / "pipeline_library.mm", HERE / "avc_guest.mm", HERE / "avc_samples.mm", HERE / "avc_vt.mm"]
+        HERE / "pvrtc.mm", HERE / "pipeline_library.mm", HERE / "avc_guest.mm", HERE / "avc_samples.mm", HERE / "avc_vt.mm"]
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         objects = list(pool.map(compile_source, files))
     bundle = bootstrap / "redwood/lib/Extensions" / BUNDLE
