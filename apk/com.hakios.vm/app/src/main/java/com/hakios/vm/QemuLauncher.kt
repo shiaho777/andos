@@ -101,13 +101,14 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         UserspaceStorage(context.noBackupFilesDir).clear(bundle)
     }
 
-    internal fun installedApps(measure: Boolean = false, cancelled: () -> Boolean): AppInventory = synchronized(runtimeLock) {
+    internal fun installedApps(measure: Boolean = false, icon: ((SavedApp, ByteArray) -> Boolean)? = null,
+                               cancelled: () -> Boolean): AppInventory = synchronized(runtimeLock) {
         val disk = checkNotNull(findSystemImage()) { "请先导入 iOS 系统镜像。" }
         val image = SystemImage(disk, cancelled = cancelled)
         val directory = context.noBackupFilesDir.resolve("ios")
         val file = QemuState.path(directory, image.sha256)
         check(file.exists() || !directory.resolve(image.legacyName).exists()) { "请先启动 iOS 并选择如何处理旧版数据盘。" }
-        val inventory = if (measure) SavedApps.inventory(file, image.sha256, cancelled)
+        val inventory = if (measure) SavedApps.inventory(file, image.sha256, icon, cancelled)
             else AppInventory(image.sha256, SavedApps.read(file, image.sha256, cancelled))
         image.checkUnchanged()
         inventory

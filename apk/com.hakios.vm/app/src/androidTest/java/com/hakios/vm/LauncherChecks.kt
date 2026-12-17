@@ -5,6 +5,8 @@ import android.app.Instrumentation
 import android.content.ClipData
 import android.content.ContextWrapper
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import java.io.File
 import java.io.RandomAccessFile
@@ -188,7 +190,20 @@ internal fun Instrumentation.verifyLauncherChecks() {
                 "b".repeat(64), 3, "container")
             val shortcutChoices = mutableListOf<Pair<RenderMode, GuestCpu>>()
             runOnMainSync {
-                val shortcut = AppShortcut.describe(activity, shortcutApp, 128)
+                val art = Bitmap.createBitmap(60, 60, Bitmap.Config.ARGB_8888)
+                art.eraseColor(Color.BLUE)
+                for (y in 20..39) for (x in 20..39) art.setPixel(x, y, Color.YELLOW)
+                val stream = java.io.ByteArrayOutputStream()
+                check(art.compress(Bitmap.CompressFormat.PNG, 100, stream))
+                val png = stream.toByteArray()
+                val decoded = checkNotNull(AppIcon.decode(png))
+                check(AppIcon.decode(png.copyOf(png.size - 1)) == null)
+                val canvas = AppShortcut.iconBitmap(shortcutApp, 180, decoded)
+                check(canvas.width == 180 && canvas.height == 180)
+                check(canvas.getPixel(0, 0) == Color.BLUE && canvas.getPixel(179, 179) == Color.BLUE)
+                check(canvas.getPixel(90, 90) == Color.YELLOW && canvas.getPixel(65, 90) == Color.BLUE)
+                val shortcut = AppShortcut.describe(activity, shortcutApp, 128, decoded)
+                check(!canvas.sameAs(AppShortcut.iconBitmap(shortcutApp, 180, null)))
                 check(shortcut.shortLabel == "样例" && shortcut.id == AppShortcut.key(shortcutApp))
                 val tap = checkNotNull(shortcut.intent)
                 check(tap.component?.className == AppShortcutActivity::class.java.name && tap.action == Intent.ACTION_VIEW)

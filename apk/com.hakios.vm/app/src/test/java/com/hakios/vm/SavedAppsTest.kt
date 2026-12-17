@@ -93,6 +93,38 @@ class SavedAppsTest {
 
     private fun inventory() = SavedApps.inventory(state.disk, image.sha256) { false }
 
+    @Test fun resolvesIconsByScaleAndBundleAfterVerifyingTheSave() {
+        val base = path.substringBeforeLast('/')
+        val plist = info().decodeToString().replace("</dict>", "<key>CFBundleIconFile</key><string>Launch.png</string></dict>").toByteArray()
+        val small = testIcon(24)
+        val large = testIcon(36)
+        save(1, "$base/Launch@2x.png" to small, path to plist, "$base/Launch@3x~iphone.png" to large,
+            "$base/PlugIns/Launch.png" to testIcon(48), "$base.other.app/Launch.png" to testIcon(52))
+        save(2, path to plist, "$base/Launch@3x.png" to testIcon(42), invalid = true)
+        val attempts = mutableListOf<Int>()
+        val inventory = SavedApps.inventory(state.disk, image.sha256, { app, bytes ->
+            assertEquals(1L, app.generation)
+            attempts.add(AppIcon.side(bytes))
+            bytes.contentEquals(small)
+        }) { false }
+        assertEquals(listOf(36, 24), attempts)
+        assertEquals(1L, inventory.storage!!.generation)
+        assertEquals(apps(), inventory.apps)
+    }
+
+    @Test fun ignoresDuplicateLinkedAndOversizeIconsAndAmbiguousApps() {
+        val base = path.substringBeforeLast('/')
+        val link = "$base/Icon@2x.png"
+        val icon = testIcon()
+        save(1, path to info(), "$base/Icon.png" to icon, "$base/ICON.png" to icon,
+            link to icon, "$base/Icon@3x.png" to ByteArray(AppIcon.MAX_BYTES + 1), kinds = mapOf(link to 4))
+        val first = SavedApps.inventory(state.disk, image.sha256, { _, _ -> error("unexpected icon") }) { false }
+        assertEquals(id, first.apps.single().info.id)
+        save(2, path to info(), path.replace("Orbit.app", "Other.app") to info("org.other"), "$base/Icon.png" to icon)
+        val next = SavedApps.inventory(state.disk, image.sha256, { _, _ -> error("ambiguous icon") }) { false }
+        assertEquals(2, next.apps.size)
+    }
+
     @Test fun countsRegularFilesInTheVerifiedBundleAndPrivateContainerOnly() {
         val meta = owner(root)
         val appDir = path.substringBeforeLast('/')

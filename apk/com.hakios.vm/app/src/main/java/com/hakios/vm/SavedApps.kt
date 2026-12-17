@@ -42,13 +42,15 @@ internal object SavedApps {
                                val start: Long, val data: Long, val size: Long, val link: String?)
 
     private class Snapshot(val head: Header, val apps: List<SavedApp>, val owners: Map<String, String?>,
-                           val storage: SaveStorage?)
+                           val storage: SaveStorage?, val icons: SavedIcons?)
 
     fun read(disk: File, image: String, cancelled: () -> Boolean): List<SavedApp> =
         snapshot(disk, image, false, cancelled = cancelled)?.apps.orEmpty()
 
-    fun inventory(disk: File, image: String, cancelled: () -> Boolean): AppInventory {
-        val current = snapshot(disk, image, true, measure = true, cancelled = cancelled)
+    fun inventory(disk: File, image: String, icon: ((SavedApp, ByteArray) -> Boolean)? = null,
+                  cancelled: () -> Boolean): AppInventory {
+        val current = snapshot(disk, image, true, measure = true, icons = icon != null, cancelled = cancelled)
+        if (icon != null && current != null) current.icons?.load(disk, current.apps, cancelled, icon)
         return AppInventory(image, current?.apps.orEmpty(), current?.storage)
     }
 
@@ -89,13 +91,14 @@ internal object SavedApps {
         return head
     }
 
-    private fun snapshot(disk: File, image: String, owners: Boolean, measure: Boolean = false,
+    private fun snapshot(disk: File, image: String, owners: Boolean, measure: Boolean = false, icons: Boolean = false,
                          cancelled: () -> Boolean): Snapshot? {
         if (!disk.exists()) return null
         val headers = headers(disk)
         for (header in headers.sortedByDescending { it.generation }) {
             try {
-                return scan(disk, header, image, cancelled, owners, counter = if (measure) StorageCounter() else null)
+                return scan(disk, header, image, cancelled, owners, counter = if (measure) StorageCounter() else null,
+                    icons = if (icons) SavedIcons() else null)
             } catch (_: IllegalArgumentException) {
                 continue
             }
@@ -136,7 +139,7 @@ internal object SavedApps {
 
     private fun scan(disk: File, head: Header, image: String, cancelled: () -> Boolean,
                      identify: Boolean, docs: AppDocuments? = null, visitor: ((Record) -> Unit)? = null,
-                     counter: StorageCounter? = null): Snapshot =
+                     counter: StorageCounter? = null, icons: SavedIcons? = null): Snapshot =
         disk.inputStream().use { input ->
             input.channel.position(head.offset)
             val crc = CRC32()
@@ -189,6 +192,7 @@ internal object SavedApps {
                     require(key >= 0 && value >= 0)
                     consume(key.toLong() + value)
                 }
+                if (icons != null && name != null) icons.record(name, kind, head.offset + head.size - remaining, size)
                 if (visitor != null) {
                     val data = head.size - remaining
                     val link = if (kind == 4) {
@@ -230,13 +234,15 @@ internal object SavedApps {
                         null
                     }
                     if (info != null && !info.id.startsWith("com.apple.", true)) {
-                        apps.add(SavedApp(info, image, head.generation, match.groupValues[1]))
+                        val app = SavedApp(info, image, head.generation, match.groupValues[1])
+                        apps.add(app)
+                        icons?.declare(app, match.value, bytes)
                     }
                 }
                 consume((8 - (head.size - remaining) % 8) % 8)
             }
             require(remaining == 0L && crc.value.toInt() == head.crc)
             if (ambiguous.isNotEmpty()) owners.entries.removeAll { it.value?.lowercase() in ambiguous }
-            Snapshot(head, apps.sortedBy { it.info.name }, owners, counter?.finish(head, apps, owners))
+            Snapshot(head, apps.sortedBy { it.info.name }, owners, counter?.finish(head, apps, owners), icons)
         }
 }

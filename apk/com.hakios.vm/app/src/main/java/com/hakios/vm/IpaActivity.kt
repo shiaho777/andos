@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -20,6 +21,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -591,13 +593,19 @@ class IpaActivity : Activity() {
 
     private fun installed(notice: String? = null) {
         runJob("正在核对系统镜像和 iOS 存档…", true, { request ->
-            QemuLauncher(this).installedApps(measure = true) { request.cancelled } to store.items().associateBy { it.info?.id }
-        }) { (inventory, files) ->
+            val icons = mutableMapOf<SavedApp, Bitmap>()
+            val inventory = QemuLauncher(this).installedApps(measure = true, icon = { app, bytes ->
+                val bitmap = AppIcon.decode(bytes)
+                if (bitmap != null) icons[app] = bitmap
+                bitmap != null
+            }) { request.cancelled }
+            Triple(inventory, store.items().associateBy { it.info?.id }, icons)
+        }) { (inventory, files, icons) ->
             notice?.let { message(it) }
             showingInstalled = true
             switchList.text = "返回本地 IPA 应用包"
             choose.visibility = View.GONE
-            renderInstalled(inventory, files)
+            renderInstalled(inventory, files, icons)
         }
     }
 
@@ -690,7 +698,7 @@ class IpaActivity : Activity() {
             })
     }
 
-    private fun renderInstalled(inventory: AppInventory, files: Map<String?, IpaLibrary.Item>) {
+    private fun renderInstalled(inventory: AppInventory, files: Map<String?, IpaLibrary.Item>, icons: Map<SavedApp, Bitmap>) {
         val storage = inventory.storage
         val apps = if (largestFirst && storage != null) storage.largestFirst(inventory.apps) else inventory.apps
         title.text = "已安装 · ${apps.size}"
@@ -708,7 +716,7 @@ class IpaActivity : Activity() {
         if (apps.size > 1 && storage != null) {
             items.addView(action(if (largestFirst) "按名称排序" else "按占用从大到小排序") {
                 largestFirst = !largestFirst
-                renderInstalled(inventory, files)
+                renderInstalled(inventory, files, icons)
             }, row(8))
         }
         for (app in apps) {
@@ -718,6 +726,17 @@ class IpaActivity : Activity() {
                 setPadding(dp(16), dp(14), dp(16), dp(12))
             }
             val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            val artwork = icons[app]
+            if (artwork != null) {
+                line.addView(ImageView(this).apply {
+                    setImageBitmap(artwork)
+                    background = GradientDrawable().apply {
+                        setColor(Color.TRANSPARENT)
+                        cornerRadius = dp(9).toFloat()
+                    }
+                    clipToOutline = true
+                }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(10) })
+            }
             line.addView(label(info.name, 18f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
             fun selectApp(operation: AppOperation) {
                 setResult(RESULT_OK, Intent().putExtra("ipaId", info.id).putExtra("appOperation", operation.name)
@@ -744,7 +763,7 @@ class IpaActivity : Activity() {
             }
             card.addView(action("下次启动时打开", true) { selectApp(AppOperation.OPEN) }, row(10))
             card.addView(action("添加到 Android 桌面") {
-                runCatching { AppShortcut.pin(this, app) }
+                runCatching { AppShortcut.pin(this, app, artwork) }
                     .onSuccess { message(it) }
                     .onFailure { message(it.message ?: "无法添加快捷方式，请检查桌面设置。", true) }
             }, row(6))
