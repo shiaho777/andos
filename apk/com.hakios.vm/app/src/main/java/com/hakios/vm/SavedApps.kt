@@ -10,10 +10,20 @@ import java.util.zip.CRC32
 import java.util.zip.CheckedInputStream
 
 internal sealed interface AppAction {
+    val launchId: String? get() = when (this) {
+        is IpaSelection -> id.takeIf { openAfterInstall }
+        is SavedAppAction -> id.takeIf { operation == AppOperation.OPEN }
+        is InstallBatch -> openTarget?.id
+    }
     val metalAppId: String? get() = when (this) {
-        is IpaSelection -> id.takeIf { openAfterInstall && requiresMetal }
-        is SavedAppAction -> id.takeIf { operation == AppOperation.OPEN && requiresMetal }
-        is InstallBatch -> null
+        is IpaSelection -> id.takeIf { openAfterInstall && (requiresMetal || prefersMetal) }
+        is SavedAppAction -> id.takeIf { operation == AppOperation.OPEN && (requiresMetal || prefersMetal) }
+        is InstallBatch -> openTarget?.takeIf { it.requiresMetal || it.prefersMetal }?.id
+    }
+    val metalSuggested: Boolean get() = when (this) {
+        is IpaSelection -> prefersMetal && !requiresMetal
+        is SavedAppAction -> prefersMetal && !requiresMetal
+        is InstallBatch -> openTarget?.metalSuggested == true
     }
     val opensMetalApp get() = metalAppId != null
 }
@@ -24,10 +34,10 @@ internal enum class AppOperation(val command: String, val label: String) {
 
 internal data class SavedAppAction(val id: String, val image: String, val generation: Long,
                                    val container: String, val operation: AppOperation,
-                                   val requiresMetal: Boolean = false) : AppAction
+                                   val requiresMetal: Boolean = false, val prefersMetal: Boolean = false) : AppAction
 
 internal data class SavedApp(val info: IpaInfo, val image: String, val generation: Long, val container: String) {
-    fun request(operation: AppOperation) = SavedAppAction(info.id, image, generation, container, operation, info.requiresMetal)
+    fun request(operation: AppOperation) = SavedAppAction(info.id, image, generation, container, operation, info.requiresMetal, info.prefersMetal)
 }
 
 internal object SavedApps {
@@ -163,6 +173,7 @@ internal object SavedApps {
                     left -= chunk
                 }
             }
+            val metal = if (docs == null && visitor == null) MetalUsage(cancelled) else null
             val apps = mutableListOf<SavedApp>()
             val owners = mutableMapOf<String, String?>()
             val ambiguous = mutableSetOf<String>()
@@ -179,7 +190,7 @@ internal object SavedApps {
                 val size = entry.getLong(40)
                 require(kind in 1..5 && length in 0..1023 && attributes in 0..4096)
                 read(scratch, length)
-                val name = if (visitor != null || identify || (kind == 2 && (docs != null || size in 1..1048576)))
+                val name = if (visitor != null || identify || kind == 2)
                     String(scratch, 0, length, Charsets.UTF_8) else null
                 if (name != null && kind == 2) counter?.count(name, size)
                 val plist = name?.takeIf { kind == 2 && docs == null && visitor == null && size in 1..1048576 && it.endsWith(".plist") }
@@ -224,12 +235,22 @@ internal object SavedApps {
                         owners[first] = null
                     } else owners[first] = owner
                 } else if (match == null) {
-                    consume(size, if (name != null) docs?.begin(name, size) else null)
+                    val prefix = if (name != null && kind == 2) metal?.prefix(name, size) ?: 0 else 0
+                    if (prefix > 0) {
+                        read(scratch, prefix)
+                        metal?.observe(checkNotNull(name), scratch, prefix, size)
+                    }
+                    consume(size - prefix, if (name != null) docs?.begin(name, size) else null)
                 } else {
                     val bytes = ByteArray(size.toInt())
                     read(bytes, bytes.size)
+                    val fields = try {
+                        IpaPlist.read(bytes)
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    }
                     val info = try {
-                        IpaInfo.parse(IpaPlist.read(bytes))
+                        fields?.let { IpaInfo.parse(it) }
                     } catch (_: IllegalArgumentException) {
                         null
                     }
@@ -237,12 +258,16 @@ internal object SavedApps {
                         val app = SavedApp(info, image, head.generation, match.groupValues[1])
                         apps.add(app)
                         icons?.declare(app, match.value, bytes)
+                        metal?.declare(app, match.value, fields?.get("CFBundleExecutable"))
                     }
                 }
                 consume((8 - (head.size - remaining) % 8) % 8)
             }
             require(remaining == 0L && crc.value.toInt() == head.crc)
             if (ambiguous.isNotEmpty()) owners.entries.removeAll { it.value?.lowercase() in ambiguous }
+            if (metal != null) {
+                for (i in apps.indices) apps[i] = metal.resolve(apps[i])
+            }
             Snapshot(head, apps.sortedBy { it.info.name }, owners, counter?.finish(head, apps, owners), icons)
         }
 }

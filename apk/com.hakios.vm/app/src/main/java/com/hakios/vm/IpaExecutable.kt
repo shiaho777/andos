@@ -9,9 +9,12 @@ internal class IpaExecutable(source: InputStream, private val length: Long, priv
     private data class Slice(val offset: Long, val size: Long, val subtype: Int?)
     private data class Target(val platform: Int, val minimum: Long)
     data class Image(val minimum: String?, val unsupportedPlatform: String?,
-                     val libraries: List<String>, val runPaths: List<String>, val truncated: Boolean = false)
+                     val libraries: List<String>, val runPaths: List<String>, val truncated: Boolean = false,
+                     val metalLinked: Boolean = false, val encrypted: Boolean = false)
     private var pathBytes = 0
     private var references = 0
+    private var metalLinked = false
+    private var encrypted = false
 
     fun inspect(library: Boolean = false): Image {
         checkActive()
@@ -31,8 +34,10 @@ internal class IpaExecutable(source: InputStream, private val length: Long, priv
             } else require(magic == MACH64) { ARCH_ERROR }
             val libraries = mutableListOf<String>()
             val paths = mutableListOf<String>()
+            metalLinked = false
+            encrypted = false
             val target = target(slice, if (library) MH_DYLIB else MH_EXECUTE, libraries, paths)
-            target to Image(version(target.minimum), null, libraries, paths, truncated())
+            target to Image(version(target.minimum), null, libraries, paths, truncated(), metalLinked, encrypted)
         }
         val selected = targets.filter { it.first.platform == IOS }.minByOrNull { it.first.minimum }
             ?: targets.firstOrNull { it.first.platform == 0 }
@@ -135,6 +140,17 @@ internal class IpaExecutable(source: InputStream, private val length: Long, priv
                 LC_LOAD_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB -> {
                     val name = path(start, span, false)
                     if (name != null && name.startsWith('@')) libraries.add(name)
+                    if (name != null && name in metalLibraries) metalLinked = true
+                    null
+                }
+                LC_ENCRYPTION_INFO_64, LC_ENCRYPTION_INFO -> {
+                    require(span >= if (cmd == LC_ENCRYPTION_INFO_64) 24 else 20) { COMMAND_ERROR }
+                    val offset = word().toLong() and 0xffffffffL
+                    val bytes = word().toLong() and 0xffffffffL
+                    if (word() != 0) {
+                        require(offset <= slice.size && bytes in 1..slice.size - offset) { COMMAND_ERROR }
+                        encrypted = true
+                    }
                     null
                 }
                 LC_RPATH -> {
@@ -195,6 +211,10 @@ internal class IpaExecutable(source: InputStream, private val length: Long, priv
         const val MH_DYLIB = 6
         const val DYLIB_USE_MARKER = 0x1a741800
         const val DYLIB_USE_WEAK_LINK = 1
+        private val metalLibraries = setOf("Metal", "MetalKit", "MetalPerformanceShaders", "MetalFX",
+            "MetalPerformanceShadersGraph").map { "/System/Library/Frameworks/$it.framework/$it" }.toSet()
+        const val LC_ENCRYPTION_INFO = 0x21
+        const val LC_ENCRYPTION_INFO_64 = 0x2c
         const val LC_LOAD_DYLIB = 0xc
         const val LC_RPATH = 0x8000001c.toInt()
         const val LC_REEXPORT_DYLIB = 0x8000001f.toInt()

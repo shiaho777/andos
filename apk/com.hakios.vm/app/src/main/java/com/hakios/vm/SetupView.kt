@@ -265,7 +265,10 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         cancelIpa.visibility = if (ready && ipa != null) VISIBLE else GONE
         cancelIpa.isEnabled = idle
         if (ipa != null) cancelIpa.text = when (ipa) {
-            is InstallBatch -> "待批量安装 · ${ipa.items.size} 个应用\n点此取消整批"
+            is InstallBatch -> {
+                val next = ipa.openTarget?.let { "，完成后打开 ${it.id}" }.orEmpty()
+                "待批量安装 · ${ipa.items.size} 个应用$next\n点此取消整批"
+            }
             is SavedAppAction -> "待${ipa.operation.label} · ${ipa.id}\n点此取消${ipa.operation.label}"
             is IpaSelection -> {
                 val verb = if (ipa.install) ipa.plan?.kind?.label ?: "安装" else "传入"
@@ -276,6 +279,9 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         notice.text = when {
             !enough -> "存储空间不足，请释放空间后重试。"
             state == null && !checking -> "未能检查设备，请在高级选项中重新自检。"
+            metalApp && ipa?.metalSuggested == true -> if (BuildConfig.METAL_BOARD)
+                "应用包含 Metal 着色器或框架依赖，建议选择「Metal 启动」。"
+                else "应用可能使用 Metal。当前版本仅支持普通启动，部分画面可能无法显示。"
             metalApp -> if (BuildConfig.METAL_BOARD)
                 "待打开的应用需要 Metal。启动时请选择「Metal 启动」。"
                 else "待打开的应用需要 Metal。当前版本不含 Metal 启动镜像，可能无法正常显示。"

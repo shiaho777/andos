@@ -22,7 +22,7 @@ batch_reply(int peer, const uint8_t *entry, int32_t status, int32_t code)
 }
 
 static int
-install_batch(int peer, const uint8_t *header)
+install_batch(int peer, int disk, const uint8_t *header)
 {
 	uint8_t manifest[16][512], digest[CC_SHA256_DIGEST_LENGTH];
 	unsigned count = header[10];
@@ -31,6 +31,15 @@ install_batch(int peer, const uint8_t *header)
 	if (recv(peer, manifest, size, MSG_WAITALL) != (ssize_t)size) return 1;
 	CC_SHA256(manifest, (CC_LONG)size, digest);
 	if (memcmp(digest, header + 56, sizeof(digest))) return 1;
+	unsigned target = count;
+	for (unsigned i = 0; i < count; i++) {
+		if (!memcmp(manifest[i] + 92, "OPEN", 4)) {
+			if (target != count) return 1;
+			target = i;
+		}
+	}
+	NSString *openIdentifier = nil;
+	NSString *openContainer = nil;
 	for (unsigned i = 0; i < count; i++) {
 		const uint8_t *entry = manifest[i];
 		uint64_t expanded;
@@ -56,7 +65,12 @@ install_batch(int peer, const uint8_t *header)
 		@autoreleasepool {
 			NSString *identifier = [NSString stringWithUTF8String:(const char *)entry + 104];
 			@try {
-				if (identifier.length) result = apply(identifier, nil, NO, expanded, &code, NULL);
+				NSString *container = nil;
+				if (identifier.length) result = apply(identifier, nil, NO, expanded, &code, &container);
+				if (i == target && result == Installed) {
+					openIdentifier = [identifier copy];
+					openContainer = [container copy];
+				}
 			} @catch (NSException *exception) {
 				printf("apk-install: exception %s\n", exception.name.UTF8String);
 			}
@@ -64,6 +78,21 @@ install_batch(int peer, const uint8_t *header)
 		}
 		ipa_discard();
 		if (batch_reply(peer, entry, result, code) || result != Installed) return 1;
+	}
+	if (target < count) {
+		int32_t code = 0;
+		enum Result result = Installed;
+		@autoreleasepool {
+			@try {
+				if (openIdentifier.length && openContainer.length == 36 && desktop_ready(disk, header, 360) &&
+				    apply(openIdentifier, openContainer, YES, 0, &code, NULL) == OpenRequested)
+					result = InstalledAndOpenRequested;
+			} @catch (NSException *exception) {
+				printf("apk-install: batch open exception %s\n", exception.name.UTF8String);
+			}
+			printf("apk-install: batch open %s result=%d\n", openIdentifier.UTF8String ?: "unknown", result);
+		}
+		batch_reply(peer, manifest[target], result, code);
 	}
 	return 0;
 }
@@ -80,13 +109,14 @@ main(void)
 		return 0;
 	}
 	if (!memcmp(header, "HKIBAT01", 8)) {
-		close(disk);
 		int peer = ipa_connect(header);
 		if (peer < 0) {
+			close(disk);
 			printf("apk-install: batch connection failed\n");
 			return 1;
 		}
-		int failed = install_batch(peer, header);
+		int failed = install_batch(peer, disk, header);
+		close(disk);
 		close(peer);
 		return failed;
 	}

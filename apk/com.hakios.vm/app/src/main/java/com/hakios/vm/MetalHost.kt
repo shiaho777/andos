@@ -9,7 +9,8 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
-internal class UnsupportedMetalDevice(detail: String) : IllegalStateException(detail)
+internal open class MetalStartFailure(detail: String, cause: Throwable? = null) : IllegalStateException(detail, cause)
+internal class UnsupportedMetalDevice(detail: String) : MetalStartFailure(detail)
 internal class MetalDisconnected(detail: String) : IllegalStateException(detail)
 
 private const val RELEASED = "gpu-host: device released"
@@ -136,7 +137,7 @@ internal class MetalHost private constructor(
             }
             Thread.sleep(50)
         }
-        if (host.isAlive) error("Vulkan 设备初始化超时。")
+        if (host.isAlive) throw MetalStartFailure("Vulkan 设备初始化超时。")
         log.useLines { lines ->
             val reason = lines.firstOrNull { it.contains("below the runtime's floor") }
             if (reason != null) {
@@ -146,7 +147,7 @@ internal class MetalHost private constructor(
                     else "Vulkan 驱动缺少所需特性，包括 $features。")
             }
         }
-        error("无法创建 Vulkan 设备。")
+        throw MetalStartFailure("无法创建 Vulkan 设备。")
     }
 
     private fun checkOffscreen(context: Context) {
@@ -234,7 +235,11 @@ internal class MetalHost private constructor(
 
     private fun <T> runBridge(verifySessions: Boolean, dualPlayback: Boolean, action: (MetalVm) -> T): T {
         val trace = directory.resolve("bridge.log")
-        val bridge = start("libhakios_metal_check.so", trace, socket.absolutePath, "--vm")
+        val bridge = try {
+            start("libhakios_metal_check.so", trace, socket.absolutePath, "--vm")
+        } catch (error: java.io.IOException) {
+            throw MetalStartFailure("无法启动 Metal 通信进程。", error)
+        }
         fun failure(): String? = when {
             !host.isAlive -> "Vulkan 宿主提前退出（退出码 ${host.exitValue()}）。"
             !bridge.isAlive -> trace.useLines { metalBridgeError(it) }
@@ -283,10 +288,18 @@ internal class MetalHost private constructor(
             try {
                 val cache = context.codeCacheDir.resolve("hakios-metal-v9")
                 val libraries = File(context.applicationInfo.nativeLibraryDir)
-                val session = MetalHost(directory, libraries, nativeVm, cache)
+                val session = try {
+                    MetalHost(directory, libraries, nativeVm, cache)
+                } catch (error: java.io.IOException) {
+                    throw MetalStartFailure("无法启动 Vulkan 宿主，请检查安装包中的运行库。", error)
+                }
                 try {
                     return session.use {
-                        it.awaitReady()
+                        try {
+                            it.awaitReady()
+                        } catch (error: java.io.IOException) {
+                            throw MetalStartFailure("无法连接 Vulkan 宿主。", error)
+                        }
                         action(it)
                     }
                 } catch (failure: MetalDisconnected) {

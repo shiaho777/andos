@@ -16,7 +16,7 @@ import kotlin.concurrent.thread
 
 internal data class IpaSelection(val id: String, val sha256: String, val installBytes: Long? = null,
                                  val openAfterInstall: Boolean = false, val plan: InstallPlan? = null,
-                                 val requiresMetal: Boolean = false) : AppAction {
+                                 val requiresMetal: Boolean = false, val prefersMetal: Boolean = false) : AppAction {
     init {
         require(installBytes != null || (!openAfterInstall && plan == null))
     }
@@ -29,6 +29,7 @@ internal sealed class AppSession(private val disk: File, val action: AppAction?)
 
     private var pendingHeader: ByteArray? = null
     private var readySent = false
+    private var readyTime = 0L
 
     protected fun writeHeader(data: ByteArray, waitForDesktop: Boolean = false) {
         pendingHeader = data.takeIf { waitForDesktop }
@@ -46,9 +47,10 @@ internal sealed class AppSession(private val disk: File, val action: AppAction?)
             val current = ByteArray(512)
             it.readFully(current)
             check(header.contentEquals(current)) { "应用请求已变更，取消自动打开。" }
-            it.seek(1536L + if (action is IpaSelection) 360 else 8)
+            it.seek(1536L + if (action is SavedAppAction) 8 else 360)
             it.writeByte(1)
         }
+        readyTime = System.nanoTime()
         readySent = true
         pendingHeader = null
     }
@@ -60,7 +62,18 @@ internal sealed class AppSession(private val disk: File, val action: AppAction?)
             return when (status) {
                 IpaTransfer.Status.PENDING -> null
                 IpaTransfer.Status.FAILED -> error(checkNotNull(batchError))
-                IpaTransfer.Status.RECEIVED -> "iOS 已注册全部 ${request.items.size} 个应用，请保存并退出以保留更改。"
+                IpaTransfer.Status.RECEIVED -> {
+                    val target = request.openTarget
+                    val receipt = "iOS 已注册全部 ${request.items.size} 个应用。"
+                    val launch = when {
+                        target == null -> ""
+                        batchOpened == true && readySent -> "已请求打开 ${target.id}。"
+                        batchOpened == false || (readySent && System.nanoTime() - readyTime >= 60_000_000_000L) ->
+                            "未确认自动打开 ${target.id}，可从 iOS 桌面打开。"
+                        else -> return null
+                    }
+                    "$receipt${launch}请保存并退出以保留更改。"
+                }
             }
         }
         if (this is IpaTransfer && status != IpaTransfer.Status.RECEIVED) return null
@@ -171,6 +184,8 @@ internal class IpaTransfer private constructor(disk: File, private val sources: 
 
     @Volatile var completed = 0
         private set
+    @Volatile var batchOpened: Boolean? = null
+        private set
     var batchError: String? = null
         private set
     @Volatile var sent = 0
@@ -181,7 +196,10 @@ internal class IpaTransfer private constructor(disk: File, private val sources: 
         val single = action as? IpaSelection
         val manifest = batch?.let {
             val data = ByteBuffer.allocate(sources.size * 512)
-            for ((index, source) in sources.withIndex()) data.put(source.header(it.items[index]))
+            for ((index, source) in sources.withIndex()) {
+                val item = it.items[index]
+                data.put(source.header(if (index == it.openIndex) item.copy(openAfterInstall = true) else item))
+            }
             data.array()
         }
         val header = if (manifest == null) ByteBuffer.wrap(sources.single().header(single)) else {
@@ -195,7 +213,7 @@ internal class IpaTransfer private constructor(disk: File, private val sources: 
         header.putShort(8, server.localPort.toShort())
         header.position(24)
         header.put(secret)
-        writeHeader(header.array(), single?.openAfterInstall == true)
+        writeHeader(header.array(), single?.openAfterInstall == true || batch?.openIndex != null)
         worker = thread(name = "HakiOS-IPA", isDaemon = true) {
             try {
                 while (!server.isClosed) {
@@ -231,6 +249,17 @@ internal class IpaTransfer private constructor(disk: File, private val sources: 
                             }
                         }
                         status = Status.RECEIVED
+                        val target = batch?.openIndex
+                        if (target != null) {
+                            batchOpened = try {
+                                acknowledge(reader, sources[target], 11)
+                                true
+                            } catch (_: IOException) {
+                                false
+                            } catch (_: IllegalStateException) {
+                                false
+                            }
+                        }
                     }
                     peer = null
                 }
@@ -238,7 +267,8 @@ internal class IpaTransfer private constructor(disk: File, private val sources: 
                 if (status == Status.PENDING) {
                     if (batch != null) {
                         val reason = if (e is IllegalStateException) e.message else "传输中断或未收到安装结果。"
-                        batchError = "批量安装在第 ${completed + 1} 项 ${batch.items[completed].id} 停止。$reason 本批更改未保存。"
+                        val index = completed.coerceAtMost(batch.items.lastIndex)
+                        batchError = "批量安装在第 ${index + 1} 项 ${batch.items[index].id} 停止。$reason 本批更改未保存。"
                     }
                     status = Status.FAILED
                 }

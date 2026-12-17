@@ -818,6 +818,9 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         var batchProgress = -1
         var ipaPending = state?.ipa != null && batch == null
         val appSession = state?.app?.takeIf { it.action != null }
+        val launch = appSession?.action?.launchId?.let { AppLaunch(it, mode == RenderMode.METAL) }
+        var launchDeadline = Long.MAX_VALUE
+        var saveFailed = false
         var actionResult: String? = null
         var nextActionPoll = 0L
         val metalStartup = metal?.let { MetalStartup(accelerator) }
@@ -856,6 +859,11 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                     val finished = transfer.completed
                     val sent = transfer.sent > finished
                     val progress = 2 * finished + if (sent) 1 else 0
+                    if (batchProgress != progress && finished == batch.items.size && batch.openTarget != null) {
+                        batchProgress = progress
+                        deadline = maxOf(deadline, now + GuestCpu.IOS_START_MS)
+                        onStatus(SessionStatus("全部安装完成，等待桌面打开 ${batch.openTarget?.id}…"))
+                    }
                     if (batchProgress != progress && finished < batch.items.size) {
                         batchProgress = progress
                         if (progress > 0) deadline = maxOf(deadline, now + GuestCpu.IOS_START_MS)
@@ -906,6 +914,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                     } else if (saveForExit) {
                         if (closing) return "保存 iOS 数据失败"
                         finishRequested = false
+                        saveFailed = true
                         onStatus(SessionStatus("数据保存失败，iOS 仍在运行", SessionPhase.SAVE_FAILED))
                     }
                 }
@@ -914,7 +923,9 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                     val available = minOf(console.length() - console.filePointer, serialBuffer.size.toLong()).toInt()
                     if (available > 0) {
                         console.readFully(serialBuffer, 0, available)
-                        recent += String(serialBuffer, 0, available, Charsets.UTF_8)
+                        val chunk = String(serialBuffer, 0, available, Charsets.UTF_8)
+                        recent += chunk
+                        if (shellReady && now < launchDeadline) launch?.append(chunk)
                         if (ios && ("\nDebugger message: panic" in recent || "\rDebugger message: panic" in recent)) {
                             panicAt = now
                             onStatus(SessionStatus("iOS 内核崩溃，正在收集诊断信息…", SessionPhase.PANIC))
@@ -926,7 +937,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                             if ("apk-ipa: failed storage" in recent) return "iOS 临时盘可用空间不足，无法接收 IPA。"
                             if ("apk-ipa: failed " in recent) return "传入 IPA 失败，请检查应用包并重试。"
                         }
-                        metalStartup?.inspect(recent)?.let { return it }
+                        metalStartup?.inspect(recent, shellReady)?.let { return it }
                         if (!kernelReady && "Darwin Kernel Version" in recent) kernelReady = true
                         if (mappingPending) {
                             check("ASSERT [MemoryInit]" !in recent) { "UEFI 无法使用显示共享内存启动" }
@@ -967,6 +978,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                             if (saveForExit) {
                                 if (closing) return "保存 iOS 数据失败"
                                 finishRequested = false
+                                saveFailed = true
                                 onStatus(SessionStatus("数据保存失败，iOS 仍在运行", SessionPhase.SAVE_FAILED))
                             } else if (saved != QemuState.SaveStatus.Saved) {
                                 Log.w("HakiOS", "Background iOS checkpoint was not saved")
@@ -998,7 +1010,16 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
                         if (metal != null) check(metal.hasCompletions()) { "未收到 Metal 命令完成通知。" }
                         ready = true
                         val receipt = if (actionResult != null) "\n$actionResult" else if (state?.ipa != null) " · 已接收 IPA" else ""
-                        onStatus(SessionStatus("iOS 已启动 · ${accelerator.label} + ${mode.label}$receipt", SessionPhase.READY))
+                        launchDeadline = now + 90_000
+                        val notice = launch?.takeNotice()?.let { "\n$it" }.orEmpty()
+                        onStatus(SessionStatus("iOS 已启动 · ${accelerator.label} + ${mode.label}$receipt$notice", SessionPhase.READY))
+                    }
+                    if (ready && launch != null && !finishRequested && !checkpointRequested && !saveFailed &&
+                        saveDeadline == null && now < launchDeadline) {
+                        launch.takeNotice()?.let { notice ->
+                            val receipt = actionResult?.let { "\n$it" }.orEmpty()
+                            onStatus(SessionStatus("iOS 已启动 · ${accelerator.label} + ${mode.label}$receipt\n$notice", SessionPhase.READY))
+                        }
                     }
                     val input = synchronized(pendingInput) { pendingInput.removeFirstOrNull() }
                     if (input != null) {

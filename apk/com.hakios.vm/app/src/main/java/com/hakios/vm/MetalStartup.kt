@@ -58,13 +58,13 @@ internal class MetalStartup(private val cpu: GuestCpu = GuestCpu.KVM) {
     private var timebaseHz: Long? = null
     val ready get() = native && accelerated
 
-    fun inspect(console: String): String? {
-        if ("disk-stage0: missing or invalid" in console || "metallib not found:" in console)
+    fun inspect(console: String, desktop: Boolean = false): String? {
+        if ("disk-stage0: missing or invalid" in console || (!desktop && "metallib not found:" in console))
             return "系统镜像缺少所需的 Metal 着色器，请更新 iOS 16.5 系统镜像或使用普通启动。"
         if ("disk-stage0: mounting Metal driver failed" in console)
             return "无法挂载 Metal 驱动，请使用普通启动。"
-        if ("hakios: no accelerated renderer" in console || "Metal failed to build render pipeline" in console ||
-            "OS_REASON_COREANIMATION" in console)
+        if ("hakios: no accelerated renderer" in console || (!desktop &&
+            ("Metal failed to build render pipeline" in console || "OS_REASON_COREANIMATION" in console)))
             return "Metal 渲染初始化失败，请使用普通启动。"
         if ("userabort: SpringBoard[" in console || "userabort: backboardd[" in console)
             return "iOS 桌面或显示服务异常退出，请使用普通启动。"

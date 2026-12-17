@@ -28,32 +28,21 @@ internal class SavedIcons {
         }
     }
 
-    private fun candidates(root: String, names: List<String>): List<Entry> {
-        val matches = linkedSetOf<Entry>()
-        for (name in names) {
-            val stem = name.lowercase().removeSuffix(".png")
-            for (scale in listOf("@3x", "@2x", "", "@1x")) {
-                for (device in listOf("~iphone", "", "~ipad")) {
-                    files["$root/$stem$scale$device.png"]?.let { matches.add(it) }
-                }
-            }
-        }
-        return matches.take(16)
-    }
-
     fun load(disk: File, apps: List<SavedApp>, cancelled: () -> Boolean, accept: (SavedApp, ByteArray) -> Boolean) {
         if (overflow || files.isEmpty()) return
+        val byContainer = apps.associateBy { it.container }
         val ids = apps.groupingBy { it.info.id.lowercase() }.eachCount()
         val containers = apps.groupingBy { it.container.lowercase() }.eachCount()
         var budget = 16 shl 20
         var loaded = 0
         RandomAccessFile(disk, "r").use { file ->
             val header = ByteArray(40)
-            nextApp@ for ((app, bundle) in bundles) {
+            nextApp@ for ((declared, bundle) in bundles) {
+                val app = byContainer[declared.container] ?: continue
                 if (loaded >= 96 || budget <= 0) break
                 if (ids[app.info.id.lowercase()] != 1 || containers[app.container.lowercase()] != 1) continue
                 for (group in bundle.names.ifEmpty { listOf(listOf("Icon", "Icon-60")) }) {
-                    val entries = candidates(bundle.root, group).mapNotNull {
+                    val entries = iconCandidates(group) { files["${bundle.root}/$it"] }.mapNotNull {
                         if (cancelled() || Thread.currentThread().isInterrupted) throw InterruptedIOException()
                         file.seek(it.offset)
                         file.readFully(header)
@@ -76,4 +65,18 @@ internal class SavedIcons {
             }
         }
     }
+}
+
+internal fun <T : Any> iconCandidates(names: List<String>, lookup: (String) -> T?): List<T> {
+    val matches = linkedSetOf<T>()
+    for (name in names) {
+        val stem = name.lowercase().removeSuffix(".png")
+        for (scale in listOf("@3x", "@2x", "", "@1x")) {
+            for (device in listOf("~iphone", "", "~ipad")) {
+                lookup("$stem$scale$device.png")?.let(matches::add)
+                if (matches.size == 16) return matches.toList()
+            }
+        }
+    }
+    return matches.toList()
 }

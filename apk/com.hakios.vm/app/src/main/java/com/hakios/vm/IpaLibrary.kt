@@ -19,7 +19,14 @@ import java.util.zip.ZipFile
 internal data class IpaInfo(val id: String, val name: String, val release: String?, val minimumOS: String?,
                            val build: String? = null, val requiresMetal: Boolean = false,
                            val unsupportedPlatform: String? = null, val libraryCount: Int = 0,
-                           val libraryIssue: String? = null, val minimumLibrary: String? = null) {
+                           val libraryIssue: String? = null, val minimumLibrary: String? = null,
+                           val prefersMetal: Boolean = false, val encrypted: Boolean = false) {
+    val metalLabel get() = when {
+        requiresMetal -> "需要 Metal"
+        prefersMetal -> "建议 Metal"
+        else -> null
+    }
+
     val version get() = release ?: build
     val versionText get() = listOfNotNull(release?.let { "版本 $it" }, build?.let { "构建 $it" })
         .joinToString(" · ").ifEmpty { "版本未知" }
@@ -30,7 +37,8 @@ internal data class IpaInfo(val id: String, val name: String, val release: Strin
             val source = minimumLibrary?.let { "依赖库「$it」" } ?: "应用"
             "${source}至少需要 iOS $minimumOS，在 iOS 16.5 上可能无法安装或打开。"
         } else null
-        return listOfNotNull(libraryIssue, version).joinToString("\n").ifEmpty { null }
+        val protection = if (encrypted) "程序或依赖库标记为加密，当前环境无法提供商店授权。请使用开发者提供的可直接运行版本。" else null
+        return listOfNotNull(protection, libraryIssue, version).joinToString("\n").ifEmpty { null }
     }
 
     fun checkPlatform() {
@@ -55,8 +63,10 @@ internal data class IpaInfo(val id: String, val name: String, val release: Strin
 }
 
 internal class IpaLibrary(private val folder: File) {
-    internal data class Item(val file: File, val info: IpaInfo?, val bytes: Long, val key: Any?, val modified: Long)
-    internal data class Bundle(val info: IpaInfo, val directory: String, val executable: String)
+    internal data class Item(val file: File, val info: IpaInfo?, val bytes: Long, val key: Any?, val modified: Long,
+                             val expanded: Long? = null, val payload: Long? = null)
+    internal data class Bundle(val info: IpaInfo, val directory: String, val executable: String,
+                               val expanded: Long, val payload: Long)
 
     inner class Pending internal constructor(private val temp: File, private val bundle: Bundle,
                                             val sha256: String, val previous: Item?) : AutoCloseable {
@@ -208,10 +218,11 @@ internal class IpaLibrary(private val folder: File) {
 
     private fun target(id: String) = File(folder, "${id.lowercase()}.ipa")
 
-    private fun item(file: File): Item {
+    private fun item(file: File, icons: IpaArtwork? = null): Item {
         val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
-        val info = runCatching { inspect(file, null).info }.getOrNull()?.takeIf { target(it.id) == file }
-        return Item(file, info, attrs.size(), attrs.fileKey(), attrs.lastModifiedTime().toMillis())
+        val bundle = runCatching { inspect(file, null, icons) }.getOrNull()?.takeIf { target(it.info.id) == file }
+        return Item(file, bundle?.info, attrs.size(), attrs.fileKey(), attrs.lastModifiedTime().toMillis(),
+            bundle?.expanded, bundle?.payload)
     }
 
     private fun unchanged(item: Item): Boolean {
@@ -220,11 +231,11 @@ internal class IpaLibrary(private val folder: File) {
         return attrs.fileKey() == item.key && attrs.size() == item.bytes && attrs.lastModifiedTime().toMillis() == item.modified
     }
 
-    fun items(): List<Item> = locked {
+    fun items(icons: IpaArtwork? = null): List<Item> = locked {
         if (!folder.exists()) return emptyList()
         val files = checkNotNull(folder.listFiles()) { "无法读取应用包目录。" }
         files.filter { it.name.endsWith(".part") && it !in active }.forEach { it.delete() }
-        files.filter { it.isFile && it.extension == "ipa" }.map(::item).sortedBy { it.info?.name }
+        files.filter { it.isFile && it.extension == "ipa" }.map { item(it, icons) }.sortedBy { it.info?.name }
     }
 
     fun remove(item: Item) = locked {
@@ -240,8 +251,9 @@ internal class IpaLibrary(private val folder: File) {
             item.file.inputStream()
         }
         return source.use {
-            val bytes = if (install) ZipFile(item.file).use { zip -> zip.entries().asSequence().sumOf { e -> e.size } } else null
-            IpaSelection(info.id, IpaTransfer.hash(it, cancelled).hex(), bytes, requiresMetal = info.requiresMetal)
+            val bytes = if (install) checkNotNull(item.expanded) { "应用包展开大小未知，请重新导入。" } else null
+            IpaSelection(info.id, IpaTransfer.hash(it, cancelled).hex(), bytes, requiresMetal = info.requiresMetal,
+                prefersMetal = info.prefersMetal)
         }
     }
 
@@ -337,7 +349,7 @@ internal class IpaLibrary(private val folder: File) {
             request.checkActive()
             val bundle = inspect(temp, request)
             request.checkActive()
-            val old = locked { target(bundle.info.id).takeIf { it.exists() }?.let(::item) }
+            val old = locked { target(bundle.info.id).takeIf { it.exists() }?.let { item(it) } }
             return Pending(temp, bundle, hash.digest().hex(), old)
         } catch (error: Throwable) {
             synchronized(lock) { active.remove(temp) }
@@ -346,24 +358,28 @@ internal class IpaLibrary(private val folder: File) {
         }
     }
 
-    private fun inspect(file: File, request: InstallRequest?, checkActive: () -> Unit = { request?.checkActive() }): Bundle {
+    private fun inspect(file: File, request: InstallRequest?, icons: IpaArtwork? = null, checkActive: () -> Unit = { request?.checkActive() }): Bundle {
         val error = "请选择包含一个 Payload/*.app 的有效 IPA 文件。"
         checkZipDirectory(file, 50000)
         ZipFile(file).use { zip ->
             val apps = mutableSetOf<String>()
             val names = mutableSetOf<String>()
             var total = 0L
+            var payload = 0L
             for (entry in zip.entries()) {
                 checkActive()
                 val path = entry.name.removeSuffix("/")
                 require(path.length <= 1024 && '\\' !in path && '\u0000' !in path &&
                     path.split('/').none { it.isEmpty() || it == "." || it == ".." } &&
                     names.add(path)) { "应用包里有重复或不安全的路径。" }
+                require(entry.size in 0..MAX_BYTES - total) { "应用包展开后不能超过 2 GiB。" }
                 if (path.startsWith("Payload/")) {
                     val app = path.removePrefix("Payload/").substringBefore('/')
-                    if (app.endsWith(".app")) apps.add(app)
+                    if (app.endsWith(".app")) {
+                        apps.add(app)
+                        if (!entry.isDirectory) payload += entry.size
+                    }
                 }
-                require(entry.size in 0..MAX_BYTES - total) { "应用包展开后不能超过 2 GiB。" }
                 total += entry.size
             }
             val bundle = apps.singleOrNull()
@@ -374,7 +390,17 @@ internal class IpaLibrary(private val folder: File) {
             val bytes = ByteArray(plist.size.toInt())
             DataInputStream(zip.getInputStream(plist)).use { it.readFully(bytes) }
             val fields = IpaPlist.read(bytes)
-            val info = IpaInfo.parse(fields)
+            val parsed = IpaInfo.parse(fields)
+            val hasShaders = !parsed.requiresMetal && names.asSequence()
+                .filter { it.startsWith(app) && MetalUsage.library(it.substring(app.length)) }
+                .take(64).any { name ->
+                    checkActive()
+                    val shader = zip.getEntry(name)
+                    shader != null && shader.size >= 4 && zip.getInputStream(shader).use {
+                        MetalUsage.signature(name, DataInputStream(it).readInt(), shader.size)
+                    }
+                }
+            val info = parsed.copy(prefersMetal = hasShaders)
             val exe = fields["CFBundleExecutable"].orEmpty()
             val binary = zip.getEntry(app + exe)
             require(exe.isNotBlank() && '/' !in exe && '\\' !in exe && binary != null &&
@@ -384,7 +410,8 @@ internal class IpaLibrary(private val folder: File) {
                 val buffer = ByteArray(64 * 1024)
                 for (entry in zip.entries()) verify(zip, entry, buffer, request)
             }
-            return Bundle(checked, bundle, exe)
+            if (icons != null) runCatching { icons.collect(file, zip, app, names, bytes) }
+            return Bundle(checked, bundle, exe, total, payload)
         }
     }
 

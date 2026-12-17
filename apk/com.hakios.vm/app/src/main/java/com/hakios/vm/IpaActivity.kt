@@ -18,6 +18,7 @@ import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.view.Gravity
 import android.view.View
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -25,6 +26,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import java.io.File
 import java.io.IOException
@@ -51,10 +53,12 @@ internal fun Intent.installPlan(): InstallPlan? {
 
 internal fun InstallBatch.resultIntent() = Intent().apply {
     putExtra("batchCount", items.size)
+    openIndex?.let { putExtra("batchOpen", it) }
     items.forEachIndexed { index, item ->
         val data = Intent().putInstallPlan(checkNotNull(item.plan))
             .putExtra("ipaId", item.id).putExtra("ipaDigest", item.sha256)
             .putExtra("installBytes", checkNotNull(item.installBytes)).putExtra("requiresMetal", item.requiresMetal)
+            .putExtra("prefersMetal", item.prefersMetal)
         putExtra("batch$index", data.extras)
     }
 }
@@ -66,9 +70,11 @@ internal fun Intent.installBatch(): InstallBatch? {
         val data = Intent().putExtras(getBundleExtra("batch$index") ?: return null)
         IpaSelection(data.getStringExtra("ipaId") ?: return null, data.getStringExtra("ipaDigest") ?: return null,
             data.getLongExtra("installBytes", 0).takeIf { it > 0 } ?: return null,
-            plan = data.installPlan() ?: return null, requiresMetal = data.getBooleanExtra("requiresMetal", false))
+            plan = data.installPlan() ?: return null, requiresMetal = data.getBooleanExtra("requiresMetal", false),
+            prefersMetal = data.getBooleanExtra("prefersMetal", false))
     }
-    return runCatching { InstallBatch(items) }.getOrNull()
+    val open = if (hasExtra("batchOpen")) getIntExtra("batchOpen", -1) else null
+    return runCatching { InstallBatch(items, open) }.getOrNull()
 }
 
 @Suppress("DEPRECATION")
@@ -301,28 +307,71 @@ class IpaActivity : Activity() {
                 count == 1 -> "替换"
                 else -> "导入并替换"
             }
-            show(AlertDialog.Builder(this).setTitle(title).setMessage(details)
-                .setNegativeButton("取消", null)
-                .setPositiveButton(confirm) { _, _ ->
-                    review = null
-                    runJob("正在保存…", false, { pending.use { it.save() } }) {
-                        message(if (count == 1) "已导入 ${entries.single().info.name}" else "已导入 $count 个应用包，替换 $replacements 个。")
-                        refresh()
+            fun save(install: Boolean) {
+                review = null
+                runJob("正在保存…", false, { pending.use { it.save() } }) {
+                    message(if (count == 1) "已导入 ${entries.single().info.name}" else "已导入 $count 个应用包，替换 $replacements 个。")
+                    refresh { files ->
+                        if (!install) return@refresh
+                        val selected = entries.map { entry ->
+                            files.singleOrNull { it.info == entry.info && it.bytes == entry.bytes } ?: run {
+                                message("本地应用包已变更，请重新选择。", true)
+                                return@refresh
+                            }
+                        }
+                        if (count == 1) reviewInstall(selected.single(), entries.single().sha256)
+                        else reviewBatch(selected, entries.map { it.sha256 })
                     }
-                })
+                }
+            }
+            val builder = AlertDialog.Builder(this).setTitle(title).setMessage(details)
+                .setNegativeButton("取消", null)
+                .setPositiveButton(confirm) { _, _ -> save(false) }
+            if (allowTransfer && entries.all { canInstall(it.info) }) {
+                builder.setNeutralButton(if (replacements > 0) "替换并核对安装" else "导入并核对安装") { _, _ -> save(true) }
+            }
+            show(builder)
         }
     }
 
-    private fun select(file: IpaLibrary.Item, plan: InstallPlan? = null, userspace: Boolean = false, openAfterInstall: Boolean = false) {
-        runJob("正在核对应用包…", true, { request -> store.select(file, plan != null) { request.cancelled } }) {
+    private fun canInstall(info: IpaInfo) = info.unsupportedPlatform == null && !info.id.startsWith("com.apple.", true)
+
+    private fun select(file: IpaLibrary.Item, plan: InstallPlan? = null, userspace: Boolean = false,
+                       openAfterInstall: Boolean = false, startNow: Boolean = false, digest: String? = null) {
+        runJob("正在核对应用包…", true, { request ->
+            store.select(file, plan != null) { request.cancelled }.also {
+                check(digest == null || digest == it.sha256) { "应用包已变更，请重新选择。" }
+            }
+        }) {
             val data = Intent().putExtra("ipaId", it.id).putExtra("ipaDigest", it.sha256)
             if (plan != null) data.putInstallPlan(plan)
-            data.putExtra("requiresMetal", it.requiresMetal)
+            data.putExtra("requiresMetal", it.requiresMetal).putExtra("prefersMetal", it.prefersMetal)
             if (userspace) data.putExtra("userspace", true)
             if (openAfterInstall) data.putExtra("openAfterInstall", true)
+            if (startNow) data.putExtra("startNow", true)
             it.installBytes?.let { bytes -> data.putExtra("installBytes", bytes) }
             setResult(RESULT_OK, data)
             finish()
+        }
+    }
+
+    private fun storageEstimate(files: List<IpaLibrary.Item>, inventory: AppInventory): String {
+        val incoming = files.sumOf { it.payload ?: return "" }
+        val storage = inventory.storage
+        val replaced = if (storage == null) 0L else files.sumOf { file ->
+            inventory.find(checkNotNull(file.info).id)?.let { storage[it].bundle } ?: 0L
+        }
+        val available = storage?.free ?: (SavedApps.SLOT - SavedApps.BLOCK)
+        val remaining = available + replaced - incoming
+        return buildString {
+            append("应用文件展开后约 ${size(incoming)}")
+            if (replaced > 0) append("，将替换约 ${size(replaced)} 的旧应用文件")
+            append("。")
+            if (remaining < 0) {
+                append("预计超出单份存档容量 ${size(-remaining)}，可能无法保存。建议先释放空间或减少安装数量。")
+            } else {
+                append("预计存档还可用 ${size(remaining)}，未计入新增系统和应用数据。")
+            }
         }
     }
 
@@ -333,6 +382,7 @@ class IpaActivity : Activity() {
             inventory.find(local.id)?.let { append("已安装  ${it.info.versionText}\n") }
             append("本地包  ${local.versionText}\n\n")
             local.compatibilityNote?.let { append("$it\n\n") }
+            if (local.prefersMetal) append("检测到 Metal 着色器或框架依赖，建议用支持 Metal 的版本启动。\n\n")
             if (local.requiresMetal) append(if (BuildConfig.METAL_BOARD) "此应用需要 Metal。打开时请选择「Metal 启动」。\n\n"
                 else "此应用需要 Metal。当前版本没有 Metal 启动镜像，安装后可能无法显示画面。\n\n")
             append(when (kind) {
@@ -368,32 +418,53 @@ class IpaActivity : Activity() {
         update(checkNotNull(dialog).getButton(AlertDialog.BUTTON_POSITIVE))
     }
 
-    private fun reviewBatch(files: List<IpaLibrary.Item>) {
+    private fun reviewBatch(files: List<IpaLibrary.Item>, digests: List<String>? = null) {
         runJob("正在核对存档和 ${files.size} 个应用的版本…", true, { request ->
-            val inventory = QemuLauncher(this).installedApps { request.cancelled }
+            val inventory = QemuLauncher(this).installedApps(measure = true) { request.cancelled }
             inventory to files.map { inventory.plan(checkNotNull(it.info)) }
         }) { (inventory, plans) ->
             val details = files.indices.joinToString("\n\n") { index ->
                 val plan = plans[index]
                 "${index + 1}. ${plan.kind.label} · " + installDetails(checkNotNull(files[index].info), inventory, plan)
             }
+            val estimate = storageEstimate(files, inventory)
+            val choices = listOf("全部安装后停留在桌面") + files.mapIndexed { index, file ->
+                "打开 ${index + 1}. ${checkNotNull(file.info).name}"
+            }
+            val launch = Spinner(this).apply {
+                adapter = ArrayAdapter(this@IpaActivity, android.R.layout.simple_spinner_item, choices).also {
+                    it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+                }
+            }
+            fun submit(now: Boolean) {
+                val openIndex = (launch.selectedItemPosition - 1).takeIf { it in files.indices }
+                runJob("正在校验所选 IPA…", true, { request ->
+                    InstallBatch(files.mapIndexed { index, file ->
+                        store.select(file, true) { request.cancelled }.copy(plan = plans[index]).also {
+                            check(digests == null || digests[index] == it.sha256) { "应用包已变更，请重新选择。" }
+                        }
+                    }, openIndex)
+                }) { batch ->
+                    setResult(RESULT_OK, batch.resultIntent().putExtra("startNow", now))
+                    finish()
+                }
+            }
             show(AlertDialog.Builder(this).setTitle("确认批量安装 ${files.size} 个应用？")
-                .setMessage("$details\n\n按以上顺序安装，不会自动打开。任一项失败将结束本次启动，整批更改均不保存。全部成功后请保存并退出。")
+                .setMessage("$details\n\n$estimate\n\n按以上顺序安装。任一项失败将结束本次启动，整批更改均不保存。全部成功后可自动打开一个应用，请保存并退出。")
+                .setView(launch)
                 .setNegativeButton("取消", null)
-                .setPositiveButton("安排批量安装") { _, _ ->
-                    runJob("正在校验所选 IPA…", true, { request ->
-                        InstallBatch(files.mapIndexed { index, file ->
-                            store.select(file, true) { request.cancelled }.copy(plan = plans[index])
-                        })
-                    }) { batch ->
-                        setResult(RESULT_OK, batch.resultIntent())
-                        finish()
-                    }
-                })
+                .setNeutralButton("立即批量安装") { _, _ -> submit(true) }
+                .setPositiveButton("安排批量安装") { _, _ -> submit(false) })
         }
     }
 
-    private fun confirmInstall(file: IpaLibrary.Item, inventory: AppInventory) {
+    private fun reviewInstall(file: IpaLibrary.Item, digest: String? = null) {
+        runJob("正在核对已安装应用版本…", true, { request ->
+            QemuLauncher(this).installedApps(measure = true) { request.cancelled }
+        }) { confirmInstall(file, it, digest) }
+    }
+
+    private fun confirmInstall(file: IpaLibrary.Item, inventory: AppInventory, digest: String? = null) {
         val local = checkNotNull(file.info)
         val plan = try {
             inventory.plan(local)
@@ -402,8 +473,9 @@ class IpaActivity : Activity() {
             return
         }
         val kind = plan.kind
-        val details = installDetails(local, inventory, plan) + "完成后请保存并退出。"
-        val open = CheckBox(this).apply { text = "安装成功后自动打开" }
+        val details = installDetails(local, inventory, plan) + "完成后请保存并退出。\n\n" +
+            storageEstimate(listOf(file), inventory)
+        val open = CheckBox(this).apply { text = "下次启动安装成功后自动打开" }
         show(AlertDialog.Builder(this).setTitle(if (kind == InstallKind.INSTALL) "安装到当前 iOS？" else "${kind.label}？")
             .setView(column().apply {
                 setPadding(dp(18), dp(4), dp(18), 0)
@@ -411,7 +483,12 @@ class IpaActivity : Activity() {
             })
             .setMessage(details)
             .setNegativeButton("取消", null)
-            .setPositiveButton("安排${kind.label}") { _, _ -> select(file, plan, openAfterInstall = open.isChecked) })
+            .setNeutralButton("立即${kind.label}并打开") { _, _ ->
+                select(file, plan, openAfterInstall = true, startNow = true, digest = digest)
+            }
+            .setPositiveButton("安排${kind.label}") { _, _ ->
+                select(file, plan, openAfterInstall = open.isChecked, digest = digest)
+            })
     }
 
     private fun dataBackup(app: SavedApp) {
@@ -727,21 +804,13 @@ class IpaActivity : Activity() {
             }
             val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
             val artwork = icons[app]
-            if (artwork != null) {
-                line.addView(ImageView(this).apply {
-                    setImageBitmap(artwork)
-                    background = GradientDrawable().apply {
-                        setColor(Color.TRANSPARENT)
-                        cornerRadius = dp(9).toFloat()
-                    }
-                    clipToOutline = true
-                }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(10) })
-            }
+            if (artwork != null) addIcon(line, artwork)
             line.addView(label(info.name, 18f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
-            fun selectApp(operation: AppOperation) {
+            fun selectApp(operation: AppOperation, now: Boolean = false) {
                 setResult(RESULT_OK, Intent().putExtra("ipaId", info.id).putExtra("appOperation", operation.name)
                     .putExtra("appContainer", app.container).putExtra("appImage", app.image)
-                    .putExtra("appGeneration", app.generation).putExtra("requiresMetal", info.requiresMetal))
+                    .putExtra("appGeneration", app.generation).putExtra("requiresMetal", info.requiresMetal)
+                    .putExtra("prefersMetal", info.prefersMetal).putExtra("startNow", now))
                 finish()
             }
             line.addView(action("卸载") {
@@ -754,14 +823,15 @@ class IpaActivity : Activity() {
             })
             card.addView(line)
             card.addView(label(info.id, 14f))
-            card.addView(label(info.versionText + if (info.requiresMetal) " · 需要 Metal" else "", 14f, primary), row(6))
+            card.addView(label(info.versionText + info.metalLabel?.let { " · $it" }.orEmpty(), 14f, primary), row(6))
             storage?.get(app)?.let { usage ->
                 val total = usage.total?.let(::size) ?: "未能完整统计"
                 card.addView(action("占用 $total · 查看明细") {
                     storageDetails(app, storage, files[info.id]?.bytes)
                 }, row(4))
             }
-            card.addView(action("下次启动时打开", true) { selectApp(AppOperation.OPEN) }, row(10))
+            card.addView(action("立即启动并打开", true) { selectApp(AppOperation.OPEN, true) }, row(10))
+            card.addView(action("下次启动时打开") { selectApp(AppOperation.OPEN) }, row(10))
             card.addView(action("添加到 Android 桌面") {
                 runCatching { AppShortcut.pin(this, app, artwork) }
                     .onSuccess { message(it) }
@@ -793,11 +863,23 @@ class IpaActivity : Activity() {
         }
     }
 
-    private fun refresh(after: () -> Unit = {}) {
+    private fun addIcon(line: LinearLayout, artwork: Bitmap) {
+        line.addView(ImageView(this).apply {
+            setImageBitmap(artwork)
+            background = GradientDrawable().apply {
+                setColor(Color.TRANSPARENT)
+                cornerRadius = dp(9).toFloat()
+            }
+            clipToOutline = true
+        }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(10) })
+    }
+
+    private fun refresh(after: (Set<IpaLibrary.Item>) -> Unit = {}) {
+        val icons = IpaArtwork()
         runJob(null, false, { request ->
             val preflight = WindowCatalog.preflight(this)
             val saved = if (preflight != null) QemuLauncher(this).savedUserspaceApps() else emptyList()
-            val checks = store.items().associateWith { preflight?.check(it, request) }
+            val checks = store.items(icons).associateWith { preflight?.check(it, request) }
             Triple(checks, preflight?.apps.orEmpty(), saved)
         }) { (checks, catalog, saved) ->
             val files = checks.keys
@@ -808,7 +890,7 @@ class IpaActivity : Activity() {
             items.removeAllViews()
             if (allowTransfer) {
                 val candidates = files.filter { file ->
-                    file.info?.let { it.unsupportedPlatform == null && !it.id.startsWith("com.apple.", true) } == true
+                    file.info?.let(::canInstall) == true
                 }
                 if (candidates.size >= 2) items.addView(action("批量安装或更新") { chooseBatch(candidates) }, row(10))
             }
@@ -820,6 +902,7 @@ class IpaActivity : Activity() {
                     setPadding(dp(16), dp(14), dp(16), dp(10))
                 }
                 val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                if (info != null) icons[file.file]?.let { addIcon(line, it) }
                 val name = info?.name ?: "文件损坏"
                 line.addView(label(name, 18f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
                 line.addView(action("删除") {
@@ -852,10 +935,8 @@ class IpaActivity : Activity() {
                                 .setPositiveButton("核对并运行") { _, _ -> select(file, userspace = true) })
                         }, row(12))
                     }
-                    card.addView(action("下次启动时安装", window == null) {
-                        runJob("正在核对已安装应用版本…", true, { request ->
-                            QemuLauncher(this).installedApps { request.cancelled }
-                        }) { confirmInstall(file, it) }
+                    if (canInstall(info)) card.addView(action("安装或更新", window == null) {
+                        reviewInstall(file)
                     }, row(12))
                 }
                 if (allowTransfer && info != null) {
@@ -880,7 +961,7 @@ class IpaActivity : Activity() {
                     }, row(8))
                 }
             }
-            after()
+            after(files)
         }
     }
 
@@ -951,7 +1032,7 @@ class IpaActivity : Activity() {
     private fun description(info: IpaInfo?, bytes: Long) = listOfNotNull(
         info?.versionText, info?.minimumOS?.takeIf { info.unsupportedPlatform == null }?.let { "iOS $it+" }, size(bytes),
         info?.libraryCount?.takeIf { it > 0 }?.let { "已检查 $it 个依赖库" },
-        "需要 Metal".takeIf { info?.requiresMetal == true }).joinToString("  ·  ")
+        info?.metalLabel).joinToString("  ·  ")
 
     private fun size(bytes: Long) = Formatter.formatFileSize(this, bytes)
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

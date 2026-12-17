@@ -75,11 +75,13 @@ internal class AppInventory(val image: String, val apps: List<SavedApp>, val sto
     }
 }
 
-internal class InstallBatch(selected: List<IpaSelection>) : AppAction {
+internal class InstallBatch(selected: List<IpaSelection>, val openIndex: Int? = null) : AppAction {
     val items = selected.toList()
+    val openTarget get() = openIndex?.let { items[it] }
 
     init {
         require(items.size in 2..LIMIT) { "一次可批量安装 2 到 $LIMIT 个应用。" }
+        require(openIndex == null || openIndex in items.indices) { "请选择批次中的一个应用。" }
         require(items.map { it.id.lowercase() }.distinct().size == items.size) { "应用标识符重复。" }
         require(items.all { it.install && !it.openAfterInstall && it.plan != null &&
             !it.id.startsWith("com.apple.", ignoreCase = true) }) { "批量安装只接受已确认的用户应用。" }

@@ -18,6 +18,8 @@ internal class IpaDependencies(private val zip: ZipFile, private val app: String
     fun inspect(info: IpaInfo, executable: ZipEntry): IpaInfo {
         val main = read(executable, false)
         if (main.unsupportedPlatform != null) return info.copy(unsupportedPlatform = main.unsupportedPlatform)
+        var metal = info.prefersMetal || main.metalLinked
+        var encrypted = main.encrypted
         var minimum = info.minimumOS
         var source: String? = null
         if (main.minimum != null && (compareVersions(main.minimum, minimum) ?: 1) > 0) minimum = main.minimum
@@ -28,6 +30,8 @@ internal class IpaDependencies(private val zip: ZipFile, private val app: String
                 val link = pending.removeFirst()
                 val (path, image) = resolve(link) ?: continue
                 loaded.add(path)
+                metal = metal || image.metalLinked
+                encrypted = encrypted || image.encrypted
                 if (image.minimum != null && (compareVersions(image.minimum, minimum) ?: 1) > 0) {
                     minimum = image.minimum
                     source = label(path)
@@ -37,7 +41,8 @@ internal class IpaDependencies(private val zip: ZipFile, private val app: String
         } catch (_: LimitReached) {
             if (issue == null) issue = "依赖项过多，未能检查全部内嵌库。"
         }
-        return info.copy(minimumOS = minimum, minimumLibrary = source, libraryCount = loaded.size, libraryIssue = issue)
+        return info.copy(minimumOS = minimum, minimumLibrary = source, libraryCount = loaded.size, libraryIssue = issue,
+            prefersMetal = metal && !info.requiresMetal, encrypted = encrypted)
     }
 
     private fun read(entry: ZipEntry, library: Boolean) = zip.getInputStream(entry).buffered().use {

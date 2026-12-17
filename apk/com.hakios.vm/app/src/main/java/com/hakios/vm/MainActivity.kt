@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 internal fun Activity.showBootChoice(tcg: Boolean, normal: RenderMode, metalApp: String?, shortcut: IpaInfo? = null,
-                                     launch: (RenderMode, GuestCpu) -> Unit): AlertDialog {
+                                     suggested: Boolean = false, launch: (RenderMode, GuestCpu) -> Unit): AlertDialog {
     val metal = BuildConfig.METAL_BOARD
     val cpu = if (tcg) GuestCpu.TCG else GuestCpu.KVM
     val widgets = if (tcg && metal) CheckBox(this).apply {
@@ -42,7 +42,7 @@ internal fun Activity.showBootChoice(tcg: Boolean, normal: RenderMode, metalApp:
             append("${shortcut.id} · ${shortcut.versionText}\n桌面就绪后将请求打开该应用。\n\n")
         }
         if (metalApp != null) {
-            append("$metalApp 需要 Metal。")
+            append(if (suggested) "$metalApp 包含 Metal 着色器或链接了 Metal 框架。" else "$metalApp 需要 Metal。")
             append(if (metal) "建议选择「Metal 启动」。" else "当前版本不含 Metal 启动镜像，建议换用支持 Metal 的版本。")
             append("使用${normal.label}可能出现黑屏或闪退。\n\n")
         }
@@ -60,7 +60,7 @@ internal fun Activity.showBootChoice(tcg: Boolean, normal: RenderMode, metalApp:
     return AlertDialog.Builder(this)
         .setTitle(when {
             shortcut != null -> "启动 iOS 并打开「${shortcut.name}」？"
-            metalApp != null -> "应用需要 Metal"
+            metalApp != null -> if (suggested) "建议使用 Metal" else "应用需要 Metal"
             else -> "使用 TCG 模拟启动 iOS？"
         })
         .setMessage(details)
@@ -129,6 +129,7 @@ class MainActivity : Activity() {
     private val imageRequest = 101
     private val ipaRequest = 102
     private var ipaToSend: AppAction? = null
+    private var launchOnReturn: AppAction? = null
     private var shortcutCheck: InstallRequest? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -169,6 +170,7 @@ class MainActivity : Activity() {
         }
         setup.cancelIpa.setOnClickListener {
             ipaToSend = null
+            launchOnReturn = null
             setup.status("已取消本次操作。")
             updateControls()
         }
@@ -176,18 +178,7 @@ class MainActivity : Activity() {
         setup.install.setOnClickListener { selection?.let { install(it) } }
         setup.cancel.setOnClickListener { cancelInstall() }
         setup.forceSoftware.setOnCheckedChangeListener { _, _ -> updateControls() }
-        setup.start.setOnClickListener {
-            val state = readiness ?: return@setOnClickListener
-            val metalApp = ipaToSend?.metalAppId
-            if (state.useTcg || metalApp != null) {
-                val normal = state.renderMode(setup.forceSoftware.isChecked)
-                bootDialog = showBootChoice(state.useTcg, normal, metalApp) { selected, cpu ->
-                    if (!isDestroyed && !isFinishing && !running && !importing) {
-                        boot(true, mode = selected, cpu = cpu)
-                    }
-                }.apply { setOnDismissListener { bootDialog = null } }
-            } else boot(true)
-        }
+        setup.start.setOnClickListener { startIos() }
         setup.test.setOnClickListener { boot(false) }
         setup.compatibility.setOnClickListener { refreshReadiness(true) }
         setup.metalBoard.setOnClickListener { boot(true, mode = RenderMode.METAL) }
@@ -227,6 +218,23 @@ class MainActivity : Activity() {
         else if (!running && !importing) refreshReadiness()
     }
 
+    private fun startIos() {
+        val state = readiness ?: return
+        if (!started || isDestroyed || isFinishing || !setup.start.isEnabled || bootDialog != null) return
+        val pending = ipaToSend
+        val metalApp = pending?.metalAppId
+        if (!state.useTcg && metalApp == null) {
+            boot(true)
+            return
+        }
+        val normal = state.renderMode(setup.forceSoftware.isChecked)
+        bootDialog = showBootChoice(state.useTcg, normal, metalApp, suggested = pending?.metalSuggested == true) { mode, cpu ->
+            if (started && !isDestroyed && !isFinishing && !running && !importing && pending === ipaToSend) {
+                boot(true, mode = mode, cpu = cpu)
+            }
+        }.apply { setOnDismissListener { bootDialog = null } }
+    }
+
     private fun openShortcut(id: String) {
         if (running || importing || checking || selection != null || bootDialog != null || ipaToSend != null) {
             val text = if (ipaToSend != null && !running) "已保留待办应用操作，请先完成或取消。" else "请先完成当前操作，再打开桌面快捷方式。"
@@ -262,7 +270,7 @@ class MainActivity : Activity() {
                     updateControls()
                     val action = app.request(AppOperation.OPEN)
                     val normal = state.renderMode(setup.forceSoftware.isChecked)
-                    bootDialog = showBootChoice(state.useTcg, normal, action.metalAppId, app.info) { mode, cpu ->
+                    bootDialog = showBootChoice(state.useTcg, normal, action.metalAppId, app.info, action.metalSuggested) { mode, cpu ->
                         if (started && !isDestroyed && !isFinishing && !running && !importing && ipaToSend == null) {
                             ipaToSend = action
                             boot(true, mode = mode, cpu = cpu)
@@ -295,6 +303,12 @@ class MainActivity : Activity() {
                         setup.status("兼容性自检失败 · ${it.message ?: it.javaClass.simpleName}", true)
                     }
                     updateControls()
+                    val action = launchOnReturn
+                    launchOnReturn = null
+                    if (action != null && action === ipaToSend && started && !isFinishing) {
+                        if (setup.start.isEnabled) startIos()
+                        else readiness?.iosIssue?.let { setup.status("启动条件未满足，已保留应用操作。$it", true) }
+                    }
                 }
             }
         }
@@ -328,20 +342,25 @@ class MainActivity : Activity() {
         super.onActivityResult(code, result, data)
         if (result != RESULT_OK || importing || running) return
         if (code == ipaRequest) {
+            launchOnReturn = null
             if (data?.hasExtra("batchCount") == true) {
                 val batch = data.installBatch() ?: return
                 ipaToSend = batch
-                setup.status("下次启动时将依次处理 ${batch.items.size} 个应用。全部成功后请保存并退出。")
+                if (data.getBooleanExtra("startNow", false)) launchOnReturn = batch
+                val open = batch.openTarget?.let { "全部安装后请求打开 ${it.id}。" }.orEmpty()
+                setup.status("下次启动时将依次处理 ${batch.items.size} 个应用。${open}请保存并退出。")
                 updateControls()
                 return
             }
             val id = data?.getStringExtra("ipaId") ?: return
             val requiresMetal = data.getBooleanExtra("requiresMetal", false)
+            val prefersMetal = data.getBooleanExtra("prefersMetal", false)
             val container = data.getStringExtra("appContainer")
             if (container != null) {
                 val operation = AppOperation.entries.singleOrNull { it.name == data.getStringExtra("appOperation") } ?: return
                 ipaToSend = SavedAppAction(id, data.getStringExtra("appImage") ?: return,
-                    data.getLongExtra("appGeneration", -1L), container, operation, requiresMetal)
+                    data.getLongExtra("appGeneration", -1L), container, operation, requiresMetal, prefersMetal)
+                if (operation == AppOperation.OPEN && data.getBooleanExtra("startNow", false)) launchOnReturn = ipaToSend
                 setup.status(if (operation == AppOperation.OPEN) "下次启动 iOS 后会自动请求打开该应用。"
                     else "下次启动时会卸载该应用及其数据。卸载后请保存并退出。")
                 updateControls()
@@ -356,7 +375,8 @@ class MainActivity : Activity() {
             val bytes = data.getLongExtra("installBytes", 0L).takeIf { it > 0 }
             val open = bytes != null && data.getBooleanExtra("openAfterInstall", false)
             val plan = if (bytes != null) data.installPlan() ?: return else null
-            ipaToSend = IpaSelection(id, digest, bytes, open, plan, requiresMetal)
+            ipaToSend = IpaSelection(id, digest, bytes, open, plan, requiresMetal, prefersMetal)
+            if (open && data.getBooleanExtra("startNow", false)) launchOnReturn = ipaToSend
             setup.status(when {
                 plan != null -> {
                     val next = if (open) "，并在 iOS 桌面就绪后请求打开" else ""
@@ -504,6 +524,11 @@ class MainActivity : Activity() {
                     pendingFrame.set(frame)
                     if (frameScheduled.compareAndSet(false, true)) display.postOnAnimation(renderFrame)
                 }, onScanout, decision, ipa, recovery, cpu)
+            } catch (failure: MetalStartFailure) {
+                Log.w("HakiOSMetal", "Vulkan host did not start", failure)
+                finishRun(failure.message ?: "Metal 初始化失败。", recovery = recovery, cpu = cpu,
+                    unavailable = mode == RenderMode.METAL && ios)
+                return@execute
             } catch (loss: MetalSessionLost) {
                 Log.w("HakiOSMetal", "Metal session interrupted", loss)
                 finishRun("Metal 连接中断，iOS 已停止。未保存的更改可能丢失。", recovery = loss, cpu = cpu)
@@ -601,10 +626,11 @@ class MainActivity : Activity() {
     }
 
     private fun finishRun(result: String, legacyImage: String? = null, mode: RenderMode? = null,
-                          recovery: MetalSessionLost? = null, cpu: GuestCpu = GuestCpu.KVM) {
+                          recovery: MetalSessionLost? = null, cpu: GuestCpu = GuestCpu.KVM,
+                          unavailable: Boolean = false) {
         runOnUiThread {
             if (!isDestroyed) {
-                if (showingIos && legacyImage == null) ipaToSend = null
+                if (showingIos && legacyImage == null && !unavailable) ipaToSend = null
                 running = false
                 showingIos = false
                 guest.leave()
@@ -614,8 +640,30 @@ class MainActivity : Activity() {
                 panelDisplay = null
                 gpuDisplay?.attach(null)
                 display.setImageDrawable(null)
-                setup.status(result, recovery != null)
-                if (recovery != null && !isFinishing) {
+                setup.status(result, recovery != null || unavailable)
+                if (unavailable && !isFinishing) {
+                    updateControls()
+                    val normal = if (cpu.emulated) RenderMode.SOFTWARE else
+                        readiness?.renderMode(setup.forceSoftware.isChecked) ?: RenderMode.SOFTWARE
+                    val retained = ipaToSend
+                    val fallback = if (normal == RenderMode.GPU) "普通启动" else "软件启动"
+                    val details = buildString {
+                        append("$result\n\niOS 尚未启动。")
+                        if (retained != null) append("已保留待办应用操作，继续启动时将重新核对存档和应用包。")
+                        if (retained?.opensMetalApp == true) append("该应用使用 Metal，其他模式可能无法正常显示。")
+                        if (recovery != null) append("继续将使用最近一次有效存档，不会重试之前的应用操作。")
+                    }
+                    bootDialog = AlertDialog.Builder(this)
+                        .setTitle("无法启动 Metal")
+                        .setMessage(details)
+                        .setPositiveButton(fallback) { _, _ ->
+                            if (started && !isDestroyed && !isFinishing && !running && !importing && ipaToSend === retained)
+                                boot(true, mode = normal, recovery = recovery, cpu = cpu.forRenderer(normal))
+                        }
+                        .setNegativeButton("返回", null)
+                        .setOnDismissListener { bootDialog = null }
+                        .show()
+                } else if (recovery != null && !isFinishing) {
                     updateControls()
                     val normal = if (cpu.emulated) RenderMode.SOFTWARE else
                         readiness?.renderMode(setup.forceSoftware.isChecked) ?: RenderMode.SOFTWARE
@@ -650,6 +698,7 @@ class MainActivity : Activity() {
         shortcutCheck?.cancel()
         userspacePanel?.close()
         started = false
+        launchOnReturn = null
         panelDisplay?.pause()
         gpuDisplay?.onPause()
         if (running && showingIos) {
