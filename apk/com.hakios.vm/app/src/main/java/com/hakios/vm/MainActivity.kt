@@ -238,10 +238,16 @@ class MainActivity : Activity() {
     }
 
     private fun openShortcut(id: String) {
+        val active = userspacePanel?.app
+        if (active != null && !active.sample && AppShortcut.key(active) == id) return
         if (running || importing || checking || selection != null || bootDialog != null || ipaToSend != null) {
             val text = if (ipaToSend != null && !running) "已保留待办应用操作，请先完成或取消。" else "请先完成当前操作，再打开桌面快捷方式。"
             Toast.makeText(this, text, Toast.LENGTH_LONG).show()
             if (!running && !importing && !checking) refreshReadiness()
+            return
+        }
+        if (AppShortcut.isUserspace(id)) {
+            chooseUserspaceApp(id)
             return
         }
         val request = InstallRequest()
@@ -562,7 +568,22 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun chooseUserspaceApp() {
+    private fun confirmUserspace(app: WindowApp) {
+        if (app.sample) {
+            runUserspace(app)
+            return
+        }
+        bootDialog = AlertDialog.Builder(this)
+            .setTitle("运行已登记的开发应用？")
+            .setMessage(app.trustMessage)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("核对并运行") { _, _ ->
+                if (started && !checking && !isFinishing && !isDestroyed)
+                    runUserspace(app, IpaSelection(app.bundle, requireNotNull(app.digest)))
+            }.show().apply { setOnDismissListener { if (bootDialog === this) bootDialog = null } }
+    }
+
+    private fun chooseUserspaceApp(shortcut: String? = null) {
         if (checking || !started) return
         val scan = InstallRequest()
         userspaceScan = scan
@@ -570,7 +591,11 @@ class MainActivity : Activity() {
         updateControls()
         setup.status("正在核对无 KVM 应用包…")
         executor.execute {
-            val result = runCatching { WindowCatalog.available(applicationContext, scan) }
+            val result = runCatching {
+                val state = if (shortcut != null) launcher.readiness() else null
+                val apps = WindowCatalog.available(applicationContext, scan, shortcut)
+                state to apps
+            }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 userspaceScan = null
@@ -580,8 +605,20 @@ class MainActivity : Activity() {
                     setup.status("已取消应用包核对。")
                     return@runOnUiThread
                 }
-                val apps = result.getOrElse {
+                val (state, apps) = result.getOrElse {
                     setup.status("无法读取应用清单 · ${it.message.orEmpty()}", true)
+                    return@runOnUiThread
+                }
+                if (shortcut != null) {
+                    readiness = state
+                    updateControls()
+                    val match = apps.singleOrNull()
+                    if (match == null) setup.status("快捷方式对应的无 KVM 版本已删除或变更，请重新添加。", true)
+                    else if (state?.imageBytes == null) setup.status("请先导入对应的系统镜像。", true)
+                    else {
+                        setup.status("")
+                        confirmUserspace(match)
+                    }
                     return@runOnUiThread
                 }
                 val count = apps.count { !it.sample }
@@ -590,15 +627,7 @@ class MainActivity : Activity() {
                 AlertDialog.Builder(this)
                     .setTitle("选择无 KVM 应用")
                     .setItems(apps.map { "${it.title} · ${it.label}" }.toTypedArray()) { _, index ->
-                        val app = apps[index]
-                        if (app.sample) runUserspace(app)
-                        else AlertDialog.Builder(this)
-                            .setTitle("运行已登记的开发应用？")
-                            .setMessage(app.trustMessage)
-                            .setNegativeButton("取消", null)
-                            .setPositiveButton("核对并运行") { _, _ ->
-                                runUserspace(app, IpaSelection(app.bundle, requireNotNull(app.digest)))
-                            }.show()
+                        confirmUserspace(apps[index])
                     }
                     .setNegativeButton("取消", null)
                     .show()

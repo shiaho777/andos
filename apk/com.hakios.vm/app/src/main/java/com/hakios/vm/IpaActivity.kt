@@ -123,7 +123,9 @@ class IpaActivity : Activity() {
     private lateinit var cancel: Button
     private lateinit var meter: ProgressBar
     private var job: InstallRequest? = null
-    private var export: DocumentExport? = null
+    private var export: PreparedExport? = null
+    private data class Home(val bundle: String, val name: String)
+    private var homeTarget: Home? = null
     private var documentTarget: SavedApp? = null
     private var review: IpaLibrary.Import? = null
     private var dialog: AlertDialog? = null
@@ -201,6 +203,16 @@ class IpaActivity : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
+        if (code == 6) {
+            val home = homeTarget
+            homeTarget = null
+            if (result != RESULT_OK) return
+            val uri = data?.data
+            if (uri?.scheme != "content" || home == null || job != null) {
+                message("恢复已中断，请重新选择应用和备份。", true)
+            } else homePassword(home, uri)
+            return
+        }
         if (code == 3 || code == 5) {
             val app = documentTarget
             documentTarget = null
@@ -232,8 +244,8 @@ class IpaActivity : Activity() {
                     }
                 }
             }, cancelledText = "已取消导出，目标${target}可能不完整。") {
-                message(if (code == 4) "已加密备份「${prepared.app.info.name}」的 ${prepared.count} 个文件。"
-                    else "已导出「${prepared.app.info.name}」的 ${prepared.count} 个文档。")
+                message(if (code == 4) "已加密备份「${prepared.title}」的 ${prepared.count} 个文件。"
+                    else "已导出「${prepared.title}」的 ${prepared.count} 个文档。")
             }
             return
         }
@@ -508,8 +520,7 @@ class IpaActivity : Activity() {
             .setPositiveButton("创建备份") { _, _ -> backupPassword(app, null) })
     }
 
-    private fun backupPassword(app: SavedApp, uri: Uri?) {
-        val creating = uri == null
+    private fun askPassword(name: String, creating: Boolean, proceed: (CharArray) -> Unit) {
         val fields = column().apply { setPadding(dp(24), dp(4), dp(24), dp(4)) }
         fun field(text: String) = EditText(this).apply {
             hint = text
@@ -523,7 +534,7 @@ class IpaActivity : Activity() {
         val confirm = if (creating) field("再次输入密码") else null
         val prompt = AlertDialog.Builder(this)
             .setTitle(if (creating) "设置备份密码" else "解锁应用备份")
-            .setMessage(if (creating) "请妥善保管密码。忘记密码将无法恢复「${app.info.name}」的备份。"
+            .setMessage(if (creating) "请妥善保管密码。忘记密码将无法恢复「$name」的备份。"
                 else "请只恢复自己创建并信任的备份。核对内容后再确认替换。")
             .setView(fields)
             .setNegativeButton("取消", null)
@@ -543,36 +554,100 @@ class IpaActivity : Activity() {
                 val password = CharArray(first.length())
                 first.text.getChars(0, password.size, password, 0)
                 prompt.dismiss()
-                if (uri == null) {
-                    runJob("正在核对并加密应用数据…", true, { request ->
-                        try {
-                            QemuLauncher(this).exportBackup(app, password, request)
-                        } finally {
-                            password.fill('\u0000')
-                        }
-                    }) { prepared ->
-                        export = prepared
-                        try {
-                            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
-                                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
-                                .putExtra(Intent.EXTRA_TITLE, "${app.info.id}-${app.generation}.hkbackup"), 4)
-                        } catch (_: ActivityNotFoundException) {
-                            prepared.close()
-                            export = null
-                            message("没有找到系统文件选择器。", true)
-                        }
-                    }
-                } else {
-                    runJob("正在解密并核对应用备份…", true, { request ->
-                        try {
-                            QemuLauncher(this).inspectBackup(app, uri, password, request)
-                        } finally {
-                            password.fill('\u0000')
-                        }
-                    }) { confirmBackup(it) }
-                }
+                proceed(password)
             }
         }
+    }
+
+    private fun saveBackup(prepared: PreparedExport, name: String) {
+        export = prepared
+        try {
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+                .putExtra(Intent.EXTRA_TITLE, name), 4)
+        } catch (_: ActivityNotFoundException) {
+            prepared.close()
+            export = null
+            message("没有找到系统文件选择器。", true)
+        }
+    }
+
+    private fun backupPassword(app: SavedApp, uri: Uri?) {
+        askPassword(app.info.name, uri == null) { password ->
+            if (uri == null) {
+                runJob("正在核对并加密应用数据…", true, { request ->
+                    try {
+                        QemuLauncher(this).exportBackup(app, password, request)
+                    } finally {
+                        password.fill('\u0000')
+                    }
+                }) { saveBackup(it, "${app.info.id}-${app.generation}.hkbackup") }
+            } else {
+                runJob("正在解密并核对应用备份…", true, { request ->
+                    try {
+                        QemuLauncher(this).inspectBackup(app, uri, password, request)
+                    } finally {
+                        password.fill('\u0000')
+                    }
+                }) { confirmBackup(it) }
+            }
+        }
+    }
+
+    private fun chooseHomeBackup(home: Home) {
+        try {
+            homeTarget = home
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 6)
+        } catch (_: ActivityNotFoundException) {
+            homeTarget = null
+            message("没有找到系统文件选择器。", true)
+        }
+    }
+
+    private fun homePassword(home: Home, uri: Uri?) {
+        askPassword(home.name, uri == null) { password ->
+            if (uri == null) {
+                runJob("正在加密无 KVM 应用数据…", true, { request ->
+                    try {
+                        QemuLauncher(this).exportHome(home.bundle, home.name, password, request)
+                    } finally {
+                        password.fill('\u0000')
+                    }
+                }) { saveBackup(it, "${home.bundle}-userspace.hkbackup") }
+            } else {
+                runJob("正在解密并核对无 KVM 备份…", true, { request ->
+                    try {
+                        QemuLauncher(this).inspectHome(home.bundle, uri, password, request)
+                    } finally {
+                        password.fill('\u0000')
+                    }
+                }) { confirmHome(home, it) }
+            }
+        }
+    }
+
+    private fun confirmHome(home: Home, backup: UserspaceBackup) {
+        val created = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(backup.created))
+        var saving = false
+        dialog = AlertDialog.Builder(this).setTitle("替换无 KVM 应用数据？")
+            .setMessage("${home.name}\n${home.bundle}\n$created\n\n备份包含 ${backup.count} 个文件（${size(backup.bytes)}）。" +
+                "当前主目录中的 ${backup.replaced} 个持久文件（${size(backup.replacedBytes)}）将被替换，缓存和临时文件将清空。" +
+                "请确认应用来源可信，且当前版本可以读取此备份。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("替换并恢复") { _, _ ->
+                saving = true
+                runJob("正在恢复无 KVM 应用数据…", true, { request ->
+                    backup.use { QemuLauncher(this).restoreHome(it, request) }
+                }) {
+                    message("已恢复「${home.name}」的 ${backup.count} 个文件。")
+                    refresh()
+                }
+            }
+            .setOnDismissListener {
+                if (!saving) backup.close()
+                if (dialog === it) dialog = null
+            }.show()
     }
 
     private fun confirmBackup(backup: AppBackup) {
@@ -874,14 +949,30 @@ class IpaActivity : Activity() {
         }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(10) })
     }
 
+    private fun clearRuntimeCache(home: Home?, bytes: Long) {
+        val title = home?.let { "清除「${it.name}」的缓存？" } ?: "清除无 KVM 系统库缓存？"
+        val description = if (home == null) "下次启动时将从系统镜像重新准备系统库和字体。"
+            else "仅清空 Library/Caches 和 tmp，保留文档、偏好设置和 IPA。"
+        show(AlertDialog.Builder(this).setTitle(title)
+            .setMessage("缓存大小为 ${size(bytes)}。$description")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("清除缓存") { _, _ ->
+                runJob("正在清除缓存…", false, { QemuLauncher(this).clearUserspaceCache(home?.bundle) }) {
+                    message("已清除缓存。")
+                    refresh()
+                }
+            })
+    }
+
     private fun refresh(after: (Set<IpaLibrary.Item>) -> Unit = {}) {
         val icons = IpaArtwork()
         runJob(null, false, { request ->
             val preflight = WindowCatalog.preflight(this)
-            val saved = if (preflight != null) QemuLauncher(this).savedUserspaceApps() else emptyList()
+            val inventory = if (preflight != null) QemuLauncher(this).userspaceInventory(request) else null
             val checks = store.items(icons).associateWith { preflight?.check(it, request) }
-            Triple(checks, preflight?.apps.orEmpty(), saved)
-        }) { (checks, catalog, saved) ->
+            Triple(checks, preflight?.apps.orEmpty(), inventory)
+        }) { (checks, catalog, inventory) ->
+            val saved = inventory?.homes.orEmpty()
             val files = checks.keys
             showingInstalled = false
             switchList.text = "查看 iOS 已安装应用"
@@ -935,6 +1026,18 @@ class IpaActivity : Activity() {
                                 .setPositiveButton("核对并运行") { _, _ -> select(file, userspace = true) })
                         }, row(12))
                     }
+                    if (window != null && !window.sample) {
+                        card.addView(action("添加无 KVM 桌面快捷方式") {
+                            runCatching { AppShortcut.pin(this, window, icons[file.file]) }
+                                .onSuccess { message(it) }
+                                .onFailure { message(it.message ?: "无法添加快捷方式。", true) }
+                        }, row(6))
+                    }
+                    if (inventory != null && window != null && !window.sample && window.bundle !in saved) {
+                        card.addView(action("从无 KVM 备份恢复") {
+                            chooseHomeBackup(Home(window.bundle, window.title))
+                        }, row(6))
+                    }
                     if (canInstall(info)) card.addView(action("安装或更新", window == null) {
                         reviewInstall(file)
                     }, row(12))
@@ -944,10 +1047,30 @@ class IpaActivity : Activity() {
                 }
                 items.addView(card, row(10))
             }
+            if (inventory == null && catalog.isNotEmpty()) {
+                items.addView(label("无 KVM 应用正在使用数据目录。退出后可管理备份和缓存。", 14f, muted), row(14))
+            }
+            if (inventory != null && inventory.libraries > 0) {
+                items.addView(action("清除无 KVM 系统库缓存 · ${size(inventory.libraries)}") {
+                    clearRuntimeCache(null, inventory.libraries)
+                }, row(16))
+            }
             if (saved.isNotEmpty()) {
                 items.addView(label("无 KVM 应用数据", 16f, Color.WHITE, true), row(18))
-                for (bundle in saved) {
+                for ((bundle, usage) in saved) {
                     val name = catalog.find { it.bundle == bundle }?.title ?: bundle
+                    val home = Home(bundle, name)
+                    items.addView(label("$name · 数据 ${size(usage.data)} · 缓存 ${size(usage.cache)}", 14f, primary), row(12))
+                    if (usage.cache > 0) items.addView(action("清除「$name」的缓存") {
+                        clearRuntimeCache(home, usage.cache)
+                    }, row(6))
+                    items.addView(action("备份与恢复「$name」") {
+                        show(AlertDialog.Builder(this).setTitle("无 KVM 应用数据")
+                            .setMessage("$name\n$bundle\n\n备份包含主目录中的文档和设置，不含缓存、临时文件、IPA 或虚拟机存档。恢复时须匹配应用标识。")
+                            .setNegativeButton("取消", null)
+                            .setNeutralButton("从文件恢复") { _, _ -> chooseHomeBackup(home) }
+                            .setPositiveButton("创建备份") { _, _ -> homePassword(home, null) })
+                    }, row(8))
                     items.addView(action("清除「$name」的数据") {
                         show(AlertDialog.Builder(this).setTitle("清除无 KVM 应用数据？")
                             .setMessage("$name\n$bundle\n\n将永久删除这个应用在无 KVM 模式下保存的数据。IPA 和虚拟机数据会保留。")

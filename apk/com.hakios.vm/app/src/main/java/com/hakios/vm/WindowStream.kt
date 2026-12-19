@@ -6,8 +6,8 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-internal class WindowStream(file: File, private val app: WindowApp) : AutoCloseable {
-    private val header = ByteBuffer.allocateDirect(32).order(ByteOrder.LITTLE_ENDIAN)
+internal class WindowStream(file: File, private val app: WindowApp, private val extended: Boolean = false) : AutoCloseable {
+    private val header = ByteBuffer.allocateDirect(if (extended) 48 else 32).order(ByteOrder.LITTLE_ENDIAN)
     private val pixels = ByteBuffer.allocateDirect(app.width * app.height * 4)
     private val offset = header.capacity() + pixels.capacity().toLong()
     private val length = offset + WindowEdit.MAX_BYTES
@@ -15,6 +15,8 @@ internal class WindowStream(file: File, private val app: WindowApp) : AutoClosea
         private set
     private val source = RandomAccessFile(file, "rw")
     var sequence = 0
+        private set
+    var animating = false
         private set
     var exitRequested = false
         private set
@@ -44,7 +46,7 @@ internal class WindowStream(file: File, private val app: WindowApp) : AutoClosea
         if (header.getInt(0) == sequence) return null
         read(header, 0)
         val next = header.int
-        check(next == sequence + 1 && header.int == 0x484b5731 && header.int == app.width &&
+        check(next == sequence + 1 && header.int == (if (extended) 0x484b5732 else 0x484b5731) && header.int == app.width &&
             header.int == app.height && header.int == app.width * 4 && source.length() == length) {
             "UIKit 帧缓冲格式、尺寸或序号有误。"
         }
@@ -53,7 +55,8 @@ internal class WindowStream(file: File, private val app: WindowApp) : AutoClosea
         val session = header.int
         val status = header.int
         exitRequested = status < 0
-        val metadata = status and Int.MAX_VALUE
+        animating = extended && (status and (1 shl 25)) != 0
+        val metadata = status and (if (extended) 0x7dffffff else Int.MAX_VALUE)
         val size = metadata and 0xffff
         val multiline = metadata and 0x10000 != 0
         val keyboard = (metadata ushr 17) and 15
@@ -62,15 +65,32 @@ internal class WindowStream(file: File, private val app: WindowApp) : AutoClosea
             (session != 0 || metadata == 0)) {
             "UIKit 输入框数据无效。"
         }
+        val start = if (extended) header.int else -1
+        val end = if (extended) header.int else -1
+        val changed = revision != version
+        val first = if (extended) header.int else 0
+        val rows = if (extended) header.int else if (changed) app.height else 0
+        check(first in 0 until app.height && rows in 0..app.height - first && changed == (rows > 0) &&
+            (sequence != 0 || rows == app.height)) { "UIKit 画面更新范围无效。" }
+        if (extended && session == 0) check(start == 0 && end == 0)
         field = if (session == 0) null else {
             val bytes = ByteBuffer.allocate(size)
             read(bytes, offset)
             val value = bytes.array().decodeToString(throwOnInvalidSequence = true)
             check(WindowEdit.valid(value, multiline)) { "UIKit 输入框内容无效。" }
-            WindowField(session, value, multiline, keyboard, action)
+            if (extended) {
+                check(start in 0..value.length && end in start..value.length &&
+                    WindowEdit.boundary(value, start) && WindowEdit.boundary(value, end)) { "UIKit 文本选区无效。" }
+                WindowField(session, value, multiline, keyboard, action, start, end)
+            } else WindowField(session, value, multiline, keyboard, action)
         }
-        val changed = revision != version
-        if (changed) read(pixels, header.capacity().toLong())
+        if (changed) {
+            val stride = app.width * 4
+            val part = pixels.duplicate()
+            part.position(first * stride)
+            part.limit((first + rows) * stride)
+            read(part.slice(), header.capacity().toLong() + first * stride)
+        }
         sequence = next
         revision = version
         return changed
@@ -97,10 +117,11 @@ internal class WindowPacer(start: Long) {
         return (nextFrame - now).coerceIn(0, remaining)
     }
 
-    fun requested(at: Long, input: Boolean, changed: Boolean) {
+    fun requested(at: Long, input: Boolean, changed: Boolean, animating: Boolean = false) {
         if (input) lastInput = at
-        unchanged = if (input || changed) 0 else unchanged + 1
+        unchanged = if (input || changed || animating) 0 else unchanged + 1
         nextFrame = at + when {
+            animating -> 16L
             unchanged < 6 -> 33L
             unchanged < 20 -> 100L
             else -> 250L

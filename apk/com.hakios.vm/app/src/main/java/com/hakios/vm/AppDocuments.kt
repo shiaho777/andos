@@ -7,8 +7,11 @@ import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-internal class DocumentExport(val app: SavedApp, val count: Int, val bytes: Long,
-                              private val input: FileInputStream) : Closeable {
+internal class DocumentExport(val app: SavedApp, count: Int, bytes: Long, input: FileInputStream) :
+    PreparedExport(app.info.name, count, bytes, input)
+
+internal open class PreparedExport(val title: String, val count: Int, val bytes: Long,
+                                   private val input: FileInputStream) : Closeable {
     fun writeTo(output: OutputStream, request: InstallRequest) {
         val buffer = ByteArray(65536)
         while (true) {

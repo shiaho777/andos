@@ -98,7 +98,7 @@ internal class WindowFrames(private val app: WindowApp, private val process: Pro
                 check(input == WindowState.BACK) { "意外的 UIKit 退出请求。" }
                 break
             }
-            pacer.requested(at, input != null, changed)
+            pacer.requested(at, input != null, changed, stream.animating)
             if (changed && verifyMotion) hashes.add(checksum())
             if (suspended) continue
             if (input == WindowState.FOREGROUND || changed || previous != stream.field ||

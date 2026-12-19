@@ -35,13 +35,16 @@ internal object UserspaceRuntime {
         val storage = UserspaceStorage(context.noBackupFilesDir)
         val persistent = imported?.takeIf { panel != null && !it.sample }
         val index = context.assets.open("userspace/index.json").bufferedReader().use { JSONObject(it.readText()) }
-        check(index.optString("windowFormat") == "rgba-v2" && index.optString("windowInput") == "input-v4" &&
+        check(index.optString("windowFormat") == "rgba-v3" && index.optString("windowInput") == "input-v5" &&
             index.optString("windowDefaults") == "plist-v1") {
             "窗口运行库版本过旧，请使用 tools/userspace/build.py 重新构建。"
         }
         progress("正在核对用户空间运行时与系统镜像…")
         val startup = panel?.startup ?: InstallRequest()
         val cancelled = { startup.cancelled }
+        check(kernel.inputStream().use { IpaTransfer.hash(it, cancelled).hex() } == index.getString("kernel")) {
+            "用户空间运行时与构建记录不匹配。"
+        }
         val image = SystemImage(disk, cancelled = cancelled)
         check(image.sha256 == index.getString("image")) { "与构建时的镜像不匹配，请使用相同的 system.apfs。" }
         val libraries = UserspaceLibraries(context.cacheDir.resolve("userspace-libraries"), index.getJSONArray("files"), cancelled)
@@ -109,7 +112,7 @@ internal object UserspaceRuntime {
                         execute(kernel, work, root, executable, argument, listOf("NSUserDefaults OK $argument"), app.viewport)
                     }
                 }
-                WindowStream(root.resolve("private/var/tmp/window.rgba"), app).use { stream ->
+                WindowStream(root.resolve("private/var/tmp/window.rgba"), app, extended = true).use { stream ->
                     execute(kernel, work, root, executable, request, expected, app.viewport) { process ->
                         WindowFrames(app, process, stream).run(panel, verifyMotion)
                         progress("正在退出 ${app.title}…")

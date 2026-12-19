@@ -44,7 +44,8 @@ def build_window(sdk, output):
         "-framework", "CoreFoundation", "-framework", "QuartzCore",
         "-install_name", "/Library/HakiOS/HakiOSWindow.dylib", HERE / "UIKitMain.m",
         HERE / "UIKitLifecycle.m", HERE / "UIKitControls.m", HERE / "UIKitEditor.m",
-        HERE / "UIKitScroll.m", HERE / "UIKitDefaults.m", "-o", output)
+        HERE / "UIKitScroll.m", HERE / "UIKitPointer.m", HERE / "UIKitDisplay.m",
+        HERE / "UIKitDefaults.m", "-o", output)
     run("codesign", "--force", "--sign", "-", "--timestamp=none", output)
     run("codesign", "--verify", "--strict", output)
 
@@ -249,8 +250,8 @@ def main():
         index = index_image(args.image)
         index["kernel"] = digest(kernel)
         index["window"] = digest(window)
-        index["windowFormat"] = "rgba-v2"
-        index["windowInput"] = "input-v4"
+        index["windowFormat"] = "rgba-v3"
+        index["windowInput"] = "input-v5"
         index["windowDefaults"] = "plist-v1"
         index["atlas"] = digest(assets / "Atlas.ipa")
         index["orbit"] = digest(assets / "Orbit.ipa")

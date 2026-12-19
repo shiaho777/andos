@@ -159,6 +159,11 @@ static BOOL responder(UIView *view, SEL command)
     return changed;
 }
 
+- (void)resign
+{
+    [self changeTo:nil submit:NO force:YES];
+}
+
 - (BOOL)focus:(UIView *)target
 {
     return [self changeTo:target submit:NO force:NO];
@@ -202,7 +207,7 @@ static BOOL responder(UIView *view, SEL command)
         id<UITextViewDelegate> delegate = view.delegate;
         if ([delegate respondsToSelector:@selector(textView:shouldChangeTextInRange:replacementText:)] &&
             ![delegate textView:view shouldChangeTextInRange:range replacementText:replacement]) return;
-        if (!editable(view) || _field != view) return;
+        if (!editable(view) || _field != view || ![valueOf(view) isEqual:old]) return;
         [view.textStorage replaceCharactersInRange:range withString:replacement];
         view.selectedRange = NSMakeRange(prefix + replacement.length, 0);
         [view scrollRangeToVisible:view.selectedRange];
@@ -214,10 +219,53 @@ static BOOL responder(UIView *view, SEL command)
     id<UITextFieldDelegate> delegate = field.delegate;
     if ([delegate respondsToSelector:@selector(textField:shouldChangeCharactersInRange:replacementString:)] &&
         ![delegate textField:field shouldChangeCharactersInRange:range replacementString:replacement]) return;
-    if (!editable(field) || _field != field) return;
+    if (!editable(field) || _field != field || ![valueOf(field) isEqual:old]) return;
     field.text = text;
     [field sendActionsForControlEvents:UIControlEventEditingChanged];
     [NSNotificationCenter.defaultCenter postNotificationName:UITextFieldTextDidChangeNotification object:field];
+}
+
+static BOOL boundary(NSString *value, NSUInteger position)
+{
+    return position == value.length || (position < value.length &&
+        !CFStringIsSurrogateLowCharacter([value characterAtIndex:position]));
+}
+
+- (NSRange)selection
+{
+    UIView<UITextInput> *field = (UIView<UITextInput> *)_field;
+    if (!field) return NSMakeRange(0, 0);
+    NSString *value = valueOf(field);
+    UITextRange *range = field.selectedTextRange;
+    if (range) {
+        NSInteger start = [field offsetFromPosition:field.beginningOfDocument toPosition:range.start];
+        NSInteger end = [field offsetFromPosition:field.beginningOfDocument toPosition:range.end];
+        if (start >= 0 && start <= end && boundary(value, start) && boundary(value, end))
+            return NSMakeRange(start, end - start);
+    }
+    return NSMakeRange(value.length, 0);
+}
+
+- (void)selectFrom:(NSUInteger)start to:(NSUInteger)end
+{
+    UIView<UITextInput> *field = (UIView<UITextInput> *)_field;
+    if (!field || NSEqualRanges(self.selection, NSMakeRange(start, end - start))) return;
+    UITextPosition *first = [field positionFromPosition:field.beginningOfDocument offset:start];
+    UITextPosition *last = [field positionFromPosition:field.beginningOfDocument offset:end];
+    if (!first || !last) return;
+    field.selectedTextRange = [field textRangeFromPosition:first toPosition:last];
+    if (multiline(field)) [(UITextView *)field scrollRangeToVisible:NSMakeRange(start, end - start)];
+}
+
+- (void)placeCaret:(CGPoint)point inWindow:(UIWindow *)window
+{
+    UIView<UITextInput> *field = (UIView<UITextInput> *)_field;
+    if (field.window != window || !editable(_field)) return;
+    CGPoint local = [field convertPoint:point fromView:window];
+    UITextPosition *position = [field closestPositionToPoint:local];
+    if (!position) return;
+    NSInteger index = [field offsetFromPosition:field.beginningOfDocument toPosition:position];
+    if (index >= 0 && boundary(valueOf(field), index)) [self selectFrom:index to:index];
 }
 
 - (BOOL)handle:(const char *)line
@@ -229,21 +277,23 @@ static BOOL responder(UIView *view, SEL command)
         if (session == _session && editable(_field)) [self submit];
         return YES;
     }
-    if (sscanf(line, "edit %u%n", &session, &offset) != 1 || offset <= 0 || line[offset] != ' ') return NO;
+    unsigned start = 0, end = 0;
+    BOOL selection = sscanf(line, "input %u %u %u%n", &session, &start, &end, &offset) == 3;
+    if (!selection && sscanf(line, "edit %u%n", &session, &offset) != 1) return NO;
+    if (offset <= 0 || line[offset] != ' ') return NO;
     if (session != _session || !editable(_field)) return YES;
     const char *value = line + offset + 1;
     size_t size = strcspn(value, "\n");
     if (size > 4096 || value[size] != '\n') return NO;
-    if (size == 0) {
-        [self replace:@""];
-        return YES;
-    }
     NSData *encoded = [NSData dataWithBytes:value length:size];
-    NSData *data = [[NSData alloc] initWithBase64EncodedData:encoded options:0];
+    NSData *data = size ? [[NSData alloc] initWithBase64EncodedData:encoded options:0] : [NSData data];
     if (!data || data.length > HakiOSEditCapacity) return NO;
     NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     if (!text || !validText(text, multiline(_field))) return NO;
+    if (selection && (start > end || !boundary(text, start) || !boundary(text, end))) return NO;
     [self replace:text];
+    if (selection && session == _session && editable(_field) && [valueOf(_field) isEqual:text])
+        [self selectFrom:start to:end];
     return YES;
 }
 

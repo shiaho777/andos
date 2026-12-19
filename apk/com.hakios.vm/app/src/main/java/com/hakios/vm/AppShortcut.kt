@@ -26,6 +26,13 @@ internal object AppShortcut {
     private const val PREFIX = "ios-"
     private val valid = Regex("ios-[0-9a-f]{64}")
 
+    fun isUserspace(id: String) = id.matches(Regex("uikit-[0-9a-f]{64}"))
+
+    fun key(app: WindowApp): String {
+        val bytes = "${app.bundle}\u0000${requireNotNull(app.digest)}".toByteArray()
+        return "uikit-" + MessageDigest.getInstance("SHA-256").digest(bytes).hex()
+    }
+
     fun key(app: SavedApp): String {
         val bytes = "${app.image}\u0000${app.info.id}".toByteArray()
         return PREFIX + MessageDigest.getInstance("SHA-256").digest(bytes).hex()
@@ -41,12 +48,15 @@ internal object AppShortcut {
         return app
     }
 
-    internal fun iconBitmap(app: SavedApp, size: Int, artwork: Bitmap?): Bitmap {
+    internal fun iconBitmap(app: SavedApp, size: Int, artwork: Bitmap?) =
+        iconBitmap(app.info.id, app.info.name, size, artwork)
+
+    private fun iconBitmap(bundle: String, title: String, size: Int, artwork: Bitmap?): Bitmap {
         val side = size.coerceIn(108, 432)
         val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val span = side.toFloat()
-        val hue = Math.floorMod(app.info.id.hashCode(), 360).toFloat()
+        val hue = Math.floorMod(bundle.hashCode(), 360).toFloat()
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         paint.shader = LinearGradient(0f, 0f, span, span,
             Color.HSVToColor(floatArrayOf(hue, 0.66f, 0.84f)),
@@ -70,40 +80,51 @@ internal object AppShortcut {
         paint.typeface = Typeface.DEFAULT_BOLD
         paint.textAlign = Paint.Align.CENTER
         paint.textSize = span * 0.48f
-        val mark = app.info.name.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar() ?: 'H'
+        val mark = title.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar() ?: 'H'
         canvas.drawText(mark.toString(), span / 2, (span - paint.ascent() - paint.descent()) / 2, paint)
         return bitmap
     }
 
     fun describe(context: Context, app: SavedApp, size: Int, artwork: Bitmap? = null): ShortcutInfo {
         val label = app.info.name.trim().ifEmpty { app.info.id }
-        return ShortcutInfo.Builder(context, key(app))
-            .setActivity(ComponentName(context, MainActivity::class.java))
-            .setShortLabel(label)
-            .setLongLabel("在 iOS 中打开「$label」")
-            .setIcon(Icon.createWithAdaptiveBitmap(iconBitmap(app, size, artwork)))
-            .setIntent(Intent(context, AppShortcutActivity::class.java)
-                .setAction(Intent.ACTION_VIEW).putExtra(Intent.EXTRA_SHORTCUT_ID, key(app)))
-            .build()
+        return describe(context, key(app), label, "在 iOS 中打开「$label」", iconBitmap(app, size, artwork))
     }
 
-    fun pin(activity: Activity, app: SavedApp, artwork: Bitmap?): String {
+    private fun describe(context: Context, id: String, label: String, description: String, icon: Bitmap) =
+        ShortcutInfo.Builder(context, id)
+            .setActivity(ComponentName(context, MainActivity::class.java))
+            .setShortLabel(label)
+            .setLongLabel(description)
+            .setIcon(Icon.createWithAdaptiveBitmap(icon))
+            .setIntent(Intent(context, AppShortcutActivity::class.java)
+                .setAction(Intent.ACTION_VIEW).putExtra(Intent.EXTRA_SHORTCUT_ID, id))
+            .build()
+
+    fun pin(activity: Activity, app: SavedApp, artwork: Bitmap?) =
+        pin(activity, app.info.name) { size -> describe(activity, app, size, artwork) }
+
+    fun pin(activity: Activity, app: WindowApp, artwork: Bitmap?) = pin(activity, app.title) { size ->
+        val icon = iconBitmap(app.bundle, app.title, size, artwork)
+        describe(activity, key(app), app.title, "无 KVM · 打开「${app.title}」", icon)
+    }
+
+    private fun pin(activity: Activity, title: String, build: (Int) -> ShortcutInfo): String {
         val manager = activity.getSystemService(ShortcutManager::class.java)
         check(manager?.isRequestPinShortcutSupported == true) { "当前桌面不支持添加快捷方式。" }
-        val info = describe(activity, app, manager.iconMaxWidth, artwork)
+        val info = build(manager.iconMaxWidth)
         if (manager.pinnedShortcuts.any { it.id == info.id }) {
             check(manager.updateShortcuts(listOf(info))) { "快捷方式更新过于频繁，请稍后再试。" }
-            return "「${app.info.name}」已添加到桌面，已更新快捷方式。"
+            return "「$title」已添加到桌面，已更新快捷方式。"
         }
         check(manager.requestPinShortcut(info, null)) { "桌面未接受请求，请稍后再试。" }
-        return "请在 Android 桌面确认添加「${app.info.name}」。"
+        return "请在 Android 桌面确认添加「$title」。"
     }
 
     private var pending: String? = null
     private var expires = 0L
 
     fun enqueue(id: String) {
-        require(valid.matches(id))
+        require(valid.matches(id) || isUserspace(id))
         pending = id
         expires = SystemClock.elapsedRealtime() + 10000
     }
@@ -139,7 +160,7 @@ class AppShortcutActivity : Activity() {
             }
         } catch (_: RuntimeException) {
             AppShortcut.take()
-            Toast.makeText(this, "快捷方式不可用，请从已安装应用重新添加。", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "快捷方式不可用，请从应用列表重新添加。", Toast.LENGTH_LONG).show()
         } finally {
             finish()
         }

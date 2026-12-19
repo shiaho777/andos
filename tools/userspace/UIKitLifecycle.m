@@ -1,5 +1,7 @@
 #import "UIKitLifecycle.h"
+#import "UIKitDisplay.h"
 #import <objc/runtime.h>
+#import <QuartzCore/QuartzCore.h>
 
 @interface HakiOSSession : UISceneSession
 @property(nonatomic, strong) UISceneConfiguration *selected;
@@ -20,6 +22,8 @@
 - (NSSet *)URLContexts { return [NSSet set]; }
 - (NSSet *)userActivities { return [NSSet set]; }
 @end
+
+static __weak UIWindow *activeWindow;
 
 @interface HakiOSScene : UIWindowScene
 @property(nonatomic, strong) HakiOSSession *connection;
@@ -50,6 +54,7 @@
     UIWindow *visible = nil;
     for (UIWindow *window in self.windows) {
         if (window.hidden) continue;
+        if (window == activeWindow) return window;
         visible = window;
     }
     return visible;
@@ -146,6 +151,90 @@ static UIWindow *initialWindow(UIStoryboard *board, id<UIWindowSceneDelegate> ow
     UIApplication *_app;
     id<UIApplicationDelegate> _delegate;
     UIWindow *_initial;
+    NSPointerArray *_order;
+}
+
+- (void)windowChanged:(NSNotification *)note
+{
+    UIWindow *window = note.object;
+    if (![window isKindOfClass:UIWindow.class]) return;
+    BOOL hidden = [note.name isEqual:UIWindowDidBecomeHiddenNotification];
+    if (hidden && window == activeWindow) activeWindow = nil;
+    if ([note.name isEqual:UIWindowDidBecomeKeyNotification]) activeWindow = window;
+    for (NSUInteger i = 0; i < _order.count; i++) {
+        if ([_order pointerAtIndex:i] == (__bridge void *)window) {
+            [_order removePointerAtIndex:i];
+            break;
+        }
+    }
+    [_order compact];
+    if (!hidden) [_order addPointer:(__bridge void *)window];
+}
+
+- (NSArray<UIWindow *> *)visibleWindows
+{
+    NSMutableOrderedSet<UIWindow *> *windows = [NSMutableOrderedSet orderedSet];
+    UIWindow *base = self.window;
+    if (base) [windows addObject:base];
+    for (UIWindow *window in scene.windows) {
+        if (window != base && ![_order.allObjects containsObject:window]) [windows addObject:window];
+    }
+    for (UIWindow *window in _order.allObjects) {
+        [windows removeObject:window];
+        [windows addObject:window];
+    }
+    NSMutableArray<UIWindow *> *result = [NSMutableArray array];
+    for (UIWindow *window in windows) {
+        if (window.hidden || window.alpha <= 0.01 || CGRectIsEmpty(window.bounds)) continue;
+        if (window != base && !window.rootViewController && ![scene.windows containsObject:window]) continue;
+        NSUInteger index = result.count;
+        while (index && result[index - 1].windowLevel > window.windowLevel) index--;
+        [result insertObject:window atIndex:index];
+    }
+    return result;
+}
+
+static CGAffineTransform windowTransform(UIWindow *window)
+{
+    CALayer *layer = window.layer;
+    CGPoint anchor = layer.anchorPoint;
+    CGRect bounds = layer.bounds;
+    CGAffineTransform matrix = CGAffineTransformMakeTranslation(layer.position.x, layer.position.y);
+    matrix = CGAffineTransformConcat(layer.affineTransform, matrix);
+    return CGAffineTransformTranslate(matrix, -bounds.origin.x - anchor.x * bounds.size.width,
+                                      -bounds.origin.y - anchor.y * bounds.size.height);
+}
+
+- (CGPoint)convert:(CGPoint)point toWindow:(UIWindow *)window
+{
+    return CGPointApplyAffineTransform(point, CGAffineTransformInvert(windowTransform(window)));
+}
+
+- (UIWindow *)windowAt:(CGPoint)point
+{
+    for (UIWindow *window in self.visibleWindows.reverseObjectEnumerator) {
+        CGPoint local = [self convert:point toWindow:window];
+        if (window.userInteractionEnabled && [window hitTest:local withEvent:nil]) return window;
+    }
+    return nil;
+}
+
+- (BOOL)render:(CGContextRef)context
+{
+    NSArray<UIWindow *> *windows = self.visibleWindows;
+    if (!windows.count) return NO;
+    CGContextClearRect(context, UIScreen.mainScreen.bounds);
+    UIGraphicsPushContext(context);
+    for (UIWindow *window in windows) {
+        [window layoutIfNeeded];
+        CGContextSaveGState(context);
+        CGContextConcatCTM(context, windowTransform(window));
+        CGContextClipToRect(context, window.bounds);
+        [window.layer renderInContext:context];
+        CGContextRestoreGState(context);
+    }
+    UIGraphicsPopContext();
+    return YES;
 }
 
 - (UIWindow *)window
@@ -211,6 +300,11 @@ static UIWindow *initialWindow(UIStoryboard *board, id<UIWindowSceneDelegate> ow
 
 - (int)launch:(UIApplication *)application delegate:(id<UIApplicationDelegate>)delegate
 {
+    _order = NSPointerArray.weakObjectsPointerArray;
+    for (NSNotificationName name in @[UIWindowDidBecomeVisibleNotification, UIWindowDidBecomeHiddenNotification,
+                                      UIWindowDidBecomeKeyNotification]) {
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(windowChanged:) name:name object:nil];
+    }
     _app = application;
     _delegate = delegate;
     _app.delegate = delegate;
@@ -240,7 +334,9 @@ static UIWindow *initialWindow(UIStoryboard *board, id<UIWindowSceneDelegate> ow
 
 - (BOOL)navigateBack
 {
-    UIViewController *controller = self.window.rootViewController;
+    UIWindow *top = activeWindow;
+    if (!top || top.hidden || !top.rootViewController) top = self.visibleWindows.lastObject;
+    UIViewController *controller = top.rootViewController ?: self.window.rootViewController;
     UIViewController *modal = nil;
     UINavigationController *navigation = nil;
     while (controller) {
@@ -302,6 +398,7 @@ static UIWindow *initialWindow(UIStoryboard *board, id<UIWindowSceneDelegate> ow
         notify(UISceneWillEnterForegroundNotification, scene);
     }
     state = UIApplicationStateActive;
+    HakiOSDisplayActive(YES);
     if (scene) {
         scene.state = UISceneActivationStateForegroundActive;
         if ([scene.handler respondsToSelector:@selector(sceneDidBecomeActive:)])
@@ -316,6 +413,7 @@ static UIWindow *initialWindow(UIStoryboard *board, id<UIWindowSceneDelegate> ow
 - (void)suspend
 {
     if (!self.active) return;
+    HakiOSDisplayActive(NO);
     state = UIApplicationStateInactive;
     if (scene) {
         scene.state = UISceneActivationStateForegroundInactive;
@@ -353,6 +451,8 @@ static UIWindow *initialWindow(UIStoryboard *board, id<UIWindowSceneDelegate> ow
     if ([_delegate respondsToSelector:@selector(applicationWillTerminate:)])
         [_delegate applicationWillTerminate:_app];
     notify(UIApplicationWillTerminateNotification, _app);
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    activeWindow = nil;
     _app.delegate = nil;
     exchange(UIApplication.class, @selector(applicationState), @selector(hakiosApplicationState));
 }

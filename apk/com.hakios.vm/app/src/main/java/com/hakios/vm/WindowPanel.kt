@@ -24,6 +24,7 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
     private val velocity = VelocityTracker.obtain()
     private val inputs = WindowInputs()
     private var background = false
+    private var expanded = false
     private val gesture = WindowGesture(app, ViewConfiguration.get(activity).scaledTouchSlop)
     private val dialog = object : Dialog(activity) {
         override fun cancel() {
@@ -82,9 +83,11 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
 
     init {
         val metrics = activity.resources.displayMetrics
-        val width = minOf((metrics.widthPixels * .89f).toInt(), (370 * metrics.density).toInt(),
-            (metrics.heightPixels * .76f * app.width / app.height).toInt())
-        val height = width * app.height / app.width
+        val available = (metrics.widthPixels * .89f).toInt()
+        val maxHeight = (metrics.heightPixels * .76f).toInt()
+        val width = minOf(available, (370 * metrics.density).toInt(), maxHeight * app.width / app.height)
+            .coerceAtLeast(minOf(available, (244 * metrics.density).toInt()))
+        val height = (width * app.height / app.width).coerceIn(1, maxHeight.coerceAtLeast(1))
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -104,14 +107,14 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
             scaleDetector.onTouchEvent(event)
             val input = when {
                 event.pointerCount != 1 -> null
-                action == MotionEvent.ACTION_DOWN -> gesture.down(image.width, image.height, event.x, event.y)
+                action == MotionEvent.ACTION_DOWN -> gesture.press(image.width, image.height, event.x, event.y)
                 action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP -> {
                     val release = if (action == MotionEvent.ACTION_UP) {
                         velocity.computeCurrentVelocity(1000, config.scaledMaximumFlingVelocity.toFloat())
                         app.mapVelocity(image.width, image.height, velocity.xVelocity, velocity.yVelocity,
                             config.scaledMinimumFlingVelocity)
                     } else null
-                    gesture.move(image.width, image.height, event.x, event.y, release,
+                    gesture.update(image.width, image.height, event.x, event.y, release,
                         event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout())
                 }
                 else -> gesture.cancel()
@@ -126,14 +129,40 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
         done.setOnClickListener { editor.finish() }
         editing.addView(done, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT)
         content.addView(editing, width, (50 * metrics.density).toInt())
-        content.addView(Button(activity).apply {
-            text = "返回 HakiOS"
-            isAllCaps = false
-            gravity = Gravity.CENTER
-            setTextColor(0xffb8d6ff.toInt())
-            setBackgroundColor(0xff162d42.toInt())
-            setOnClickListener { close() }
-        }, width, (52 * metrics.density).toInt())
+        val actions = LinearLayout(activity)
+        fun action(label: String, weight: Float, clicked: (Button) -> Unit) {
+            val button = Button(activity).apply {
+                text = label
+                isAllCaps = false
+                gravity = Gravity.CENTER
+                setTextColor(0xffb8d6ff.toInt())
+                setBackgroundColor(0xff162d42.toInt())
+                setOnClickListener { clicked(this) }
+            }
+            actions.addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight))
+        }
+        action("放大", 1f) { button ->
+            gesture.cancel()?.let(inputs::offer)
+            zoom.finish()
+            expanded = !expanded
+            button.text = if (expanded) "还原" else "放大"
+            val span = if (expanded) LinearLayout.LayoutParams.MATCH_PARENT else width
+            val frameHeight = if (expanded) 0 else height
+            image.layoutParams = LinearLayout.LayoutParams(span, frameHeight, 1f)
+            editing.layoutParams = editing.layoutParams.apply { this.width = span }
+            actions.layoutParams = actions.layoutParams.apply { this.width = span }
+            (content.background as GradientDrawable).cornerRadius = if (expanded) 0f else 22 * metrics.density
+            dialog.window?.setLayout(span, if (expanded) LinearLayout.LayoutParams.MATCH_PARENT
+                else LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        action("返回 HakiOS", 1.6f) { close() }
+        content.addView(actions, width, (52 * metrics.density).toInt())
+        image.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (!closed && (r - l != oldR - oldL || b - t != oldB - oldT)) {
+                gesture.cancel()?.let(inputs::offer)
+                zoom.finish()
+            }
+        }
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setCanceledOnTouchOutside(false)
         dialog.setContentView(content)
@@ -146,8 +175,9 @@ internal class WindowPanel(private val activity: Activity, val app: WindowApp) {
         if (closed || background == value) return
         background = value
         if (value) {
-            gesture.cancel()?.let(inputs::offer)
+            gesture.cancel()
             zoom.finish()
+            inputs.suspendInput()
             velocity.clear()
             editor.sync(null, null)
             dialog.hide()

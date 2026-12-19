@@ -24,10 +24,12 @@ internal object WindowCatalog {
         }
     }
 
-    fun available(context: Context, request: InstallRequest): List<WindowApp> {
+    fun available(context: Context, request: InstallRequest, shortcut: String? = null): List<WindowApp> {
         val catalog = preflight(context) ?: return emptyList()
-        val registered = catalog.apps.filterNot { it.sample }.mapTo(mutableSetOf()) { it.bundle }
-        if (registered.isEmpty()) return WindowApp.samples
+        val samples = if (shortcut == null) WindowApp.samples else emptyList()
+        val registered = catalog.apps.filter { !it.sample && (shortcut == null || AppShortcut.key(it) == shortcut) }
+            .mapTo(mutableSetOf()) { it.bundle }
+        if (registered.isEmpty()) return samples
         val store = IpaLibrary(context.noBackupFilesDir.resolve("ipa"))
         val imported = store.items().mapNotNull { item ->
             request.checkActive()
@@ -35,7 +37,7 @@ internal object WindowCatalog {
             if (id !in registered) return@mapNotNull null
             catalog.check(item, request)?.matched
         }
-        return imported.distinctBy { it.bundle } + WindowApp.samples
+        return imported.distinctBy { it.bundle } + samples
     }
 
     fun load(context: Context): List<WindowApp> {

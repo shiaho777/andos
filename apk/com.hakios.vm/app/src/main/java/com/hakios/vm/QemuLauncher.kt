@@ -23,6 +23,7 @@ import java.nio.file.StandardCopyOption
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.LockSupport
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.math.roundToInt
 
 internal fun guestRefreshHz(refreshRate: Float?): Int? {
@@ -87,19 +88,65 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         listOfNotNull(internalImage, context.getExternalFilesDir(null)?.resolve("system.apfs"))
             .firstOrNull { ImageInstaller.installedSize(it) != null }
 
-    internal fun verifyUserspace(panel: WindowPanel? = null, selected: IpaSelection? = null,
-                                 verifyMotion: Boolean = false, progress: (String) -> Unit = {}) = synchronized(runtimeLock) {
-        val disk = checkNotNull(findSystemImage()) { "请先安装系统镜像。" }
-        UserspaceRuntime.verify(context, disk, panel, selected, verifyMotion, progress)
+    private inline fun <T> withUserspaceLock(action: () -> T): T {
+        check(userspaceLock.tryLock()) { "无 KVM 应用正在运行或处理数据，请完成后重试。" }
+        return try {
+            action()
+        } finally {
+            userspaceLock.unlock()
+        }
     }
 
-    internal fun savedUserspaceApps() = synchronized(runtimeLock) {
+    internal fun verifyUserspace(panel: WindowPanel? = null, selected: IpaSelection? = null,
+                                 verifyMotion: Boolean = false, progress: (String) -> Unit = {}) = withUserspaceLock {
+        synchronized(runtimeLock) {
+            val disk = checkNotNull(findSystemImage()) { "请先安装系统镜像。" }
+            UserspaceRuntime.verify(context, disk, panel, selected, verifyMotion, progress)
+        }
+    }
+
+    internal fun savedUserspaceApps() = withUserspaceLock {
         UserspaceStorage(context.noBackupFilesDir).recover()
     }
 
-    internal fun clearUserspaceData(bundle: String) = synchronized(runtimeLock) {
+    internal fun userspaceInventory(request: InstallRequest): UserspaceInventory? {
+        if (!userspaceLock.tryLock()) return null
+        return try {
+            UserspaceStorage(context.noBackupFilesDir).inventory(context.cacheDir, request)
+        } finally {
+            userspaceLock.unlock()
+        }
+    }
+
+    internal fun clearUserspaceCache(bundle: String?) = withUserspaceLock {
+        UserspaceStorage(context.noBackupFilesDir).clearCache(bundle, context.cacheDir)
+    }
+
+    internal fun clearUserspaceData(bundle: String) = withUserspaceLock {
         UserspaceStorage(context.noBackupFilesDir).clear(bundle)
     }
+
+    private fun <T> withUserspaceStorage(action: (UserspaceStorage) -> T) = withUserspaceLock {
+        check(BuildConfig.USERSPACE)
+        val storage = UserspaceStorage(context.noBackupFilesDir)
+        storage.recover()
+        action(storage)
+    }
+
+    internal fun exportHome(bundle: String, title: String, password: CharArray, request: InstallRequest) =
+        withUserspaceStorage { storage ->
+            UserspaceBackup.export(storage, bundle, title, context.cacheDir, password, request)
+        }
+
+    internal fun inspectHome(bundle: String, uri: Uri, password: CharArray, request: InstallRequest) =
+        withUserspaceStorage { storage ->
+            checkNotNull(context.contentResolver.openInputStream(uri)) { "无法读取应用备份。" }.use {
+                UserspaceBackup.inspect(storage, bundle, context.cacheDir, it, password, request)
+            }
+        }
+
+    internal fun restoreHome(backup: UserspaceBackup, request: InstallRequest) =
+        withUserspaceStorage { storage -> backup.restore(storage, request) }
 
     internal fun installedApps(measure: Boolean = false, icon: ((SavedApp, ByteArray) -> Boolean)? = null,
                                cancelled: () -> Boolean): AppInventory = synchronized(runtimeLock) {
@@ -1159,6 +1206,7 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
 
     private companion object {
         val runtimeLock = Any()
+        private val userspaceLock = ReentrantLock()
         const val MAPPED_DISK_ADDRESS = 0x100000000L
         const val MAX_MAPPED_DISK_BYTES = 5L * 1024 * 1024 * 1024
         const val RAM_MIB = 2304

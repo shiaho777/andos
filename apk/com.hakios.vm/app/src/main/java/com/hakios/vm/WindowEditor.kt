@@ -39,10 +39,7 @@ internal class WindowEditor(context: Context, private val inputs: WindowInputs) 
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable) {
-                if (updating || session == 0) return
-                val edit = WindowEdit(session, s.toString(), multiline)
-                pending = edit
-                inputs.offer(edit)
+                publishEdit()
             }
         })
         setOnEditorActionListener { _, action, event ->
@@ -55,6 +52,23 @@ internal class WindowEditor(context: Context, private val inputs: WindowInputs) 
             }
             true
         }
+    }
+
+    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        super.onSelectionChanged(selStart, selEnd)
+        publishEdit()
+    }
+
+    private fun publishEdit() {
+        if (updating || session == 0) return
+        val value = text.toString()
+        val start = minOf(selectionStart, selectionEnd)
+        val end = maxOf(selectionStart, selectionEnd)
+        if (!WindowEdit.boundary(value, start) || !WindowEdit.boundary(value, end) ||
+            !WindowEdit.valid(value, multiline)) return
+        val edit = WindowEdit(session, value, multiline, start, end)
+        pending = edit
+        inputs.offer(edit)
     }
 
     fun finish() {
@@ -97,12 +111,15 @@ internal class WindowEditor(context: Context, private val inputs: WindowInputs) 
         val flags = if (field == null) -1 else field.action * 32 + field.keyboard * 2 + if (field.multiline) 1 else 0
         val reconfigure = switched || flags != traits
         traits = flags
-        if (reconfigure || text.toString() != value) {
+        val start = field?.start ?: 0
+        val end = field?.end ?: 0
+        val replace = reconfigure || text.toString() != value
+        if (replace || minOf(selectionStart, selectionEnd) != start || maxOf(selectionStart, selectionEnd) != end) {
             updating = true
             try {
                 if (field != null && reconfigure) configure(field)
-                setText(value)
-                setSelection(length())
+                if (replace) setText(value)
+                setSelection(start, end)
             } finally {
                 updating = false
             }
