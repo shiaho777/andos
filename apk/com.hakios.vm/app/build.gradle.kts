@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -9,6 +11,7 @@ dependencies {
 
 val qemuRuntime = providers.gradleProperty("hakiosQemuRuntime").map { file(it) }
 val userspaceRuntime = providers.gradleProperty("hakiosUserspaceRuntime").map { file(it) }
+val windowProtocol = JsonSlurper().parse(rootProject.file("../../tools/userspace/protocol.json")) as Map<*, *>
 val metalRuntime = providers.gradleProperty("hakiosMetalRuntime").map { file(it) }
 val metalLibraries = listOf("libreims_vgpu", "libreims_vgpu_compile", "libhakios_metal_host", "libhakios_metal_check")
 val guestGpuRegistry = providers.gradleProperty("hakiosGuestGpuRegistry").map { file(it) }
@@ -34,6 +37,10 @@ android {
         versionName = "0.4"
         buildConfigField("boolean", "GUEST_GPU", (qemuRuntime.isPresent && guestGpuRegistry.isPresent).toString())
         buildConfigField("boolean", "USERSPACE", userspaceRuntime.isPresent.toString())
+        for (name in listOf("Format", "Input", "Defaults")) {
+            val version = windowProtocol["window$name"] as String
+            buildConfigField("String", "WINDOW_${name.uppercase()}", "\"$version\"")
+        }
         buildConfigField("boolean", "METAL_HOST", metalRuntime.isPresent.toString())
         buildConfigField("boolean", "METAL_GUEST", (qemuRuntime.isPresent &&
             metalRuntime.orNull?.resolve("assets/reims/guest.bin")?.isFile == true).toString())
@@ -60,6 +67,18 @@ android {
             for (asset in listOf("index.json", "probe", "HakiOSWindow.dylib", "Atlas.ipa", "Orbit.ipa", "LICENSE", "ios16.patch"))
                 require(runtime.resolve("assets/userspace/$asset").isFile) { "Missing userspace asset $asset" }
             require(runtime.resolve("jniLibs/arm64-v8a/libhakios_userspace.so").isFile)
+            val index = JsonSlurper().parse(runtime.resolve("assets/userspace/index.json")) as Map<*, *>
+            val kernel = JsonSlurper().parse(rootProject.file("../../tools/userspace/ikernel.json")) as Map<*, *>
+            for ((key, version) in windowProtocol.entries + kernel.entries) {
+                require(index[key] == version) {
+                    "Incompatible userspace runtime at $runtime: $key must be $version, got ${index[key]}. " +
+                        "Rebuild with tools/userspace/build.py and update -PhakiosUserspaceRuntime."
+                }
+            }
+            require(runtime.resolve("assets/userspace/ios16.patch").readBytes().contentEquals(
+                rootProject.file("../../tools/userspace/ios16.patch").readBytes())) {
+                "Outdated iOS 16.5 patch in $runtime. Rebuild with tools/userspace/build.py."
+            }
             jniLibs.srcDir(runtime.resolve("jniLibs"))
             assets.srcDir(runtime.resolve("assets"))
         }

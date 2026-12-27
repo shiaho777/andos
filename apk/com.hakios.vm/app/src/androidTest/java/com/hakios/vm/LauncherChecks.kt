@@ -86,6 +86,10 @@ internal fun Instrumentation.verifyLauncherChecks() {
         val actual = launcher.readiness()
         check(actual.imageBytes == 8192L)
         check(launcher.compatibility(actual).contains(actual.gpu.description()))
+        if (BuildConfig.USERSPACE) {
+            val error = runCatching { launcher.verifyUserspace {} }.exceptionOrNull()
+            check(error?.message?.contains("与构建时的镜像不匹配") == true) { "Unexpected userspace check: $error" }
+        }
         if (BuildConfig.GUEST_GPU && actual.gles >= 0x30000) {
             check(actual.gpu.failure == null) { actual.gpu.description() }
             val repeated = launcher.readiness()
@@ -128,6 +132,17 @@ internal fun Instrumentation.verifyLauncherChecks() {
                 val setup = SetupView(activity)
                 fun show(state: LaunchReadiness, idle: Boolean = true) =
                     setup.update(state, idle, false, null, null, false, false)
+                val noQemu = ready.copy(runtimeAvailable = false, kvmIssue = "No KVM")
+                show(noQemu.copy(imageBytes = null))
+                check(setup.choose.isEnabled == BuildConfig.USERSPACE)
+                show(noQemu.copy(imageBytes = null), false)
+                check(!setup.choose.isEnabled)
+                show(noQemu)
+                check(!setup.start.isEnabled && !setup.test.isEnabled)
+                if (BuildConfig.USERSPACE) {
+                    check(setup.userspace.visibility == android.view.View.VISIBLE && setup.userspace.isEnabled)
+                    check(setup.start.visibility == android.view.View.GONE)
+                }
                 show(tcg)
                 check(setup.start.isEnabled && "TCG" in setup.start.text)
                 check(!setup.test.isEnabled && !setup.metalBoard.isEnabled && setup.forceSoftware.visibility == android.view.View.GONE)

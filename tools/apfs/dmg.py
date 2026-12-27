@@ -138,7 +138,7 @@ class Dmg:
 
     def __init__(self, path):
         self.path = path
-        self.f = open(path, "rb")
+        self.f = path if hasattr(path, "read") else open(path, "rb")
         self.f.seek(0, 2)
         self.file_size = self.f.tell()
         self._read_trailer()

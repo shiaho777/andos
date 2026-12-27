@@ -62,7 +62,25 @@ internal data class IpaInfo(val id: String, val name: String, val release: Strin
     }
 }
 
-internal class IpaLibrary(private val folder: File) {
+private class IpaWriteBudget(private val destination: File, private val available: (File) -> Long) {
+    private var remaining = 0L
+
+    fun checkSpace(bytes: Long) {
+        val free = available(destination)
+        val usable = free - (8L shl 20)
+        check(usable >= bytes) {
+            "存储空间不足。写入 IPA 还需至少 ${(bytes - usable + 1048575) shr 20} MiB，请释放空间后重试。"
+        }
+        remaining = minOf(usable, 1L shl 20)
+    }
+
+    fun consume(count: Int) {
+        if (count > remaining) checkSpace(count.toLong())
+        remaining -= count
+    }
+}
+
+internal class IpaLibrary(private val folder: File, private val available: (File) -> Long = { it.usableSpace }) {
     internal data class Item(val file: File, val info: IpaInfo?, val bytes: Long, val key: Any?, val modified: Long,
                              val expanded: Long? = null, val payload: Long? = null)
     internal data class Bundle(val info: IpaInfo, val directory: String, val executable: String,
@@ -115,6 +133,8 @@ internal class IpaLibrary(private val folder: File) {
             val output = root.resolve(path)
             check(output.mkdirs()) { "无法创建临时应用目录。" }
             try {
+                val budget = IpaWriteBudget(output, available)
+                budget.checkSpace(bundle.payload)
                 val buffer = ByteArray(128 * 1024)
                 ZipFile(temp).use { zip ->
                     for (entry in zip.entries()) {
@@ -138,6 +158,7 @@ internal class IpaLibrary(private val folder: File) {
                                         if (count < 0) break
                                         bytes += count
                                         check(bytes <= entry.size)
+                                        budget.consume(count)
                                         out.write(buffer, 0, count)
                                     }
                                     check(bytes == entry.size)
@@ -350,6 +371,7 @@ internal class IpaLibrary(private val folder: File) {
             }
             source.reset()
             temp.outputStream().use { output ->
+                val budget = IpaWriteBudget(folder, available)
                 val buffer = ByteArray(128 * 1024)
                 var size = 0L
                 while (true) {
@@ -358,6 +380,7 @@ internal class IpaLibrary(private val folder: File) {
                     if (n == -1) break
                     size += n
                     require(size <= MAX_BYTES) { "单个 IPA 不能超过 2 GiB。" }
+                    budget.consume(n)
                     output.write(buffer, 0, n)
                     hash.update(buffer, 0, n)
                     progress(size)

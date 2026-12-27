@@ -13,6 +13,22 @@ class WindowInputTest {
     private fun move(x: Float, y: Float, up: Boolean = false, allowTap: Boolean = true) =
         gesture.move(360, 580, x, y, if (up) stopped else null, allowTap)
 
+    @Test fun sendsPressMotionAndLiftWithoutSynthesizingATapAfterLongPress() {
+        assertEquals("press 20 40", gesture.press(360, 580, 10f, 20f)?.command(app))
+        assertEquals("motion 24 44", gesture.update(360, 580, 12f, 22f, null, true)?.command(app))
+        assertEquals("lift 24 44", gesture.update(360, 580, 12f, 22f, stopped, false)?.command(app))
+        assertNull(gesture.cancel())
+    }
+
+    @Test fun multilineCommandsKeepUtf16SelectionAndEncodeLineBreaks() {
+        val text = "湖\n🌿"
+        val command = WindowEdit(7, text, true, 2, 4).command(app)
+        assertEquals("input 7 2 4 " + java.util.Base64.getEncoder().encodeToString(text.toByteArray()), command)
+        for ((start, end) in listOf(2 to 3, 3 to 4, 4 to 2, 0 to 5)) {
+            assertThrows(IllegalArgumentException::class.java) { WindowEdit(7, text, true, start, end).command(app) }
+        }
+    }
+
     @Test fun smallMovementsStayTapsAndLongPressDoesNotClick() {
         gesture.down(360, 580, 100f, 200f)
         assertNull(move(104f, 203f))

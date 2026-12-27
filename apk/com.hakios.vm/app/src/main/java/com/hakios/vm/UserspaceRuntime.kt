@@ -4,12 +4,30 @@ import android.content.Context
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.StandardOpenOption.*
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 internal object UserspaceRuntime {
     private const val TAG = "HakiOSUserspace"
     private const val WINDOW = "/Library/HakiOS/HakiOSWindow.dylib"
+
+    internal fun identity(version: String, build: String, app: WindowApp): String {
+        check(version == "16.5" && build == "20F66") { "此运行时需要 iOS 16.5（20F66）。" }
+        return """
+            machine=iPhone10,3
+            board=D22AP
+            target_type=D22
+            os_version=$version
+            os_build=$build
+            kern_version=Darwin Kernel Version 22.5.0: HakiOS xnu-8796.121.2/RELEASE_ARM64_T8015
+            panel_width=${app.width}
+            panel_height=${app.height}
+            panel_ppi=326
+        """.trimIndent() + "\n"
+    }
 
     fun verify(context: Context, disk: File, panel: WindowPanel?, selected: IpaSelection?,
                verifyMotion: Boolean, progress: (String) -> Unit): Map<WindowApp, String> {
@@ -35,9 +53,11 @@ internal object UserspaceRuntime {
         val storage = UserspaceStorage(context.noBackupFilesDir)
         val persistent = imported?.takeIf { panel != null && !it.sample }
         val index = context.assets.open("userspace/index.json").bufferedReader().use { JSONObject(it.readText()) }
-        check(index.optString("windowFormat") == "rgba-v3" && index.optString("windowInput") == "input-v5" &&
-            index.optString("windowDefaults") == "plist-v1") {
-            "窗口运行库版本过旧，请使用 tools/userspace/build.py 重新构建。"
+        val identities = apps.associateWith { identity(index.optString("systemVersion"), index.optString("systemBuild"), it) }
+        check(index.optString("windowFormat") == BuildConfig.WINDOW_FORMAT &&
+            index.optString("windowInput") == BuildConfig.WINDOW_INPUT &&
+            index.optString("windowDefaults") == BuildConfig.WINDOW_DEFAULTS) {
+            "窗口运行库版本不匹配，请使用 tools/userspace/build.py 重新构建。"
         }
         progress("正在核对用户空间运行时与系统镜像…")
         val startup = panel?.startup ?: InstallRequest()
@@ -85,13 +105,21 @@ internal object UserspaceRuntime {
             libraries.install(disk, root, progress)
             startup.checkActive()
             image.checkUnchanged()
+            val config = root.resolve("System/Library/Caches/idroid/identity").toPath()
+            Files.createDirectories(config.parent)
+            fun configure(app: WindowApp) {
+                Files.write(config, identities.getValue(app).toByteArray(), WRITE, CREATE, TRUNCATE_EXISTING, NOFOLLOW_LINKS)
+            }
             if (panel == null) {
-                progress("正在运行 ARM64 程序，验证动态链接、文件和线程通信…")
+                configure(apps.first())
+                progress("正在验证动态链接、系统版本、文件锁和线程通信…")
                 val token = UUID.randomUUID().toString()
                 execute(kernel, work, root, "/usr/bin/probe", token,
-                    listOf("dyld + libSystem OK", "BSD file roundtrip OK", "pthread + Mach IPC OK $token"))
+                    listOf("dyld + libSystem OK", "TASK_DYLD_INFO OK", "iOS 16.5 sysctl OK",
+                        "BSD record lock OK", "BSD file roundtrip OK", "pthread + Mach IPC OK $token"))
             }
             return executables.mapValues { (app, executable) ->
+                configure(app)
                 progress("正在启动 ${app.title} 的 UIKit 窗口…")
                 val request = UUID.randomUUID().toString()
                 val expected = buildList {
@@ -128,7 +156,11 @@ internal object UserspaceRuntime {
                 }
             }
         } finally {
-            storage.finish(persistent)
+            try {
+                libraries.release()
+            } finally {
+                storage.finish(persistent)
+            }
         }
     }
 
@@ -147,7 +179,7 @@ internal object UserspaceRuntime {
                         expected: List<String>, viewport: String? = null, interact: ((Process) -> Unit)? = null) {
         val name = executable.substringAfterLast('/')
         val log = work.resolve("probe.log")
-        val command = mutableListOf(kernel.absolutePath, "--root", root.absolutePath)
+        val command = mutableListOf(kernel.absolutePath, "--root", root.absolutePath, "--panel-port", "0")
         if (viewport != null) {
             command.addAll(listOf("-e", "HAKIOS_VIEWPORT=$viewport", "-e", "DYLD_INSERT_LIBRARIES=$WINDOW",
                 "-e", "CFFIXED_USER_HOME=${UserspaceStorage.HOME}"))
@@ -161,23 +193,13 @@ internal object UserspaceRuntime {
                 lines.filter { it in expected }.take(expected.size + 1).toList()
             }
             matched.forEach { Log.i(TAG, it) }
-            check(process.exitValue() == 0 && matched == expected) {
-                "$name 运行失败（退出码 ${process.exitValue()}），请查看 $TAG 日志。"
-            }
+            check(process.exitValue() == 0) { "$name 运行失败（退出码 ${process.exitValue()}）。" }
+            check(matched == expected) { "$name 返回的验证结果不完整或顺序有误。" }
         } catch (error: Exception) {
-            if (log.isFile && log.useLines { lines -> lines.take(32).any { it == "HakiOS preferences unavailable" } }) {
-                throw IllegalStateException("无法读写应用偏好设置，请检查存储空间或文件是否损坏。", error)
-            }
-            if (log.isFile) log.useLines { lines -> lines.take(32).forEach { Log.w(TAG, it.take(256)) } }
-            if (viewport != null && !process.isAlive) {
-                val reason = when (process.exitValue()) {
-                    25 -> "无法创建 UIKit 应用，请检查入口类、委托和窗口尺寸。"
-                    26 -> "无法设置 UIApplicationDelegate。"
-                    27, 28 -> "应用委托拒绝了本次启动。"
-                    29 -> "应用没有可显示的主窗口或根控制器。"
-                    35 -> "无法建立窗口场景，请检查 SceneDelegate 和场景配置。"
-                    else -> null
-                }
+            if (!process.isAlive) {
+                val code = process.exitValue()
+                Log.w(TAG, "ikernel exit=$code")
+                val reason = exitReason(code, probe = viewport == null)
                 if (reason != null) throw IllegalStateException(reason, error)
             }
             throw error
@@ -185,6 +207,28 @@ internal object UserspaceRuntime {
             if (process.isAlive && !process.waitFor(1, TimeUnit.SECONDS)) {
                 process.destroyForcibly().waitFor(2, TimeUnit.SECONDS)
             }
+        }
+    }
+
+    internal fun exitReason(code: Int, probe: Boolean): String? = when {
+        code == 137 -> "进程被强制结束，请检查 Android 可用内存。"
+        code == 139 -> "进程访问了无效内存，请检查应用与运行时的兼容性。"
+        probe -> when (code) {
+            2, 8 -> "无法读取 dyld 映像信息，请核对系统库与运行时版本。"
+            3 -> "无法完成 BSD 文件读写测试。"
+            in 4..7 -> "线程或 Mach 端口通信测试失败。"
+            9 -> "运行时上报的机型或系统版本与 iOS 16.5（20F66）不符。"
+            10, 11 -> "无法锁定或释放测试文件。"
+            else -> null
+        }
+        else -> when (code) {
+            25 -> "无法创建 UIKit 应用，请检查入口类、委托和窗口尺寸。"
+            26 -> "无法设置 UIApplicationDelegate。"
+            27, 28 -> "应用委托拒绝了本次启动。"
+            29 -> "应用没有可显示的主窗口或根控制器。"
+            34 -> "无法读写应用偏好设置，请检查存储空间或文件是否损坏。"
+            35 -> "无法建立窗口场景，请检查 SceneDelegate 和场景配置。"
+            else -> null
         }
     }
 }

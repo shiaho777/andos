@@ -1,0 +1,202 @@
+diff --git a/app/src/dev/idroid/panel/Kernel.java b/app/src/dev/idroid/panel/Kernel.java
+index 5a04c30..578a133 100644
+--- a/app/src/dev/idroid/panel/Kernel.java
++++ b/app/src/dev/idroid/panel/Kernel.java
+@@ -58,2 +58,6 @@ final class Kernel {
+
++    static boolean legacy(Context context) {
++        return new File(home(context), "root/.hakios16").isFile();
++    }
++
+     /** The directory of the device the app is now (Device): files/ for the phone. */
+@@ -84,3 +88,3 @@ final class Kernel {
+         // to run iOS where the GPU cannot draw for it.
+-        if (!Gpu.cpuAllowed(c, home(c))) {
++        if (!legacy(c) && !Gpu.cpuAllowed(c, home(c))) {
+             Gpu.Probe probe = Gpu.probe(c);
+@@ -98,2 +102,3 @@ final class Kernel {
+             if (Device.current(c).wifiBridge()) WifiLink.start(c);
++            WeatherBridge.start(c);
+             return State.RUNNING;
+@@ -117,2 +122,3 @@ final class Kernel {
+                 WifiLink.start(c);
++                WeatherBridge.start(c);
+                 watchReattached(c.getApplicationContext(), new File(home(c), "ikernel.reboot"), reattachBoot);
+@@ -122,2 +128,3 @@ final class Kernel {
+         WifiLink.stop();
++        WeatherBridge.stop();
+         synchronized (bootLock) {
+@@ -143,3 +150,4 @@ final class Kernel {
+             boot.watchPhone(Setup.firstBoot(c));
+-        String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
++        boolean legacy = legacy(c);
++        String ikernel = c.getApplicationInfo().nativeLibraryDir + (legacy ? "/libhakios16.so" : "/libikernel.so");
+         java.util.List<String> cmd = new java.util.ArrayList<>();
+@@ -177,3 +185,3 @@ final class Kernel {
+         boolean camera = device != Device.PHONE || !safe && panelPrefs.getBoolean(CameraLink.ENABLED, true);
+-        boolean sileoSetting = !safe && device == Device.PHONE
++        boolean sileoSetting = !legacy && !safe && device == Device.PHONE
+                 && panelPrefs.getBoolean(SileoBootstrap.ENABLED + device.model, false);
+@@ -209,3 +217,3 @@ final class Kernel {
+         Runnable guestPrep = () -> {
+-            GuestFiles.install(c, root, camera, sileoSetting, islandFill);
++            if (!legacy) GuestFiles.install(c, root, camera, sileoSetting, islandFill);
+             syncAppliedSerial(home, bootSerial);
+@@ -214,3 +222,3 @@ final class Kernel {
+         java.util.List<String> gpu;
+-        if (safe) {
++        if (safe || legacy) {
+             guestPrep.run();
+@@ -238,3 +246,3 @@ final class Kernel {
+         boolean cpuDisplay = gpu.isEmpty() || gpu.contains("--gpu-only");
+-        if (cpuDisplay && !safe && program.isEmpty() && !Gpu.cpuAllowed(c, home)
++        if (cpuDisplay && !legacy && !safe && program.isEmpty() && !Gpu.cpuAllowed(c, home)
+                 && !BootStats.requestsGpu(withProgram(extra))) {
+@@ -254,3 +262,3 @@ final class Kernel {
+             // at either scale.
+-            if (cpuDisplay) display = lighter;
++            if (cpuDisplay) display = legacy ? null : lighter;
+             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
+@@ -292,2 +300,6 @@ final class Kernel {
+             cmd.add("CA_DISABLE_ASYNCHRONOUS=1");
++            if (legacy) {
++                cmd.add("--system-env");
++                cmd.add("RB_DISABLE_GPU=1");
++            }
+         }
+@@ -330,2 +342,3 @@ final class Kernel {
+                 WifiLink.start(c);
++                WeatherBridge.start(c);
+                 WifiLink.poke();
+@@ -474,2 +487,3 @@ final class Kernel {
+         WifiLink.stop();
++        WeatherBridge.stop();
+         ExitReport.finish();
+@@ -498,3 +512,3 @@ final class Kernel {
+                     if (Os.stat(f.getPath()).st_uid == android.os.Process.myUid()
+-                            && exePath(Os.readlink(f + "/exe")).endsWith("/libikernel.so")) {
++                            && exePath(Os.readlink(f + "/exe")).matches(".*/lib(ikernel|hakios16)[.]so")) {
+                         alive = true;
+@@ -527,2 +541,3 @@ final class Kernel {
+             WifiLink.stop();
++            WeatherBridge.stop();
+             switchTo(c, d);
+@@ -730,2 +745,3 @@ final class Kernel {
+             WifiLink.stop();
++            WeatherBridge.stop();
+             return;
+@@ -763,3 +779,3 @@ final class Kernel {
+                 if (Os.stat(f.getPath()).st_uid != selfUid) continue;
+-                if (!exePath(Os.readlink(f + "/exe")).endsWith("/libikernel.so")) continue;
++                if (!exePath(Os.readlink(f + "/exe")).matches(".*/lib(ikernel|hakios16)[.]so")) continue;
+                 long st = procStartTime(pid);
+@@ -778,3 +794,3 @@ final class Kernel {
+             if (procStartTime(pid) != startTime) return false;
+-            return exePath(Os.readlink("/proc/" + pid + "/exe")).endsWith("/libikernel.so");
++            return exePath(Os.readlink("/proc/" + pid + "/exe")).matches(".*/lib(ikernel|hakios16)[.]so");
+         } catch (Exception ignored) {
+@@ -810,2 +826,3 @@ final class Kernel {
+         WifiLink.stop();
++        WeatherBridge.stop();
+         ExitReport.finish();
+@@ -1079,3 +1096,3 @@ final class Kernel {
+                 String exe = exePath(Os.readlink("/proc/" + pid + "/exe"));
+-                if (exe.endsWith("/libikernel.so")) {
++                if (exe.matches(".*/lib(ikernel|hakios16)[.]so")) {
+                     android.os.Process.killProcess(pid);
+diff --git a/app/src/dev/idroid/panel/LocationLink.java b/app/src/dev/idroid/panel/LocationLink.java
+index 2226389..4efe137 100644
+--- a/app/src/dev/idroid/panel/LocationLink.java
++++ b/app/src/dev/idroid/panel/LocationLink.java
+@@ -92,6 +92,6 @@ final class LocationLink {
+             @Override
+-            public void onProviderEnabled(String provider) {}
++            public void onProviderEnabled(String provider) { WeatherBridge.providerChanged(); }
+
+             @Override
+-            public void onProviderDisabled(String provider) {}
++            public void onProviderDisabled(String provider) { WeatherBridge.providerChanged(); }
+         };
+@@ -103,2 +103,6 @@ final class LocationLink {
+                     : new String[] {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER};
++            boolean precise = Kernel.legacy(c) &&
++                    c.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
++            if (precise && providers.length == 1)
++                providers = new String[] {LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER};
+             Location best = null;
+@@ -106,3 +110,4 @@ final class LocationLink {
+                 if (!lm.getAllProviders().contains(p)) continue;
+-                lm.requestLocationUpdates(p, INTERVAL_MS, 0f, l, Looper.getMainLooper());
++                long interval = precise && LocationManager.GPS_PROVIDER.equals(p) ? 5000 : INTERVAL_MS;
++                lm.requestLocationUpdates(p, interval, 0f, l, Looper.getMainLooper());
+                 any = true;
+@@ -143,2 +148,3 @@ final class LocationLink {
+         BatteryLink.post(app, b.array());
++        WeatherBridge.location(loc);
+     }
+diff --git a/app/src/dev/idroid/panel/MainActivity.java b/app/src/dev/idroid/panel/MainActivity.java
+index 7e225ab..eaeb006 100644
+--- a/app/src/dev/idroid/panel/MainActivity.java
++++ b/app/src/dev/idroid/panel/MainActivity.java
+@@ -363,3 +363,3 @@ public final class MainActivity extends Activity {
+         panel.setLink(link);
+-        if (device.ios()) LocationLink.ask(this);  // where it is, for iOS's Location Services (asked once)
++        if (device.ios() && !Kernel.legacy(this)) LocationLink.ask(this);
+         else if (device == Device.MAC) LocationLink.askWifi(this);  // real SSID in macOS Wi-Fi
+@@ -1130,3 +1130,6 @@ public final class MainActivity extends Activity {
+         if (Device.current(this) == Device.PHONE) motionLink = MotionLink.start(this);
+-        if (Device.current(this).ios()) LocationLink.start(this);  // while iDroid is in front (where the permission is granted)
++        if (Device.current(this).ios()) {
++            WeatherBridge.foreground(this);
++            LocationLink.start(this);
++        }
+         // What iOS puts in On My iPhone > Send to Android, in Download/iOS.
+@@ -1255,5 +1258,6 @@ public final class MainActivity extends Activity {
+         else if (request == LocationLink.REQUEST) {
+-            if (Device.current(this).ios())
++            if (Device.current(this).ios()) {
+                 LocationLink.start(this);
+-            else if (Device.current(this) == Device.MAC)
++                WeatherBridge.permissionChanged(this);
++            } else if (Device.current(this) == Device.MAC)
+                 WifiLink.refresh();
+@@ -1366,2 +1370,3 @@ public final class MainActivity extends Activity {
+         if (motionLink != null) { motionLink.release(); motionLink = null; }
++        WeatherBridge.background(this);
+         LocationLink.stop(this);
+diff --git a/app/src/dev/idroid/panel/PanelView.java b/app/src/dev/idroid/panel/PanelView.java
+index 32d3b83..b7d4ea2 100644
+--- a/app/src/dev/idroid/panel/PanelView.java
++++ b/app/src/dev/idroid/panel/PanelView.java
+@@ -93,2 +93,3 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
+     private final boolean mac;
++    private final boolean legacy;
+     private static final float WATCH_FILL = 0.70f;
+@@ -312,2 +313,3 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
+         mac = device == Device.MAC;
++        legacy = Kernel.legacy(context);
+         int slop = ViewConfiguration.get(context).getScaledTouchSlop();
+@@ -1290,2 +1292,3 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
+     private boolean up(long now) {
++        if (legacy) return connected && DisplayLink.frames() + linkFrames > 0;
+         if (mac) return connected && (DisplayLink.frames() + linkFrames > 0 || now - connectedAt >= readyAtLatest);
+@@ -1373,2 +1376,3 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
+             if (lw > 0 && lh > 0) layoutScreen(lw, lh);
++            if (legacy) post(this::keepMoving);
+         }
+diff --git a/app/src/dev/idroid/panel/Setup.java b/app/src/dev/idroid/panel/Setup.java
+index fff76ae..5bb74d6 100644
+--- a/app/src/dev/idroid/panel/Setup.java
++++ b/app/src/dev/idroid/panel/Setup.java
+@@ -72,2 +72,3 @@ final class Setup {
+         if (!Kernel.hasFirmware(c)) return true;
++        if (Kernel.legacy(c)) return phantom(c) == Phantom.ON;
+         if (new File(Kernel.home(c), "setup-by-script").exists()) return false;
+diff --git a/app/src/dev/idroid/panel/SetupActivity.java b/app/src/dev/idroid/panel/SetupActivity.java
+index 1a0f14f..3177e4e 100644
+--- a/app/src/dev/idroid/panel/SetupActivity.java
++++ b/app/src/dev/idroid/panel/SetupActivity.java
+@@ -686,2 +686,3 @@ public final class SetupActivity extends Activity {
+         next.setEnabled(p != Setup.Phantom.ON);
++        if (Kernel.legacy(this)) next.setOnClickListener(v -> go(Step.FIRST_BOOT));
+     }

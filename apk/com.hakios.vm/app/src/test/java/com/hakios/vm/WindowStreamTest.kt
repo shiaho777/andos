@@ -15,6 +15,67 @@ class WindowStreamTest {
     @get:Rule val folder = TemporaryFolder()
     private val app = WindowApp.developer("dev.example.frame", "Test", 2, 1, "a".repeat(64))
 
+    private fun extendedFrame(sequence: Int, revision: Int, first: Int, rows: Int): ByteBuffer =
+        ByteBuffer.allocate(80 + WindowEdit.MAX_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(sequence).putInt(0x484b5732).putInt(4).putInt(2).putInt(16).putInt(revision)
+            putInt(40, first).putInt(44, rows)
+            position(48)
+            repeat(32) { put(sequence.toByte()) }
+        }
+
+    @Test fun extendedStreamUpdatesOnlyChangedRowsAndPublishesSelectionWithoutRedrawing() {
+        val file = folder.newFile()
+        WindowStream(file, app, extended = true).use { stream ->
+            file.writeBytes(extendedFrame(1, 1, 0, 2).array())
+            assertEquals(true, stream.poll())
+            file.writeBytes(extendedFrame(2, 2, 1, 1).array())
+            assertEquals(true, stream.poll())
+            assertEquals(1, stream.frame().get(15).toInt())
+            assertEquals(2, stream.frame().get(16).toInt())
+            val text = "湖\n🌿"
+            val bytes = text.toByteArray()
+            val update = extendedFrame(3, 2, 0, 0).apply {
+                putInt(24, 7).putInt(28, bytes.size or (1 shl 16) or (1 shl 25))
+                putInt(32, 2).putInt(36, 4)
+                put(bytes)
+            }
+            file.writeBytes(update.array())
+            assertEquals(false, stream.poll())
+            assertEquals(WindowField(7, text, multiline = true, start = 2, end = 4), stream.field)
+            assertTrue(stream.animating)
+            assertEquals(2, stream.frame().get(16).toInt())
+            file.writeBytes(extendedFrame(4, 2, 0, 0).putInt(28, Int.MIN_VALUE).array())
+            assertEquals(false, stream.poll())
+            assertTrue(stream.exitRequested)
+            assertNull(stream.field)
+        }
+    }
+
+    @Test fun extendedStreamRejectsIncompleteFramesInvalidRowRangesAndSplitSurrogates() {
+        val file = folder.newFile()
+        WindowStream(file, app, extended = true).use { stream ->
+            for ((first, rows) in listOf(0 to 1, 1 to 2, -1 to 2, 0 to 0)) {
+                file.writeBytes(extendedFrame(1, 1, first, rows).array())
+                assertThrows(IllegalStateException::class.java) { stream.poll() }
+            }
+            file.writeBytes(extendedFrame(1, 1, 0, 2).apply {
+                putInt(24, 1).putInt(28, 4).putInt(32, 1).putInt(36, 2)
+                put("🌿".toByteArray())
+            }.array())
+            assertThrows(IllegalStateException::class.java) { stream.poll() }
+            assertEquals(0, stream.sequence)
+        }
+    }
+
+    @Test fun displayLinkKeepsTheInteractiveWindowRefreshingPastTheProbeTimeout() {
+        val pacer = WindowPacer(0)
+        repeat(24) { pacer.requested(it * 16L, false, false, animating = true) }
+        assertEquals(16L, pacer.frameDelay(23 * 16L))
+        assertEquals(0L, pacer.frameDelay(120_000))
+        pacer.requested(120_000, false, false)
+        assertEquals(33L, pacer.frameDelay(120_000))
+    }
+
     private fun frame(sequence: Int, revision: Int, value: Int = 1): ByteArray =
         ByteBuffer.allocate(64 + WindowEdit.MAX_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
             putInt(sequence)

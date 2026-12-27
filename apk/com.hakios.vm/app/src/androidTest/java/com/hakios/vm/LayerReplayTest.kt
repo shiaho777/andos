@@ -176,6 +176,17 @@ class LayerReplayTest : Instrumentation() {
                     }
                     results.forEach { (app, summary) -> android.util.Log.i("HakiOSUserspace", "${app.title} · $summary") }
                     check(!targetContext.noBackupFilesDir.resolve("userspace-probe").exists())
+                    val files = targetContext.assets.open("userspace/index.json").bufferedReader().use {
+                        org.json.JSONObject(it.readText()).getJSONArray("files")
+                    }
+                    val cache = targetContext.cacheDir.resolve("userspace-libraries")
+                    for (i in 0 until files.length()) {
+                        val entry = files.getJSONObject(i)
+                        val cached = cache.resolve(entry.getString("prepared"))
+                        check(cached.isFile && cached.length() == entry.getLong("size")) {
+                            "Missing library cache entry for ${entry.getString("name")}"
+                        }
+                    }
                 }
                 launcherChecks -> verifyLauncherChecks()
                 immersiveChecks -> verifyImmersive()

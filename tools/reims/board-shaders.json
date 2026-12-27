@@ -1,0 +1,9 @@
+{
+  "System/Library/Frameworks/QuartzCore.framework/default.metallib": "d7cdaaaf3e496bbed67ca83193075e2e0f040aee6567a278587cd81dbd5c4eb9",
+  "System/Library/Frameworks/MetalPerformanceShaders.framework/Frameworks/MPSImage.framework/default.metallib": "1d7052b40e8e1dcb4cd918039636626f233b7e5d516cb123dc5054ad84afe30d",
+  "System/Library/PrivateFrameworks/ActivityRingsUI.framework/default.metallib": "5004c343f2bd79f4683cca92e5ab84164249f3f124c2255140b9a21176056e1e",
+  "System/Library/PrivateFrameworks/RenderBox.framework/default.metallib": "e8f7055c1603842bd8c63b5e2e2b1687db34b29008816977dd7409f71a29c2aa",
+  "System/Library/PrivateFrameworks/SiriUICore.framework/default.metallib": "8238c879231e88a6f538ff1c963a18879fa6039990e673046876ea1043d4bd17",
+  "System/Library/PrivateFrameworks/VectorKit.framework/default.metallib": "01a596ec19fb6ee820d0171e56d2ff85056455826957610706ad6273379c564e",
+  "System/Library/PrivateFrameworks/VectorKit.framework/metal_libraries/AlloyCommonLibrary.metallib": "5c6b08fa021a04c6f497145964e58c58b2eee0dce22aba380d95135da73dc6eb"
+}

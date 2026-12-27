@@ -418,22 +418,20 @@ def check_shader(volume, path, expected):
 
 
 def check_board_shaders(disk, pipelines_only=False, widgets=False):
-    shaders = {
-        "Frameworks/QuartzCore.framework": "d7cdaaaf3e496bbed67ca83193075e2e0f040aee6567a278587cd81dbd5c4eb9",
-        "Frameworks/MetalPerformanceShaders.framework/Frameworks/MPSImage.framework":
-            "1d7052b40e8e1dcb4cd918039636626f233b7e5d516cb123dc5054ad84afe30d",
-        "PrivateFrameworks/RenderBox.framework":
-            "e8f7055c1603842bd8c63b5e2e2b1687db34b29008816977dd7409f71a29c2aa",
-        "PrivateFrameworks/SiriUICore.framework":
-            "8238c879231e88a6f538ff1c963a18879fa6039990e673046876ea1043d4bd17",
-    }
+    libraries = json.loads((HERE / "board-shaders.json").read_text())
     rings = "PrivateFrameworks/ActivityRingsUI.framework"
-    if pipelines_only or widgets:
-        shaders[rings] = "5004c343f2bd79f4683cca92e5ab84164249f3f124c2255140b9a21176056e1e"
+    vector = "PrivateFrameworks/VectorKit.framework"
     container = apfs.Container(disk)
     try:
         volume = container.volumes()[0]
-        for framework, expected in shaders.items():
+        for path, expected in libraries.items():
+            framework = path[len("System/Library/"):].rsplit("/", 1)[0]
+            if framework.startswith(vector):
+                if pipelines_only:
+                    check_shader(volume, path, expected)
+                continue
+            if framework == rings and not (pipelines_only or widgets):
+                continue
             if framework == rings:
                 files = ("ARUIPrecompiledPipeline.pipelinelib/pipelines.desc",)
             elif framework in ("Frameworks/QuartzCore.framework", "PrivateFrameworks/RenderBox.framework"):
@@ -443,16 +441,10 @@ def check_board_shaders(disk, pipelines_only=False, widgets=False):
             else:
                 files = ()
             for name in files:
-                path = f"System/Library/{framework}/{name}"
-                if not volume.lookup(path):
-                    raise ValueError(f"Missing {path}. Rebuild the iOS 16.5 system disk")
-            check_shader(volume, f"System/Library/{framework}/default.metallib", expected)
-        if pipelines_only:
-            vector = "System/Library/PrivateFrameworks/VectorKit.framework"
-            check_shader(volume, f"{vector}/default.metallib",
-                         "01a596ec19fb6ee820d0171e56d2ff85056455826957610706ad6273379c564e")
-            check_shader(volume, f"{vector}/metal_libraries/AlloyCommonLibrary.metallib",
-                         "5c6b08fa021a04c6f497145964e58c58b2eee0dce22aba380d95135da73dc6eb")
+                required = f"System/Library/{framework}/{name}"
+                if not volume.lookup(required):
+                    raise ValueError(f"Missing {required}. Rebuild the iOS 16.5 system disk")
+            check_shader(volume, path, expected)
     finally:
         container.close()
 

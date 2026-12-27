@@ -1,0 +1,358 @@
+diff --git a/app/src/dev/idroid/panel/Gpu.java b/app/src/dev/idroid/panel/Gpu.java
+index 1f76f1b..d953ac1 100644
+--- a/app/src/dev/idroid/panel/Gpu.java
++++ b/app/src/dev/idroid/panel/Gpu.java
+@@ -49,4 +49,18 @@ final class Gpu {
+     private Gpu() { }
+ 
++    static int metal16(File home) {
++        File mode = new File(home, "metal16/level");
++        if (!mode.isFile() || new File(home, "no-gpu").exists() ||
++                !new File(home, "root/System/Library/Frameworks/QuartzCore.framework/default.metallib").isFile()) return 0;
++        List<String> lines = Kernel.lines(mode);
++        if (lines.size() != 1) return 0;
++        switch (lines.get(0)) {
++            case "compositor": return 5;
++            case "springboard": return 6;
++            case "weather": case "interactive": case "apps": return 7;
++            default: return 0;
++        }
++    }
++
+     // The host and its Vulkan library need pthread_cond_clockwait and memfd_create.
+     static boolean supportsHost() {
+@@ -218,4 +232,6 @@ final class Gpu {
+             File bundleDst = new File(home, "root/System/Library/Extensions/reims-graphics.bundle");
+             String bundleAsset = device == Device.WATCH ? WATCH_BUNDLE : device == Device.MAC ? MAC_BUNDLE : BUNDLE;
++            int level = Kernel.legacy(c) ? metal16(home) : 0;
++            if (level != 0) bundleAsset = "assets/gpu16/reims-graphics.bundle/";
+             if (!installBundle(c, bundleAsset, bundleDst)) {
+                 boolean hasMacBundle = device == Device.MAC
+@@ -225,5 +241,7 @@ final class Gpu {
+             invalidateStaleCache(c, dir, host, bundleDst);
+             // Inspect the previous boot's log before clearing it (preferTurnip).
+-            List<Attempt> order = attempts(c, home, policy);
++            boolean small = level != 0 && new File(home, "metal16/small").isFile();
++            List<Attempt> order = level == 0 ? attempts(c, home, policy) : Collections.singletonList(
++                    new Attempt(Driver.SYSTEM, small, false, small ? Probe.EXPERIMENTAL : Probe.YES));
+             log.delete();
+             boolean prepDone = false;
+@@ -241,5 +259,17 @@ final class Gpu {
+                 List<String> cmd = a.command(libs, host, policy.turnip);
++                if (level != 0) Collections.addAll(cmd, "--env", "HAKIOS_PROBE_ROOM=0");
++                if (level >= 6) Collections.addAll(cmd, "--env", "HAKIOS_ACQUIRE_AHEAD=1",
++                                                   "--env", "HAKIOS_ASYNC_HINTS=1",
++                                                   "--env", level == 7 ? "HAKIOS_WRITER_HINTS=1" : "HAKIOS_WRITER_HINTS=startup");
++                if (level >= 6 && Math.abs(allowedRate(c, device, a.small) - 60f) < 1f)
++                    Collections.addAll(cmd, "--env", "HAKIOS_SHORT_COMMIT=1",
++                                       "--env", "HAKIOS_READER_IMAGES=4",
++                                       "--env", "HAKIOS_SUBMIT_PRIORITY=1",
++                                       "--env", "HAKIOS_WINDOW_SEND=1",
++                                       "--env", "HAKIOS_MATCH_WINDOW=1",
++                                       "--env", level == 7 ? "HAKIOS_BALANCE_WORKERS=display" : "HAKIOS_BALANCE_WORKERS=switch",
++                                       "--env", level == 7 ? "HAKIOS_PREPARE_DRAWABLE=poll" : "HAKIOS_PREPARE_DRAWABLE=1");
+                 cmd.addAll(hostFlags(home));
+-                PhoneDisplay drawn = a.probe.cpuRendering() ? lighter : display;
++                PhoneDisplay drawn = level != 0 ? null : a.probe.cpuRendering() ? lighter : display;
+                 // The pictures are the guest's panel (--mode): the app lays the panel out by
+                 // them, and the identity says what the guest was told to draw. A watch's stay the
+@@ -264,4 +294,28 @@ final class Gpu {
+                     Probe probe = a.effectiveProbe(policy.device, policy.appsOnly, log, from);
+                     Log.i(TAG, "the GPU's host is up (" + a.name() + ", " + probe + ")");
++                    if (level != 0) {
++                        List<String> o = serviceOptions(home, socket, false, false);
++                        addRenderingEnvironment(o, device, a);
++                        List<String> modes = Kernel.lines(new File(home, "metal16/level"));
++                        boolean interactive = level == 7 && modes.contains("interactive");
++                        if (level >= 6) Collections.addAll(o, "--system-env", "HAKIOS_SB_METAL=1");
++                        if (level == 7) Collections.addAll(o, "--system-env", "HAKIOS_WEATHER_METAL=1");
++                        if (level < 7 || !modes.contains("apps")) {
++                            Collections.addAll(o, "--gpu-only", "backboardd");
++                            if (level >= 6) Collections.addAll(o, "--gpu-only", "SpringBoard");
++                            if (level == 7) Collections.addAll(o, "--gpu-only", "Weather");
++                            if (interactive) {
++                                if (Math.abs(allowedRate(c, device, a.small) - 60f) < 1f)
++                                    Collections.addAll(o, "--adaptive-phase");
++                                Collections.addAll(o, "--home-cores", "--system-env", "HAKIOS_FRAME_PRIORITY=2",
++                                        "--system-env", "HAKIOS_INTERACTIVE_METAL=1",
++                                        "--system-env", "CA_DISABLE_DETACHED=1");
++                                for (String app : new String[]{"Maps", "Fitness", "MobileTimer", "MobileCal", "Calculator",
++                                        "Preferences", "CalendarWidgetExtension", "WeatherWidget", "FitnessWidget"})
++                                    Collections.addAll(o, "--gpu-only", app);
++                            }
++                        }
++                        return o;
++                    }
+                     remember(c, home, a, !timedOut);
+                     if (beforeOptions != null && !prepDone) {
+diff --git a/app/src/dev/idroid/panel/Kernel.java b/app/src/dev/idroid/panel/Kernel.java
+index 578a133..22c3d50 100644
+--- a/app/src/dev/idroid/panel/Kernel.java
++++ b/app/src/dev/idroid/panel/Kernel.java
+@@ -221,5 +221,5 @@ final class Kernel {
+         };
+         java.util.List<String> gpu;
+-        if (safe || legacy) {
++        if (safe || legacy && Gpu.metal16(home) == 0) {
+             guestPrep.run();
+             gpu = java.util.Collections.emptyList();
+@@ -244,5 +244,5 @@ final class Kernel {
+             cmd.add("0");
+         }
+-        boolean cpuDisplay = gpu.isEmpty() || gpu.contains("--gpu-only");
++        boolean cpuDisplay = gpu.isEmpty() || !legacy && gpu.contains("--gpu-only");
+         if (cpuDisplay && !legacy && !safe && program.isEmpty() && !Gpu.cpuAllowed(c, home)
+                 && !BootStats.requestsGpu(withProgram(extra))) {
+@@ -261,5 +261,6 @@ final class Kernel {
+             // command-line overrides. A pre-upgrade installation may have an untracked cache
+             // at either scale.
+-            if (cpuDisplay) display = legacy ? null : lighter;
++            if (legacy) display = null;
++            else if (cpuDisplay) display = lighter;
+             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
+             int scale = display == null ? 3 : display.scale;
+@@ -288,5 +289,5 @@ final class Kernel {
+             }
+         }
+-        if (device.ios() && (cpuDisplay || gpu.contains("backboardd"))) {
++        if (device.ios() && (cpuDisplay || !legacy && gpu.contains("backboardd"))) {
+             // Drawn on the CPU, going Home from an app can abort backboardd ("found !=
+             // slist->end ()", push_surface, ogl-context.cpp, under
+diff --git a/app/src/dev/idroid/panel/PanelLink.java b/app/src/dev/idroid/panel/PanelLink.java
+index 75d9d75..a432700 100644
+--- a/app/src/dev/idroid/panel/PanelLink.java
++++ b/app/src/dev/idroid/panel/PanelLink.java
+@@ -414,5 +414,5 @@ final class PanelLink {
+         byte[] header = new byte[16];
+         int attempt = 0;
+-        boolean allowShared = DisplayLink.LOADED && Kernel.legacy(context) &&
++        boolean allowShared = DisplayLink.LOADED && Kernel.legacy(context) && Gpu.metal16(Kernel.home(context)) == 0 &&
+                 !new File(Kernel.home(context), "disable-shared-scanout").exists();
+         while (running) {
+diff --git a/app/src/dev/idroid/panel/PanelView.java b/app/src/dev/idroid/panel/PanelView.java
+--- a/app/src/dev/idroid/panel/PanelView.java
++++ b/app/src/dev/idroid/panel/PanelView.java
+@@ -1706,4 +1706,4 @@
+             if (scroll.move(e.getX(), e.getY(), e.getEventTime())
+-                    && !saverOn && requestedHz >= 90 && hasWindowFocus())
++                    && !saverOn && (legacy && requestedHz == 60 || requestedHz >= 90) && hasWindowFocus())
+                 DisplayLink.drag(this, requestedHz);
+         } else if (action == MotionEvent.ACTION_UP) {
+diff --git a/app/src/dev/idroid/panel/ScrollPacing.java b/app/src/dev/idroid/panel/ScrollPacing.java
+--- a/app/src/dev/idroid/panel/ScrollPacing.java
++++ b/app/src/dev/idroid/panel/ScrollPacing.java
+@@ -34,4 +34,4 @@
+     static long dragWaitNanos(int guestHz, float screenHz) {
+-        return guestHz >= 90 && Math.abs(screenHz - guestHz) < 1 ? Math.round(1e9 / screenHz) : 0;
++        return (guestHz == 60 || guestHz >= 90) && Math.abs(screenHz - guestHz) < 1 ? Math.round(1e9 / screenHz) : 0;
+     }
+ }
+diff --git a/app/jni/display.c b/app/jni/display.c
+--- a/app/jni/display.c
++++ b/app/jni/display.c
+@@ -39,6 +39,7 @@
+ #include <unistd.h>
+ 
+ #include "../../kernel/display_link.h"
++#include "DisplayTiming.h"
+ 
+ #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "iDroid", __VA_ARGS__)
+ 
+@@ -487,6 +488,7 @@
+ };
+ struct Timing {
+   int64_t expected, deadline, submitted, period;
++  uint32_t pacing, stage_kind;
+   int acquire;  // owned only if submitted != 0 and acquire >= 0
+ };
+ enum { kSlots = 16 };
+@@ -532,15 +534,38 @@
+   pthread_mutex_unlock(&g_lock);
+ }
+ 
++static void timeline_request(void) {
++  if (!g_timeline.clock) return;
++  if (!g_timeline.pending) {
++    g_timeline.pending = 1;
++    g_timeline.post(g_timeline.clock, timeline_update, (void*)(uintptr_t)g_generation);
++  }
++}
++
++static int64_t next_deadline(void) {
++  if (pthread_mutex_trylock(&g_lock)) return 0;
++  int64_t deadline = 0;
++  const int64_t now = mono_ns();
++  for (size_t i = 0; i < g_timeline.count && g_timeline.count >= 2; ++i) {
++    const struct Slot slot = g_timeline.slots[i];
++    int64_t period = i ? slot.expected - g_timeline.slots[i - 1].expected
++                       : g_timeline.slots[1].expected - slot.expected;
++    if (slot.id >= 0 && display_matched_60(period, 1) && slot.deadline > now &&
++        slot.deadline < slot.expected && slot.expected - slot.deadline < period) {
++      deadline = slot.deadline;
++      break;
++    }
++  }
++  pthread_mutex_unlock(&g_lock);
++  return deadline;
++}
++
+ // The guest's target describes a refresh a quarter-period past not_before.
+ // Match that refresh only. A late submit must not be pushed out one more
+ // refresh just because the next deadline looks easier to meet.
+ static struct Timing timeline_target(ASurfaceTransaction* t, int64_t not_before) {
+   if (!g_timeline.clock || !not_before) return (struct Timing){0};
+-  if (!g_timeline.pending) {
+-    g_timeline.pending = 1;
+-    g_timeline.post(g_timeline.clock, timeline_update, (void*)(uintptr_t)g_generation);
+-  }
++  timeline_request();
+   if (g_timeline.count < 2) return (struct Timing){0};
+   const int64_t now = mono_ns();
+   for (size_t i = 0; i < g_timeline.count; ++i) {
+@@ -551,7 +576,7 @@
+         s.expected < not_before || s.expected - not_before > 3 * period / 4 ||
+         s.deadline <= 0 || s.deadline >= s.expected || s.expected < now || s.id < 0) continue;
+     if (now < s.deadline) g_timeline.set(t, s.id);
+-    return (struct Timing){s.expected, s.deadline, 0, period, -1};
++    return (struct Timing){s.expected, s.deadline, 0, period, 0, 0, -1};
+   }
+   return (struct Timing){0};
+ }
+@@ -629,6 +654,12 @@
+         if (frame.latch_ns < due) due = frame.latch_ns;
+         int64_t slack = frame.timing.period ? due - ready : 0;
+         if (glass_ns > frame.timing.expected + frame.timing.period / 2 && slack > 0) slack = 0;
++        if (frame.timing.pacing && ready >= frame.timing.submitted &&
++            ready - frame.timing.submitted < UINT32_MAX && glass_ns - frame.timing.submitted <= UINT32_MAX) {
++          struct DisplayPacket stages = {frame.timing.stage_kind, frame.seq, frame.timing.pacing - 1u,
++                                         (uint32_t)(ready - frame.timing.submitted), (uint32_t)(glass_ns - frame.timing.submitted)};
++          send(g_client, &stages, sizeof stages, MSG_NOSIGNAL | MSG_DONTWAIT);
++        }
+         if (slack >= INT32_MIN && slack <= INT32_MAX) {
+           struct DisplayPacket budget = {kDisplaySlack, frame.seq, (uint32_t)slack,
+                                          (uint32_t)frame.timing.period, (uint32_t)(glass_ns - ready)};
+@@ -766,7 +797,11 @@
+ }
+ 
+ // Listener only. Neither the UI nor the release callbacks need to wait for a commit.
+-static int superseded(int fd) {
++static int superseded(int fd, uint32_t flags, int fence, int* overlapped) {
++  static uintptr_t guard;
++  const int64_t deadline = (flags & kDisplayDeadline) ? next_deadline() : 0;
++  struct pollfd acquire = {.fd = fence, .events = POLLIN};
++  const int pending = (flags & kDisplayOverlap) && fence >= 0 && poll(&acquire, 1, 0) == 0;
+   pthread_mutex_lock(&g_pace);
+   if (!g_pace_end) {
+     pthread_mutex_unlock(&g_pace);
+@@ -777,18 +812,41 @@
+   // not backlog. Coalesce only frames already queued before the wait.
+   const int matched = g_matched;
+   const int queued = matched && next_is_frame(fd);
++  if (queued && now < g_pace_end && display_commit_budget(g_wait_ns, matched, flags) < g_wait_ns) {
++    pthread_mutex_unlock(&g_pace);
++    return 1;
++  }
+   if (g_pending && now < g_pace_end) {
+     // Charge time spent drawing the next frame against the wait. A slow page transition
+     // must not start a fresh refresh-long timeout after the previous frame's deadline.
+-    int64_t limit = g_commit_deadline < g_pace_end ? g_commit_deadline : g_pace_end;
+-    if (now >= limit) g_pending = 0;
++    int64_t budget = display_commit_budget(g_wait_ns, matched, flags);
++    const int eligible = !queued && guard != g_pending && now < g_commit_deadline && matched;
++    const int early = eligible && pending && display_can_overlap(g_wait_ns, matched, flags);
++    if (early) budget = g_wait_ns / 4;
++    int64_t limit = g_commit_deadline - g_wait_ns + budget;
++    if (limit > g_pace_end) limit = g_pace_end;
++    int policy = early ? kDisplayOverlap : 0;
++    if (eligible && !early && deadline) {
++      int64_t capped = display_deadline_limit(now, deadline, g_commit_deadline - g_wait_ns, g_wait_ns, limit);
++      if (capped < limit) {
++        limit = capped;
++        policy = kDisplayDeadline;
++      }
++    }
++    const uintptr_t ticket = g_pending;
++    if (now >= limit) {
++      *overlapped = policy;
++      g_pending = 0;
++    }
+     struct timespec until = {limit / 1000000000, limit % 1000000000};
+     while (g_pending) {
+       if (pthread_cond_timedwait_monotonic_np(&g_committed, &g_pace, &until) != 0) {
++        *overlapped = policy;
+         g_pending = 0;  // one timeout per transaction, even when draining a burst
+         break;
+       }
+     }
++    if (*overlapped) guard = ticket + 1;
+   }
+   if (mono_ns() >= g_pace_end) g_pace_end = 0;
+   int pacing = g_pace_end != 0;
+@@ -914,7 +972,7 @@
+ // Places the layer and shows or hides it (g_lock held). With a buffer, a frame of it, which
+ // the screen is not to show before its refresh at `not_before_ns` (0: as soon as it can).
+ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int fence, uint32_t seq,
+-                  uint32_t flags, int64_t not_before_ns) {
++                  uint32_t flags, int64_t not_before_ns, uint32_t pacing, int policy) {
+   if (!g_layer) return;
+   ASurfaceTransaction* t = ASurfaceTransaction_create();
+   if (buffer) {
+@@ -930,6 +988,7 @@
+     g_pending = ticket;
+     pthread_mutex_unlock(&g_pace);
+     if (ticket) g_on_commit(t, (void*)ticket, on_commit);
++    if (ticket && (flags & kDisplayDeadline)) timeline_request();
+     SetBufferWithRelease set = buffer_release_api();
+     const int timed = (flags & kDisplayGlassTime) != 0;
+     struct Timing timing = {0};
+@@ -937,6 +996,9 @@
+     if (timed && (timing.period || (flags & kDisplayMeasure))) {
+       // Keep our own descriptor: setBuffer takes the original. Read its
+       // signal time on the present worker without blocking the listener.
++      timing.pacing = pacing;
++      timing.stage_kind = policy == kDisplayDeadline ? kDisplayDeadlineStages :
++                          policy == kDisplayOverlap ? kDisplayOverlapStages : kDisplayStages;
+       timing.acquire = fence >= 0 ? fcntl(fence, F_DUPFD_CLOEXEC, 0) : -1;
+       if (fence < 0 || timing.acquire >= 0) timing.submitted = mono_ns();
+     }
+@@ -1090,7 +1152,7 @@
+         pthread_mutex_lock(&g_lock);
+         g_hidden = 1;
+         g_layer_shown = 0;
+-        apply(NULL, 0, 0, -1, 0, 0, 0);
++        apply(NULL, 0, 0, -1, 0, 0, 0, 0, 0);
+         pthread_mutex_unlock(&g_lock);
+         continue;
+       }
+@@ -1100,8 +1162,12 @@
+       int64_t not_before_ns = id && timed_ns && timed_seq == p.c ? timed_ns : 0;
+       if (not_before_ns < t0 - 1000000000LL || not_before_ns > t0 + 250000000LL) not_before_ns = 0;
+       timed_ns = 0;
+-      int skip = not_before_ns ? 0 : superseded(fd);
++      int64_t received = t0;
++      int overlapped = 0;
++      int skip = not_before_ns ? 0 : superseded(fd, p.d, fence, &overlapped);
+       t0 = mono_ns();
++      uint32_t pacing = (p.d & kDisplayTraceStages) && t0 >= received && t0 - received < UINT32_MAX
++                            ? (uint32_t)(t0 - received) + 1u : 0;
+       pthread_mutex_lock(&g_lock);
+       struct Buffer* b = NULL;
+       for (int i = 0; i < kBuffers; ++i)
+@@ -1110,7 +1176,7 @@
+       const int had_frame = b && g_layer;
+       if (had_frame) ++g_frames;
+       if (had_frame && !skip) {
+-        apply(b->buffer, b->width, b->height, fence, p.c, p.d, not_before_ns);
++        apply(b->buffer, b->width, b->height, fence, p.c, p.d, not_before_ns, pacing, overlapped);
+         resized = g_size_changed;
+         g_size_changed = 0;
+         pthread_mutex_unlock(&g_lock);
+@@ -1179,7 +1245,7 @@
+   // news either way.
+   g_size_changed = 1;
+   forget_buffers();
+-  apply(NULL, 0, 0, -1, 0, 0, 0);  // the layer hides: what is under it shows
++  apply(NULL, 0, 0, -1, 0, 0, 0, 0, 0);
+   pthread_mutex_unlock(&g_lock);
+   close(fd);
+   LOGI("display link: the host is gone");

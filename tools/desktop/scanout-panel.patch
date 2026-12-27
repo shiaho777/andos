@@ -1,0 +1,99 @@
+diff --git a/app/src/dev/idroid/panel/HostSocket.java b/app/src/dev/idroid/panel/HostSocket.java
+index 63853a7..bf1557a 100644
+--- a/app/src/dev/idroid/panel/HostSocket.java
++++ b/app/src/dev/idroid/panel/HostSocket.java
+@@ -50,4 +50,8 @@ final class HostSocket implements Closeable {
+     }
+ 
++    FileDescriptor[] takeDescriptors() throws IOException {
++        return socket.getAncillaryFileDescriptors();
++    }
++
+     InputStream getInputStream() {
+         return in;
+diff --git a/app/src/dev/idroid/panel/PanelLink.java b/app/src/dev/idroid/panel/PanelLink.java
+index 9ae8387..75d9d75 100644
+--- a/app/src/dev/idroid/panel/PanelLink.java
++++ b/app/src/dev/idroid/panel/PanelLink.java
+@@ -98,4 +98,10 @@ final class PanelLink {
+     private OutputStream output;
+     private boolean firstTouch;
++    private boolean sharedDisplay;
++
++    synchronized void refreshSharedDisplay() {
++        if (running && sharedDisplay && socket != null)
++            packet(SharedScanout.REQUEST).putInt(1).putInt(0).putLong(0);
++    }
+     private volatile boolean ringer = true;  // the ring/silent switch: at ring (ringer())
+     private volatile boolean ringerSet;      // true once ringer() has recorded the phone's mode
+@@ -408,7 +414,9 @@ final class PanelLink {
+         byte[] header = new byte[16];
+         int attempt = 0;
++        boolean allowShared = DisplayLink.LOADED && Kernel.legacy(context) &&
++                !new File(Kernel.home(context), "disable-shared-scanout").exists();
+         while (running) {
+             boolean notified = false;
+-            try (HostSocket s = HostSocket.connect(path)) {
++            try (HostSocket s = HostSocket.connect(path); SharedScanout display = new SharedScanout()) {
+                 OutputStream out = s.getOutputStream();
+                 attempt = 0;
+@@ -419,4 +427,6 @@ final class PanelLink {
+                     socket = s;
+                     output = out;
++                    sharedDisplay = allowShared;
++                    refreshSharedDisplay();
+                     // The pictures the GPU's host shows come as its buffers (DisplayLink), not here.
+                     if (DisplayLink.LOADED) packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0);
+@@ -462,4 +472,12 @@ final class PanelLink {
+                     } else if (magic == SENSOR_RATE) {
+                         sensors.rate(a, b);
++                    } else if (magic == SharedScanout.REQUEST && allowShared) {
++                        display.open(s.takeDescriptors(), a, b, c);
++                        releaseFrameBuffer();
++                    } else if (magic == SharedScanout.FRAME && allowShared) {
++                        display.submit(a, b, c);
++                        synchronized (this) {
++                            if (running) packet(SharedScanout.RELEASE).putInt(c).putLong(0).putInt(0);
++                        }
+                     } else if (magic == FRAME && a > 0 && b > 0 && a <= 8192 && b <= 8192) {
+                         readFrame(in, a, b);
+@@ -495,9 +513,13 @@ final class PanelLink {
+                 }
+             } catch (IOException e) {
+-                // Not running yet, or gone: try again.
++                if (notified && running && allowShared) {
++                    allowShared = false;
++                    android.util.Log.w("HakiScanout", "Falling back to socket frames", e);
++                }
+             } finally {
+                 releaseFrameBuffer();
+                 sensors.off();
+                 synchronized (this) {
++                    sharedDisplay = false;
+                     socket = null;
+                     output = null;
+diff --git a/app/src/dev/idroid/panel/PanelView.java b/app/src/dev/idroid/panel/PanelView.java
+index 32d3b83..86651f3 100644
+--- a/app/src/dev/idroid/panel/PanelView.java
++++ b/app/src/dev/idroid/panel/PanelView.java
+@@ -574,4 +574,5 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
+         if (!hasExternal) {
+             DisplayLink.surface(this, holder.getSurface());
++            if (link != null) link.refreshSharedDisplay();
+             color.target(this);
+             syncCursorLayer();
+@@ -655,4 +656,5 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
+             if (targetChanged) {
+                 DisplayLink.surface(this, activeView, activeSurface);
++                if (link != null && activeSurface != null) link.refreshSharedDisplay();
+                 color.target(activeSurface != null ? activeView : null);
+                 if (activeSurface != null) syncCursorLayer();
+@@ -1226,4 +1228,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
+     void onLayerShown() {
+         if (!DisplayLink.onScreen(this)) return;
++        if (legacy) {
++            draw();
++            keepMoving();
++        }
+         boolean hadFrame;
+         synchronized (lock) {

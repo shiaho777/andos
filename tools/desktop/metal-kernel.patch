@@ -1,0 +1,688 @@
+diff --git a/kernel/gpu.cpp b/kernel/gpu.cpp
+--- a/kernel/gpu.cpp
++++ b/kernel/gpu.cpp
+@@ -32,4 +32,5 @@
+ #include "pidfd.h"
+ #include "shm.h"
++#include "threads.h"
+ #include "signals.h"
+ #include "vm.h"
+@@ -1133,4 +1134,5 @@
+ void frame_thread(bool compositor) {
+   if (g_host.empty()) return;
++  if (compositor) threads::frame_qos(true);
+   // A connection of its own: the display's is the swap thread's alone, and this is asked once
+   // a thread.
+@@ -1142,8 +1144,9 @@
+ 
+ bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t period_ns, uint32_t swap,
+-                     uint64_t not_before_ns) {
++                     uint64_t not_before_ns, bool* pending, uint64_t merged) {
+   uint64_t out = 0;
+   const bool shown =
+-      display_call(gpulink::kPresent, {surface, since_ns, period_ns, swap, not_before_ns}, &out) == 0;
++      display_call(gpulink::kPresent, {surface, since_ns, period_ns, swap, not_before_ns, pending ? 1u : 0u, merged}, &out) == 0;
++  if (pending) *pending = shown && out == 2;
+   if (copied) *copied = shown && out == 1;
+   return shown;
+@@ -1212,5 +1215,5 @@
+ void surface_lock(uint32_t id, bool read_only) { any_call(gpulink::kSurfaceLock, {id, read_only ? 1u : 0u}); }
+ 
+-bool surface_gone(uint32_t id) { return any_call(gpulink::kSurfaceGone, {id}) == 0; }
++bool surface_gone(uint32_t id) { return any_call(gpulink::kSurfaceGone, {id, 1}) == 0; }
+ 
+ }  // namespace idroid::gpu
+diff --git a/kernel/gpu.h b/kernel/gpu.h
+--- a/kernel/gpu.h
++++ b/kernel/gpu.h
+@@ -107,5 +107,5 @@
+ // (kernel/frame_pace.h).
+ bool present_surface(uint32_t surface, bool* copied = nullptr, uint64_t since_ns = 0, uint64_t period_ns = 0,
+-                     uint32_t swap = 0, uint64_t not_before_ns = 0);
++                     uint32_t swap = 0, uint64_t not_before_ns = 0, bool* pending = nullptr, uint64_t merged = 0);
+ // A swap the screen has shown (kernel/gpu_link.h's kShown): the id its present gave, when its
+ // picture was on the glass (CLOCK_MONOTONIC nanoseconds) and how long before that the screen's
+diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -44,4 +44,5 @@
+ #include "gpu.h"
+ #include "home_cores.h"
++#include "EdgeSwipe.h"
+ #include "hostlink.h"
+ #include "iokit_package.h"
+@@ -2157,5 +2158,9 @@
+   }
+   __atomic_store_n(&queue[2], new_tail, __ATOMIC_RELEASE);
+-  if (tail == __atomic_load_n(&queue[1], __ATOMIC_ACQUIRE)) {
++  if (head != tail) {
++    __atomic_thread_fence(__ATOMIC_SEQ_CST);
++    head = __atomic_load_n(&queue[1], __ATOMIC_RELAXED);
++  }
++  if (head == tail) {
+     // Data available: an empty message to the notification port.
+     uint32_t msg[6] = {20 /*MAKE_SEND*/, 24, port, 0, 0, 0};
+@@ -2264,4 +2269,6 @@
+ struct FrameInfo {
+   FramePhase phase;
++  bool adjust = true;
++  bool legacy = false;
+   FramePace pace;
+   std::mutex lock;  // all of it
+@@ -2336,4 +2343,5 @@
+   std::lock_guard<std::mutex> hold(f.lock);
+   if (!f.on || !requested || !period_ns || !f.lead_ns || !f.glass_ns) return 0;
++  if (f.legacy && !f.queue && (!g_adaptive_phase || !f.adjust)) return 0;
+   const uint64_t lead = g_glass_lead_us >= 0 ? static_cast<uint64_t>(g_glass_lead_us) * 1000 : f.phase.lead(f.lead_ns);
+   uint64_t asked = ns_of_mach_time(requested) + lead;
+@@ -2354,5 +2362,6 @@
+   FrameInfo& f = g_frame_info;
+   std::lock_guard<std::mutex> hold(f.lock);
+-  if (!f.on || !f.queue || !f.notify_port || !f.mask) return;
++  const bool reports = f.queue && f.notify_port && f.mask;
++  if (!f.on || (!reports && !f.legacy)) return;
+   const uint64_t hz = hostlink::g_refresh_hz > 0 ? static_cast<uint64_t>(hostlink::g_refresh_hz) : 60;
+   const uint64_t now = commpage::absolute_time();
+@@ -2376,5 +2385,5 @@
+       const bool valid = interval && interval + period / 20 >= period && interval <= period + period / 20;
+       f.pace.shown(swap, glass_ns, delivery >> 32, static_cast<uint32_t>(delivery), valid, slack);
+-      if (g_adaptive_phase && g_glass_lead_us < 0)
++      if (f.adjust && g_adaptive_phase && g_glass_lead_us < 0)
+         f.phase.observe(glass_ns, period, f.lead_ns, slack, valid);
+       if (log_on(Log::kFrames))
+@@ -2392,4 +2401,5 @@
+     when = f.told + (now > f.told ? now - f.told : 0) / interval * interval;
+   }
++  if (!reports) return;
+   if (when < f.told) when = f.told;
+   f.told = when;
+@@ -2413,4 +2423,14 @@
+ void* carry_frame_info(void*) {
+   int link = -1;
++  char test_path[path::kMax]{};
++  for (int i = 0; i < proc::g_nguest_env; ++i) {
++    if (proc::g_guest_env_all[i] && !strcmp(proc::g_guest_env[i], "HAKIOS_SWITCH_TEST=1")) {
++      if (path::resolve("/private/var/idroid/switch-mode", true, test_path)) test_path[0] = 0;
++      break;
++    }
++  }
++  int mode = -1;
++  uint64_t checked = 0;
++  unsigned frames = 0, valid = 0, moved = 0, paced = 0;
+   unsigned feedback = g_frame_pace ? gpulink::kTransit : 0;
+   if (g_frame_pace && g_adaptive_phase && g_glass_lead_us < 0) feedback |= gpulink::kTimeline;
+@@ -2432,7 +2452,38 @@
+       continue;
+     }
++    if (test_path[0] && n > 0) {
++      const uint64_t now = frames_now_ns();
++      if (now - checked >= 250000000) {
++        checked = now;
++        int fd = open(test_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++        if (fd >= 0) {
++          char value;
++          const bool ok = read(fd, &value, 1) == 1 && value >= '0' && value <= '7';
++          close(fd);
++          if (ok && mode != value - '0') {
++            mode = value - '0';
++            frames = valid = moved = paced = 0;
++            std::lock_guard<std::mutex> hold(g_frame_info.lock);
++            g_frame_info.phase = {};
++            g_frame_info.pace = {};
++            g_frame_info.adjust = mode & 2;
++            logf("switch test: mode=%d phase=%d", mode, g_frame_info.adjust && (feedback & gpulink::kTimeline));
++          }
++        }
++      }
++    }
+     for (int i = 0; i < n; ++i) {
+       const auto& s = shown[i];
+       frame_info_tell(s.swap, s.glass_ns, s.lead_ns, s.budget, s.delivery);
++      if (mode >= 0 && s.glass_ns) {
++        std::lock_guard<std::mutex> hold(g_frame_info.lock);
++        valid += (s.budget >> 32) != 0;
++        paced += g_frame_info.pace.later() != 0;
++        moved += g_frame_info.phase.lead(g_frame_info.lead_ns) != g_frame_info.lead_ns;
++        if (++frames % 32 == 0)
++          logf("switch phase: mode=%d frames=%u timeline=%u adjusted=%u paced=%u lead=%llu queue=%d port=%d mask=%u", mode, frames, valid, moved, paced,
++               static_cast<unsigned long long>(g_frame_info.lead_ns), g_frame_info.queue != nullptr,
++               g_frame_info.notify_port != 0, g_frame_info.mask);
++      }
+     }
+   }
+@@ -2489,4 +2540,5 @@
+   std::vector<SwapLayer> layers;  // bottom first
+   std::vector<SwapEvent> waits, signals;
++  uint64_t merged = 0;
+   uint64_t queued_ns = 0;  // when SwapEnd gave it, CLOCK_MONOTONIC: the host times the frame from it
+   uint64_t requested = 0;  // the presentation time it asks for, a mach continuous time (0: none)
+@@ -2496,4 +2548,7 @@
+ // How long a swap waits for its picture before it is shown as it is.
+ constexpr uint32_t kSwapWaitMs = 1000;
++
++bool is_eventless_swap(const Swap& swap);
++bool newer_swap_queued();
+ 
+ bool valid_picture_layout(const iosurface::Props& lay) {
+@@ -2604,6 +2659,14 @@
+   bool copied = result == Result::Copied || result == Result::Released;
+   bool on_host = copied || result == Result::Held;
+-  if (swap && (result == Result::Separate || result == Result::WaitFailed))
+-    on_host = gpu::present_surface(surface_id, &copied, swap->queued_ns, period_ns, swap_id, not_before_ns);
++  bool pending = false;
++  if (swap && (result == Result::Separate || result == Result::WaitFailed)) {
++    const bool eventless = is_eventless_swap(*swap);
++    uint64_t merged = swap->merged;
++    do {
++      on_host = gpu::present_surface(surface_id, &copied, swap->queued_ns, period_ns, swap_id,
++                                     not_before_ns, eventless ? &pending : nullptr, merged);
++      merged = 0;
++    } while (pending && !newer_swap_queued() && frames_now_ns() - swap->queued_ns < kSwapWaitMs * 1000000ull);
++  }
+   // A picture the panel link carries (one the CPU made: the host holds no texture of it) is
+   // shown only where the host's display lets go of the GPU picture it showed before.
+@@ -2613,5 +2676,5 @@
+   // The host's screen tells of its swaps itself (carry_frame_info); of any other nothing does,
+   // nor of those an older host shows.
+-  if (!on_host || frame_info_untold()) frame_info_tell(swap_id, 0, 0);
++  if (!on_host || pending || frame_info_untold()) frame_info_tell(swap_id, 0, 0);
+   return copied;
+ }
+@@ -2768,4 +2831,14 @@
+   // can run on a guest worker that will later take unrelated work.
+   pthread_setname_np(pthread_self(), "display-swap");
++  if (!strcmp(g_exe_path, "/usr/libexec/backboardd")) {
++    bool metal = false, reclaim = true;
++    for (int i = 0; i < proc::g_nguest_env; ++i) {
++      if (!proc::g_guest_env_all[i]) continue;
++      const std::string_view env(proc::g_guest_env[i]);
++      if (env.starts_with("HAKIOS_SB_METAL=")) metal = env == "HAKIOS_SB_METAL=1";
++      if (env.starts_with("HAKIOS_SURFACE_REAPER=")) reclaim = env == "HAKIOS_SURFACE_REAPER=1";
++    }
++    if (metal && reclaim) iosurface::start_reaper();
++  }
+   setpriority(PRIO_PROCESS, 0, -8);
+   std::vector<SwapEvent> shown;  // the signals of the swap on the glass
+@@ -2785,4 +2858,5 @@
+           hold.unlock();
+           hostlink::changed(g_front_on_host.load());
++          iosurface::retry_deferred();
+           hold.lock();
+         }
+@@ -2867,4 +2941,18 @@
+ }
+ 
++bool newer_swap_queued() {
++  std::lock_guard<std::mutex> hold(g_swaps_lock);
++  if (g_swaps.empty()) return false;
++  const Swap& next = g_swaps.front();
++  if (next.blank) return true;
++  if (!is_eventless_swap(next)) return false;
++  if (Composer::composes(next)) return true;
++  if (!next.surface) return false;
++  if (next.held) return true;
++  return std::any_of(next.layers.begin(), next.layers.end(), [&](const SwapLayer& layer) {
++    return layer.surface == next.surface && layer.held && layer.presentable;
++  });
++}
++
+ bool is_eventless_swap(const Swap& swap) {
+   return !swap.blank && swap.waits.empty() && swap.signals.empty();
+@@ -2960,4 +3048,5 @@
+     while (!g_swaps.empty() && is_eventless_swap(g_swaps.back()) &&
+            (replaces_frame || (!g_swaps.back().surface && !Composer::composes(g_swaps.back())))) {
++      swap.merged += 1 + g_swaps.back().merged;
+       dropped.push_back(std::move(g_swaps.back()));
+       g_swaps.pop_back();
+@@ -3165,5 +3254,5 @@
+ // given last to the same queue, which it becomes: a queue's times do not go back, while
+ // each sensor's are its own. Lock held.
+-uint64_t mach_time_of(uint64_t& floor, uint64_t host_ns) {
++uint64_t mach_time_of(uint64_t& floor, uint64_t host_ns, bool bottom = false) {
+   uint64_t at = commpage::absolute_time();
+   if (host_ns) {
+@@ -3173,5 +3262,8 @@
+     constexpr uint64_t rate = commpage::kFrequency;
+     // An app that was held up hands on what it has late: a quarter of a second is believed.
+-    if (host_ns <= now_ns && now_ns - host_ns < 250000000ull) at -= (now_ns - host_ns) * rate / 1000000000ull;
++    if (host_ns <= now_ns && now_ns - host_ns < (bottom ? 1000000000ull : 250000000ull)) {
++      const uint64_t ticks = (now_ns - host_ns) * rate / 1000000000ull;
++      if (at >= ticks) at -= ticks;
++    }
+   }
+   if (at < floor) at = floor;
+@@ -3263,4 +3355,38 @@
+   auto& f = g_fingers[finger];
+   if ((phase == 0) == f.down) return;  // a second down, or a move or up with no contact
++  static EdgeSwipe swipe;
++  static const unsigned options = [] {
++    unsigned value = 0;
++    for (int i = 0; i < proc::g_nguest_env; ++i) {
++      if (!proc::g_guest_env_all[i]) continue;
++      if (!strcmp(proc::g_guest_env[i], "HAKIOS_INTERACTIVE_METAL=1")) value |= 1;
++      if (!strcmp(proc::g_guest_env[i], "HAKIOS_SWITCH_TEST=1")) value |= 2;
++    }
++    return value;
++  }();
++  if (options && !phase) {
++    if (finger) swipe.single = false;
++    else {
++      const bool alone = std::none_of(g_fingers + 1, g_fingers + 5, [](const auto& other) { return other.down; });
++      swipe.begin(y > 1 - 2.0f / 25.4f * kPanelPpi / kPanelHeight, alone, time_ns);
++    }
++  }
++  const bool bottom = !finger && swipe.active;
++  const uint64_t arrived_ns = bottom ? frames_now_ns() : 0;
++  if (bottom && (options & 1) && swipe.needs_position(phase, x - f.x, time_ns, arrived_ns)) {
++    touch_from_host(d, finger, 1, x, y, time_ns);
++    swipe.at_lift = swipe.moves != 0;
++  }
++  if (phase == 1 && d.queue) {
++    const uint32_t head = __atomic_load_n(d.queue + 1, __ATOMIC_ACQUIRE);
++    const uint32_t tail = __atomic_load_n(d.queue + 2, __ATOMIC_RELAXED);
++    const uint32_t space = head > tail ? head - tail : kHidQueueSize - tail + head;
++    constexpr uint32_t report = 4 + sizeof(HidEventHeader) + 6 * 104;
++    if (space <= (2 + std::size(g_fingers)) * report) {
++      if (bottom) swipe.note(phase, time_ns, false);
++      return;
++    }
++  }
++  const bool moved_at_lift = phase == 2 && (f.x != x || f.y != y);
+   if (!finger && phase == 0) home_cores::begin();
+   if (!finger && phase >= 2) home_cores::end();
+@@ -3272,4 +3398,5 @@
+   constexpr uint32_t kDigitizer = 11, kHand = 3, kFinger = 2;
+   uint32_t change = phase == 1 ? kPosition : (kRange | kTouch);
++  if (moved_at_lift) change |= kPosition;
+   // A contact that begins at the rim of the sensor is a finger coming in over the edge
+   // of the glass; the sensor says so, and edge swipes (Home, Control Center, back) are
+@@ -3297,5 +3424,6 @@
+   const bool trace_move = phase == 1 && log_on(Log::kFrames);
+   const auto arrived = trace_move ? commpage::absolute_time() : 0;
+-  q.head.timestamp = mach_time_of(d.input_time, time_ns);
++  const bool delayed = bottom && (options & 1) && swipe.preserve(time_ns, arrived_ns);
++  q.head.timestamp = mach_time_of(d.input_time, time_ns, delayed);
+   if (trace_move) touches_note(arrived, q.head.timestamp);
+   q.head.sender = g_nodes[d.node].id;
+@@ -3331,5 +3459,16 @@
+   }
+   hand.options = q.head.options | kOptDisplayIntegrated | 0x10;
+-  hid_enqueue(d, &q, sizeof(HidEventHeader) + q.head.event_count * sizeof(Contact));
++  if (!d.queue || !d.notify_port) return;
++  const bool queued = data_queue_put(d.queue, kHidQueueSize, d.notify_port, &q,
++                                     sizeof(HidEventHeader) + q.head.event_count * sizeof(Contact));
++  if (bottom) {
++    swipe.note(phase, time_ns, queued);
++    if (phase >= 2 && (options & 2))
++      logf("switch input: start=%llu end=%llu arrived=%llu phase=%u single=%d down=%d moves=%u drops=%u lift=%d queued=%d",
++           (unsigned long long)swipe.start, (unsigned long long)time_ns, (unsigned long long)arrived_ns,
++           phase, swipe.single, swipe.began, swipe.moves, swipe.drops, swipe.at_lift, queued);
++  }
++  if (!queued || (phase != 1 && f.from_edge && log_on(Log::kFrames)))
++    logf("touch edge: finger %u phase %u queued %d", finger, phase, queued);
+ }
+ 
+@@ -5686,10 +5825,14 @@
+         } else if (selector == 25 && scalar_out >= 1) {  // GetPowerState
+           oscal[0] = g_panel_on->load(std::memory_order_acquire);
+-        } else if (selector == 74 && !scalars.empty() && scalar_out >= 2) {  // frame info: a name
++        } else if (selector == 74 && !scalars.empty() && scalar_out >= 1) {
+           // None where nothing tells when a swap was on the glass: the compositor's timer
+           // then runs free, as it does on a display that reports no timing.
+           if (frame_info_told() && scalars[0] < kFrameInfoCount) {
++            if (scalar_out == 1) {
++              std::lock_guard<std::mutex> hold(g_frame_info.lock);
++              g_frame_info.legacy = true;
++            }
+             oscal[0] = kFrameInfoCount;
+-            oscal[1] = 1;  // by a data queue
++            if (scalar_out >= 2) oscal[1] = 1;
+             const char* name = kFrameInfoNames[scalars[0]];
+             if (strlen(name) < inband_out) memcpy(obytes.data(), name, strlen(name));
+diff --git a/kernel/iosurface.cpp b/kernel/iosurface.cpp
+--- a/kernel/iosurface.cpp
++++ b/kernel/iosurface.cpp
+@@ -9,4 +9,7 @@
+ #include <sys/mman.h>
+ #include <sys/stat.h>
++#include <sys/resource.h>
++#include <pthread.h>
++#include "signals.h"
+ #include <unistd.h>
+ 
+@@ -14,4 +17,5 @@
+ #include <atomic>
+ #include <cerrno>
++#include <chrono>
+ #include <cstdio>
+ #include <cstring>
+@@ -80,4 +84,11 @@
+   uint32_t next_id;
+   Surface s[kMaxSurfaces];
++  uint64_t retry[kMaxSurfaces];
++  unsigned pending, cursor;
++  shm::Lock discard[kKvLockStripes];
++  std::atomic<uint32_t> wake;
++  int worker;
++  uint64_t progress, retained, queued, completed, bytes;
++  bool initial[kMaxSurfaces];
+   KvStripe kv_locks[kKvLockStripes];
+ };
+@@ -724,18 +735,133 @@
+ }
+ 
++uint64_t surface_time_ms() {
++  return std::chrono::duration_cast<std::chrono::milliseconds>(
++      std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
++bool worker_ready(uint64_t now) {
++  return g->worker && (!g->pending || now <= g->progress + 250);
++}
++
++void retire_surface(unsigned index, uint32_t id, bool on_gpu, uint64_t lease, bool retry) {
++  int fd = -1;
++  uint64_t size = 0, at, bytes;
++  bool ready = (!on_gpu || gpu::surface_gone(id)) && gpu::surface_ram(&fd, &size);
++  shm::Hold exclusive(g->discard[index % kKvLockStripes]);
++  auto& s = g->s[index];
++  {
++    shm::Hold h(g->lock);
++    if (!s.used || !s.dying || s.id != id || g->retry[index] != lease) return;
++    at = s.ram_at;
++    bytes = s.ram_len;
++  }
++  const bool freed = ready && at <= size && bytes <= size - at &&
++      fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, at, bytes) == 0;
++  {
++    shm::Hold h(g->lock);
++    if (!s.used || !s.dying || s.id != id || g->retry[index] != lease) return;
++    if (freed) {
++      s.used = false;
++      g->retry[index] = 0;
++      g->retained -= bytes;
++      --g->pending;
++      ++g->completed;
++      g->bytes += bytes;
++    } else {
++      g->retry[index] = surface_time_ms() + (retry ? 100 : 16);
++    }
++    g->initial[index] = false;
++  }
++  if (freed && retry) logf("ikernel: IOSurface %u reclaimed %llu bytes", id, (unsigned long long)bytes);
++  if (!freed && !retry) logf("ikernel: IOSurface %u deferred %llu bytes", id, (unsigned long long)bytes);
++  if (!freed) shm::wake_all(&g->wake);
++}
++
++int64_t reap_surfaces(bool background = false, bool force = false) {
++  unsigned scanned = 0;
++  uint64_t next = UINT64_MAX;
++  for (int work = 0; work < 4; ++work) {
++    unsigned i;
++    uint32_t id;
++    bool on_gpu, retry;
++    uint64_t now = surface_time_ms();
++    {
++      shm::Hold h(g->lock);
++      if (background) g->progress = now;
++      if (!g->pending || (!background && !force && worker_ready(now))) return -1;
++      do {
++        if (scanned++ == kMaxSurfaces)
++          return next == UINT64_MAX ? 100000000 : next > now ? static_cast<int64_t>(next - now) * 1000000 : 0;
++        i = g->cursor++ % kMaxSurfaces;
++        if (g->retry[i] > now) next = std::min(next, g->retry[i]);
++      } while (!g->retry[i] || g->retry[i] > now);
++      id = g->s[i].id;
++      on_gpu = g->s[i].on_gpu;
++      retry = !g->initial[i];
++      g->retry[i] = now + 5000;
++    }
++    retire_surface(i, id, on_gpu, now + 5000, retry);
++  }
++  return 0;
++}
++
++void* surface_worker(void*) {
++  pthread_setname_np(pthread_self(), "iosurface-reap");
++  setpriority(PRIO_PROCESS, 0, 2);
++  {
++    shm::Hold h(g->lock);
++    g->worker = getpid();
++  }
++  for (;;) {
++    uint32_t seen = g->wake.load();
++    const auto delay = reap_surfaces(true);
++    if (delay) shm::wait_raw(&g->wake, seen, delay);
++  }
++}
++
++uint32_t reserve_surface(const Props& props, uint64_t size, uint64_t bytes, bool& in_ram, uint64_t& at) {
++  for (int pass = 0; pass < 2; ++pass) {
++    if (in_ram) reap_surfaces(false, pass != 0);
++    shm::Hold h(g->lock);
++    const bool fits = in_ram && ram_room(bytes, size, &at);
++    if (!pass && in_ram && !fits && g->pending) continue;
++    for (auto& s : g->s) {
++      if (s.used) continue;
++      uint32_t id = g->next_id++;
++      if (!id) id = g->next_id++;
++      in_ram = fits;
++      s = {true, id, 1, props, fits, false, false, at, bytes};
++      return id;
++    }
++    if (!in_ram || !g->pending) break;
++  }
++  return 0;
++}
++
+ void drop_global(uint32_t id) {
+-  bool gone = false, in_ram = false, on_gpu = false;
+-  uint64_t ram_at = 0, ram_len = 0;
++  bool in_ram, on_gpu;
++  unsigned index;
++  const uint64_t now = surface_time_ms(), lease = now + 5000;
++  bool background = false;
+   {
+     shm::Hold h(g->lock);
+     Surface* s = find(id);
+-    if (s && --s->refs <= 0) {
+-      gone = true;
+-      in_ram = s->in_ram, on_gpu = s->on_gpu, ram_at = s->ram_at, ram_len = s->ram_len;
+-      if (in_ram) s->dying = true;  // its part of the surface RAM stays its own for now
+-      else s->used = false;
+-    }
+-  }
+-  if (!gone) return;
++    if (!s || --s->refs > 0) return;
++    index = s - g->s;
++    in_ram = s->in_ram;
++    on_gpu = s->on_gpu;
++    if (in_ram) {
++      s->dying = true;
++      background = worker_ready(now) && g->pending < 32 && g->retained + s->ram_len <= (64ull << 20);
++      if (!g->pending) g->progress = now;
++      g->initial[index] = true;
++      g->retained += s->ram_len;
++      g->retry[index] = background ? now : lease;
++      if (background) ++g->queued;
++      ++g->pending;
++    } else {
++      s->used = false;
++    }
++  }
+   {
+     char aux[path::kMax + 64];
+@@ -749,19 +875,6 @@
+     return;
+   }
+-  // The GPU's host writes its copy of a surface to the pixels as it lets go of them, after the
+-  // surface's last holder has: the part is given out again only once it has.
+-  if (on_gpu && !gpu::surface_gone(id)) {
+-    logf("ikernel: IOSurface %u is gone and the GPU's host still uses its pixels: their %llu bytes stay unused",
+-         id, (unsigned long long)ram_len);
+-    return;
+-  }
+-  // Its memory back to the system, and zeros for the surface that takes the part next.
+-  int fd = -1;
+-  uint64_t ram_size = 0;
+-  if (gpu::surface_ram(&fd, &ram_size))
+-    fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, static_cast<off_t>(ram_at), static_cast<off_t>(ram_len));
+-  shm::Hold h(g->lock);
+-  for (auto& s : g->s)
+-    if (s.used && s.dying && s.id == id) s.used = false;
++  if (background) shm::wake_all(&g->wake);
++  else retire_surface(index, id, on_gpu, lease, false);
+ }
+ 
+@@ -1228,5 +1341,4 @@
+         return kIOReturnBadArgument;
+       }
+-      uint32_t id = 0;
+       // In the surface RAM where the GPU's host has one with room; a file of its own otherwise.
+       int ram_fd = -1;
+@@ -1234,15 +1346,5 @@
+       const uint64_t ram_len = kStatePage + p.alloc_size;
+       bool in_ram = gpu::surface_ram(&ram_fd, &ram_size);
+-      {
+-        shm::Hold h(g->lock);
+-        in_ram = in_ram && ram_room(ram_len, ram_size, &ram_at);
+-        for (auto& s : g->s)
+-          if (!s.used) {
+-            id = g->next_id++;
+-            if (!id) id = g->next_id++;
+-            s = {true, id, 1, p, in_ram, false, false, ram_at, ram_len};
+-            break;
+-          }
+-      }
++      const uint32_t id = reserve_surface(p, ram_size, ram_len, in_ram, ram_at);
+       if (!id) {
+         create_failed("surface table full", p, kIOReturnNoMemory);
+@@ -1490,4 +1592,28 @@
+ }
+ 
++void start_reaper() {
++  if (!g) return;
++  pthread_t worker;
++  if (create_host_thread(&worker, nullptr, surface_worker, nullptr) == 0) pthread_detach(worker);
++  else logf("ikernel: IOSurface worker unavailable");
++}
++
++void retry_deferred() {
++  if (!g) return;
++  reap_surfaces();
++  uint64_t queued, completed, bytes, retained;
++  {
++    shm::Hold h(g->lock);
++    if (!g->worker) return;
++    queued = g->queued;
++    completed = g->completed;
++    bytes = g->bytes;
++    retained = g->retained;
++  }
++  logf("ikernel: IOSurface totals queued=%llu completed=%llu bytes=%llu retained=%llu",
++       (unsigned long long)queued, (unsigned long long)completed,
++       (unsigned long long)bytes, (unsigned long long)retained);
++}
++
+ void unhold(uint32_t id) {
+   if (detach(id)) drop_global(id);
+diff --git a/kernel/iosurface.h b/kernel/iosurface.h
+--- a/kernel/iosurface.h
++++ b/kernel/iosurface.h
+@@ -73,4 +73,6 @@
+ bool hold(uint32_t id, Props* layout, void** base);
+ void unhold(uint32_t id);
++void start_reaper();
++void retry_deferred();
+ 
+ // For the GPU (the bundle's ask for a surface's block in place): where the pixels of surface
+diff --git a/kernel/threads.h b/kernel/threads.h
+--- a/kernel/threads.h
++++ b/kernel/threads.h
+@@ -58,4 +58,5 @@
+ extern bool g_qos_nice;
+ void qos_nice_init();
++bool frame_qos(bool compositor);
+ void qos_nice_reset_self();
+ void qos_nice_apply(uint32_t qos);
+diff --git a/kernel/threads.cpp b/kernel/threads.cpp
+--- a/kernel/threads.cpp
++++ b/kernel/threads.cpp
+@@ -27,4 +27,8 @@
+ #include "lock.h"
+ #include "kevent.h"
++#include "proc.h"
++#include <string_view>
++
++namespace idroid { extern char g_exe_path[1024]; }
+ 
+ 
+@@ -700,4 +704,34 @@
+ }
+ 
++bool frame_qos(bool compositor) {
++  if (!g_nice_usable || t_worker) return false;
++  if (compositor ? strcmp(g_exe_path, "/usr/libexec/backboardd") != 0
++                 : self_tid() != getpid() || strcmp(g_exe_path, "/System/Library/CoreServices/SpringBoard.app/SpringBoard"))
++    return false;
++  bool metal = false;
++  int roles = 3;
++  int priority = 1;
++  for (int i = 0; i < proc::g_nguest_env; ++i) {
++    if (!proc::g_guest_env_all[i]) continue;
++    const std::string_view env(proc::g_guest_env[i]);
++    if (env.starts_with("HAKIOS_SB_METAL=")) metal = env == "HAKIOS_SB_METAL=1";
++    if (env.starts_with("HAKIOS_FRAME_PRIORITY="))
++      priority = env == "HAKIOS_FRAME_PRIORITY=2" ? 2 : env == "HAKIOS_FRAME_PRIORITY=1";
++    constexpr std::string_view key = "HAKIOS_FRAME_QOS=";
++    if (env.starts_with(key)) {
++      const auto value = env.substr(key.size());
++      roles = value.size() == 1 && value[0] >= '0' && value[0] <= '3' ? value[0] - '0' : 0;
++    }
++  }
++  if (!metal || !(roles & (compositor ? 2 : 1))) return false;
++  update_thread_nice(self_thread(), self_tid(), [priority, compositor](uint32_t st) {
++    st |= qos_nice::kStateFrameBit;
++    st &= ~qos_nice::kStateShellMainBit;
++    if (priority == 2 && !compositor) st |= qos_nice::kStateShellMainBit;
++    return priority ? st | qos_nice::kStateFramePriorityBit : st & ~qos_nice::kStateFramePriorityBit;
++  });
++  return true;
++}
++
+ void registered() {
+   Hold h(g_wq_lock);
+diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
+--- a/kernel/bsd.cpp
++++ b/kernel/bsd.cpp
+@@ -3881,5 +3881,5 @@
+         // An app's main thread draws its frames: the GPU's host gives it the frame's
+         // performance hint (gpu.h).
+-        if (app) gpu::frame_thread();
++        if (threads::frame_qos(false) || app) gpu::frame_thread();
+       }
+       threads::registered();
+diff --git a/kernel/qos_nice.h b/kernel/qos_nice.h
+--- a/kernel/qos_nice.h
++++ b/kernel/qos_nice.h
+@@ -19,5 +19,6 @@
+   kPthreadStartSetSched = 0x02000000u, kPthreadStartQosClass = 0x08000000u,
+   kPthreadStartQosMask = 0x00ffffffu,
+-  kStateQosMask = 0x7u, kStateRealtimeBit = 0x10u, kStateBackgroundBit = 0x20u,
++  kStateQosMask = 0x7u, kStateRealtimeBit = 0x10u, kStateBackgroundBit = 0x20u, kStateFrameBit = 0x40u,
++  kStateFramePriorityBit = 0x80u, kStateShellMainBit = 0x100u,
+   kPolicyStandard = 1, kPolicyTimeConstraint = 2, kPolicyPrecedence = 3, kPolicyAffinity = 4,
+   kPolicyBackground = 5, kPolicyLatencyQos = 7, kPolicyThroughputQos = 8, kPolicyQos = 9,
+@@ -64,6 +65,10 @@
+ }
+ constexpr int effective_nice_delta(uint32_t st) {
+-  return (st & kStateBackgroundBit) ? kNiceBackground
+-         : (st & kStateRealtimeBit) ? kNiceRealtime : nice_for_qos(st & kStateQosMask);
++  if (st & kStateBackgroundBit) return kNiceBackground;
++  if (st & kStateRealtimeBit) return kNiceRealtime;
++  const int delta = nice_for_qos(st & kStateQosMask);
++  if (!(st & kStateFrameBit) || delta != kNiceDefault) return delta;
++  if (st & kStateShellMainBit) return kGuestNiceFloor;
++  return (st & kStateFramePriorityBit) ? kNiceRealtime : kNiceUserInteractive;
+ }
+ constexpr uint32_t apply_policy_state(uint32_t st, PolicyAction act) {

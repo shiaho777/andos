@@ -1,0 +1,16 @@
+diff --git a/guest/bundle/src/RgfxRenderPipelineState.mm b/guest/bundle/src/RgfxRenderPipelineState.mm
+--- a/guest/bundle/src/RgfxRenderPipelineState.mm
++++ b/guest/bundle/src/RgfxRenderPipelineState.mm
+@@ -328,6 +328,12 @@
+ 	}
+ 
++	if (!descriptor.vertexFunction) {
++		if (error)
++			*error = RgfxMakeError(RgfxMetalErrorInvalidDescriptor, @"render pipeline: missing vertex function");
++		return nil;
++	}
++
+ 	[RgfxFunction rgfxEndAtUnspecialised:descriptor.vertexFunction
+ 	                                 role:@"vertexFunction"
+ 	                             pipeline:@"Render"
+ 	                               device:device];

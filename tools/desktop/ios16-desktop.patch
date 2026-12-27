@@ -1,0 +1,612 @@
+diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
+index 6303dd6..ca8eaa7 100644
+--- a/kernel/bsd.cpp
++++ b/kernel/bsd.cpp
+@@ -3409,2 +3409,5 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+     case B_madvise: {
++      if (a[2] == 4 && a[0] == loader::g_cache.base && a[1] && vm::range_in_guest(a[0], a[1]) &&
++          !strcmp(g_exe_path, "/System/Library/CoreServices/SpringBoard.app/SpringBoard"))
++        loader::trim_cache_text(a[0], a[0] + a[1]);
+       // MADV_ZERO (11): every guest page the range touches reads as zeroes afterwards, or the
+diff --git a/kernel/bsd_sysctl.cpp b/kernel/bsd_sysctl.cpp
+index 4a184d8..14df5a2 100644
+--- a/kernel/bsd_sysctl.cpp
++++ b/kernel/bsd_sysctl.cpp
+@@ -165,3 +165,3 @@ const Entry kEntries[] = {
+     {"hw.cputype", {0}, [] { return i32(0x0100000C); }},
+-    {"hw.cpusubtype", {0}, [] { return i32(2); }},
++    {"hw.cpusubtype", {0}, [] { return i32(1); }},
+     {"hw.cpu64bit_capable", {0}, [] { return i32(1); }},
+@@ -674,2 +674,15 @@ Sys kern_procargs2(int32_t pid, uint64_t oldp, uint64_t oldlenp, uint64_t newp)
+
++constexpr int kGradeCpuType = 0x1ff8;
++constexpr char kGradeCpuName[] = "kern.grade_cputype";
++
++Sys grade_cpu(const uint64_t* a) {
++  uint32_t cpu[2];
++  if (a[5] < sizeof cpu) return Sys::fail(d::EINVAL_);
++  if (!a[4] || !copy_in(cpu, a[4], sizeof cpu)) return Sys::fail(d::EFAULT_);
++  uint32_t subtype = cpu[1] & 0x00ffffff;
++  int32_t grade = cpu[0] == 0x0100000c && subtype <= 1 ? 9 + subtype : 0;
++  int error = sysctl_detail::write_oid_reply(a[2], a[3], &grade, sizeof grade, copy_in, copy_out);
++  return error ? Sys::fail(error) : Sys::ok();
++}
++
+ }  // namespace
+@@ -690,2 +703,4 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
+     while (nl && nm[nl - 1] == 0) --nl;
++    if (nl == sizeof(kGradeCpuName) - 1 && !memcmp(nm, kGradeCpuName, nl))
++      return reply_oid(&kGradeCpuType, sizeof kGradeCpuType);
+     if (nl == sizeof(kProcCpuTypeName) - 1 && !memcmp(nm, kProcCpuTypeName, nl)) {
+@@ -742,2 +757,3 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
+     return oid_meta(name[1], name + 2, n - 2, a[2], a[3]);
++  if (n == 1 && name[0] == kGradeCpuType) return grade_cpu(a);
+   if (n == 1 && name[0] == kResolve4Oid) return resolve4(a);
+@@ -788,2 +804,3 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
+     return net_mib(kIfCountOid, 5, a[2], a[3]);
++  if (a[1] == sizeof(kGradeCpuName) - 1 && !memcmp(nm, kGradeCpuName, a[1])) return grade_cpu(a);
+   if (a[1] == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, a[1])) return resolve4(a);
+diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
+index 7bc3bdf..2c1bcc8 100644
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -1114,3 +1114,2 @@ void set_prop(Value& dict, const char* key, Value val) {
+ void sync_display_timing() {
+-  if (!g_panel_width && !g_panel_height && hostlink::g_refresh_hz <= 0) return;
+   auto find_mut = [](Value& dict, const char* key) -> Value* {
+@@ -1142,2 +1141,36 @@ void sync_display_timing() {
+     }
++    if (identity::phone()) {
++      Value off;
++      off.t = Value::kBool;
++      auto axis = [hz](uint32_t size) {
++        Value result;
++        auto rate = make_num((hz ? hz : 60) << 16, 32);
++        set_prop(result, "Active", make_num(size, 32));
++        set_prop(result, "Total", make_num(size, 32));
++        set_prop(result, "SyncRate", rate);
++        set_prop(result, "PreciseSyncRate", rate);
++        return result;
++      };
++      Value color, colors, mode, modes;
++      colors.t = modes.t = Value::kArray;
++      for (Value* entry : {&color, &mode}) {
++        set_prop(*entry, "ID", make_num(1, 32));
++        set_prop(*entry, "Score", make_num(1, 32));
++        set_prop(*entry, "IsVirtual", off);
++      }
++      set_prop(color, "PixelEncoding", make_num(0, 32));
++      set_prop(color, "Depth", make_num(8, 32));
++      set_prop(color, "Colorimetry", make_num(1, 32));
++      set_prop(color, "EOTF", make_num(1, 32));
++      set_prop(color, "DynamicRange", make_num(0, 32));
++      colors.arr.push_back(std::move(color));
++      set_prop(n.props, "ColorElements", colors);
++      set_prop(mode, "IsOverscanned", off);
++      set_prop(mode, "HorizontalAttributes", axis(w));
++      set_prop(mode, "VerticalAttributes", axis(h));
++      set_prop(mode, "ColorModes", std::move(colors));
++      modes.arr.push_back(std::move(mode));
++      set_prop(n.props, "TimingElements", std::move(modes));
++      continue;
++    }
+     Value* timings = find_mut(n.props, "TimingElements");
+@@ -1407,2 +1440,17 @@ void load() {
+   add_node(root, -1);
++  for (auto& node : g_nodes) {
++    if (node.cls != "AppleARMBacklight") continue;
++    for (auto& [key, calibration] : node.props.dict) {
++      if (key != "backlight-calibration-parameters" || calibration.t != Value::kDict) continue;
++      auto current = [&](const char* field, const char* level) {
++        if (calibration.get(field)) return;
++        const Value* value = calibration.get(level);
++        if (value && value->t == Value::kNumber)
++          calibration.dict.emplace_back(field, make_num(value->num));
++      };
++      current("current-for-max-backlight", "lMaxProduct");
++      current("current-for-mid-backlight", "lMidProduct");
++      current("hardware-max-current-limit", "lMaxPanel");
++    }
++  }
+   // MobileGestalt reads the backing scale from IODeviceTree:/chosen (fwprep/registry.go).
+@@ -3235,65 +3283,52 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
+   if (f.from_edge) change |= kFromEdgeTip;
+-  const bool mac = identity::mac();
+-
+-  struct Element {
+-    HidEventHeader h;
+-    HidDigitizerEventData e;
+-  } __attribute__((packed));
+-  Element q[6] = {};
+-  HidEventHeader head{};
++  struct Contact {
++    uint32_t size, type, options, depth;
++    uint32_t x, y, z, index, transducer, identity, mask, children, buttons;
++    uint32_t pressure, barrel, twist, orientation, quality, density, irregularity;
++    uint32_t major, minor, accuracy, generation, will_update, did_update;
++  };
++  static_assert(sizeof(Contact) == 104);
++  struct {
++    HidEventHeader head;
++    Contact contacts[6];
++  } q{};
++  static_assert(sizeof(q) == 28 + 6 * 104);
++  auto fixed = [](float value) { return static_cast<uint32_t>(value * 65536.0f); };
+   const bool trace_move = phase == 1 && log_on(Log::kFrames);
+-  const uint64_t arrived = trace_move ? commpage::absolute_time() : 0;
+-  head.timestamp = mach_time_of(d.input_time, time_ns);
+-  if (trace_move) touches_note(arrived, head.timestamp);
+-  head.sender = g_nodes[d.node].id;
+-  HidDigitizerEventData hand{};
+-  hand.size = sizeof hand;
++  const auto arrived = trace_move ? commpage::absolute_time() : 0;
++  q.head.timestamp = mach_time_of(d.input_time, time_ns);
++  if (trace_move) touches_note(arrived, q.head.timestamp);
++  q.head.sender = g_nodes[d.node].id;
++  q.head.options = kHidOptAbsolute;
++  q.head.event_count = 1;
++  Contact& hand = q.contacts[0];
++  hand.size = sizeof(Contact);
+   hand.type = kDigitizer;
+-  // IOHIDEventOptionIsCollection (IOHIDFamily's IOHIDEventTypes.h, also observed
+-  // by setting DigitizerCollection in macOS 26B131). Without it, macOS uses the
+-  // parent as a single contact and ignores the identities of its finger children.
+-  constexpr uint32_t kOptCollection = 1u << 1;
+-  hand.transducer_type = kHand;
+-  hand.event_mask = change & ~kFromEdgeTip;
+-  unsigned active = 0;
+-  double sum_x = 0, sum_y = 0;
+-  uint32_t n = 1;
++  hand.transducer = kHand;
++  hand.mask = change & ~(kRange | kFromEdgeTip);
++  hand.x = fixed(f.x);
++  hand.y = fixed(f.y);
+   for (uint32_t k = 0; k < 5; ++k) {
+-    auto& g = g_fingers[k];
+-    bool changed = k == finger;
+-    if (!g.down && !changed) continue;
+-    if (g.down) {
+-      ++active;
+-      if (mac) {
+-        sum_x += g.x;
+-        sum_y += g.y;
+-      }
+-    }
+-    HidDigitizerEventData e{};
+-    e.size = sizeof e;
+-    e.type = kDigitizer;
+-    e.options = kHidOptAbsolute | (g.down ? kOptRange | kOptTouch : 0);
+-    e.depth = 1;
+-    e.x = g.x;
+-    e.y = g.y;
+-    e.transducer_index = k + 1;
+-    e.transducer_type = kFinger;
+-    e.identity = k + 2;
+-    e.event_mask = changed ? change : 0;
+-    e.orientation_type = 2;  // quality: the values the firmware gives a finger event
+-    e.quality = e.density = e.irregularity = 1.0;
+-    e.major_radius = e.minor_radius = 5.0;
+-    hand.child_event_mask |= e.event_mask;
+-    q[n].h = head;
+-    q[n].h.options = e.options;
+-    q[n++].e = e;
+-  }
+-  head.options = kHidOptAbsolute | (active ? kOptRange | kOptTouch : 0);
+-  hand.options = head.options | kOptDisplayIntegrated | (mac ? kOptCollection : 0);
+-  hand.x = mac && active ? sum_x / active : f.x;
+-  hand.y = mac && active ? sum_y / active : f.y;
+-  q[0].h = head;
+-  q[0].e = hand;
+-  for (uint32_t k = 0; k < n; ++k) q[k].h.event_count = n;
+-  hid_enqueue(d, q, n * static_cast<uint32_t>(sizeof(Element)));
++    const auto& g = g_fingers[k];
++    if (!g.down && k != finger) continue;
++    if (g.down) q.head.options |= kOptRange | kOptTouch;
++    Contact& contact = q.contacts[q.head.event_count++];
++    contact.size = sizeof(Contact);
++    contact.type = kDigitizer;
++    contact.options = kHidOptAbsolute | kOptDisplayIntegrated | (g.down ? kOptRange | kOptTouch : 0);
++    contact.depth = 1;
++    contact.x = fixed(g.x);
++    contact.y = fixed(g.y);
++    contact.index = k + 1;
++    contact.transducer = kFinger;
++    contact.identity = k + 2;
++    contact.mask = k == finger ? change : (g.from_edge ? kFromEdgeTip : 0);
++    contact.pressure = g.down ? fixed(1) : 0;
++    contact.orientation = 2;
++    contact.quality = contact.density = contact.irregularity = fixed(1);
++    contact.major = contact.minor = fixed(5);
++    hand.children |= contact.mask;
++  }
++  hand.options = q.head.options | kOptDisplayIntegrated | 0x10;
++  hid_enqueue(d, &q, sizeof(HidEventHeader) + q.head.event_count * sizeof(Contact));
+ }
+@@ -4815,2 +4850,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+       std::vector<uint64_t> found = match_all(m);
++      const Value* provider = m.get("IOProviderClass");
++      if ((rq.id == 2804 || rq.id == 2881) && found.empty() && provider &&
++          provider->s == gpu::kServiceClass && !gpu::present() && !strcmp(g_exe_path, "/usr/libexec/backboardd")) {
++        out.ret = kIOReturnNoDevice;
++        return true;
++      }
+       ILOG(kMissing, "IOKit match %s -> %zu", describe(m).c_str(), found.size());
+@@ -5588,5 +5629,28 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+       } else if (cls == "IOMobileFramebufferShim") {
+-        // The panel geometry (CLI --panel override or identity::get()). Everything else answers
+-        // success with zeros.
+-        if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
++        if (selector == 3 && scalar_out >= 1) {
++          static std::mutex surface_lock;
++          static uint32_t surface = 0;
++          std::lock_guard<std::mutex> guard(surface_lock);
++          std::vector<uint8_t> reply;
++          if (!surface) {
++            iosurface::Props props{};
++            props.width = kPanelWidth;
++            props.height = kPanelHeight;
++            props.pixel_format = 0x42475241;
++            props.bytes_per_element = 4;
++            props.element_width = props.element_height = 1;
++            out.ret = iosurface::method(0, {}, {}, &props, oscal, reply);
++            if (out.ret) return true;
++            memcpy(&surface, reply.data() + 0x18, 4);
++          }
++          out.ret = iosurface::method(35, {surface}, {}, nullptr, oscal, reply);
++          if (out.ret) return true;
++        } else if (selector == 7 && scalar_out >= 1) {
++          oscal[0] = 1;
++        } else if (selector == 79 && !scalars.empty() && scalars[0] == 0x40 && inband_out >= 12) {
++          const uint32_t mode[2] = {1, 1};
++          memcpy(obytes.data() + 4, mode, sizeof mode);
++        } else if (selector == 77 && scalar_out >= 1) {
++          oscal[0] = commpage::absolute_time();
++        } else if (selector == 8 && scalar_out >= 2) {
+           oscal[0] = kPanelWidth;
+@@ -5663,16 +5727,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+           }
+-          // The state IOMobileFramebuffer.framework builds between SwapBegin and SwapEnd:
+-          // the swap id at 0x98, then the IOSurface id of each of the 4 layers.
+-          // Where it names events (its 5 slots of them: the value to wait for at 0x50 and
+-          // the value to signal at 0x78, 8 bytes each; the two events' ports at 0x2a8 and
+-          // 0x2bc, 4 bytes each), the swap is shown once those it waits on are there.
+-          // On macOS 27.3 (sz >= 0x830), swap id / layer ids / rects / active_mask / event ports
+-          // are shifted by +0x40 relative to 27.2.1 (sz < 0x830).
++          const bool legacy = inband.size() >= 0x10c && inband.size() <= 0x470;
+           const size_t delta = (inband.size() >= 0x830) ? 0x40 : 0;
+-          // Before them the swap's timestamps, 8 bytes each from 0, as the framework's
+-          // IOMobileFramebufferSwapSetTimestamps leaves them by their type (1 first): mach
+-          // continuous times. The first is the presentation time the compositor asks for
+-          // (measured in the 27.2.1 layout; none is taken from the shifted one).
+           uint32_t ids[5];
+-          memcpy(ids, inband.data() + 0x98 + delta, sizeof ids);
++          memcpy(ids, inband.data() + (legacy ? 0x50 : 0x98 + delta), sizeof ids);
++          if (legacy) {
++            uint32_t layers;
++            memcpy(&layers, inband.data() + 0x104, 4);
++            for (int l = 0; l < 4; ++l)
++              if (!(layers & (1u << l))) ids[l + 1] = 0;
++          }
+           uint64_t stamps[7];
+@@ -5700,2 +5760,4 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+           swap.id = ids[0];
++          ILOG(kFrames, "framebuffer: swap %u size %zu surfaces %u %u %u %u", swap.id, inband.size(),
++               ids[1], ids[2], ids[3], ids[4]);
+           swap.requested = delta ? 0 : stamps[0];
+@@ -5727,4 +5789,4 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+               SwapLayer layer{ids[l + 1], {}, {}, nullptr, false};
+-              memcpy(layer.src, inband.data() + 0xac + delta + 0x10 * l, 16);
+-              memcpy(layer.dst, inband.data() + 0x10c + delta + 0x10 * l, 16);
++              memcpy(layer.src, inband.data() + (legacy ? 0x64 : 0xac + delta) + 0x10 * l, 16);
++              memcpy(layer.dst, inband.data() + (legacy ? 0xc4 : 0x10c + delta) + 0x10 * l, 16);
+               iosurface::Props lp;
+@@ -5739,3 +5801,3 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+             }
+-          if (inband.size() >= 0x2d0 + delta) {
++          if (!legacy && inband.size() >= 0x2d0 + delta) {
+             for (int slot = 0; slot < 5; ++slot) {
+diff --git a/kernel/iosurface.cpp b/kernel/iosurface.cpp
+index 635a48f..37b481f 100644
+--- a/kernel/iosurface.cpp
++++ b/kernel/iosurface.cpp
+@@ -47,3 +47,3 @@ constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x18,
+                    kStAttachSeed = 0x20, kStAttachSize = 0x28, kStDisplayable = 0x2d,
+-                   kStBulk = 0x34;  // the bulk attachments: kBulkAttachments bytes
++                   kStBulk = 0x30;
+ // ikernel's own word at the state page's end, which no client reads: nonzero once the GPU was
+@@ -767,7 +767,5 @@ void drop_global(uint32_t id) {
+
+-// The create/lookup reply ("lock result"): 0x88 bytes, then one 0x98-byte record per
+-// plane (at least one).
+ void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& out) {
+   uint32_t n = p.plane_count ? p.plane_count : 1;
+-  out.assign(0x88 + n * 0x98ull, 0);
++  out.assign(0x68 + n * 0x80ull, 0);
+   uint8_t* b = out.data();
+@@ -780,32 +778,30 @@ void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& ou
+   u32(0x18, id);
+-  u64(0x20, p.alloc_size);
+-  u64(0x28, p.width);
+-  u64(0x30, p.height);
+-  u64(0x38, p.bytes_per_row);
+-  u64(0x40, p.offset);
+-  u32(0x48, p.pixel_format);
+-  u32(0x58, p.plane_count);
+-  u16(0x60, p.bytes_per_element);
+-  b[0x62] = p.element_width;
+-  b[0x63] = p.element_height;
+-  u32(0x64, p.cache_mode);
+-  u64(0x78, 0x100001000ull + id);  // trace id
++  u32(0x1c, p.alloc_size);
++  u32(0x20, p.width);
++  u32(0x24, p.height);
++  u32(0x28, p.bytes_per_row);
++  u32(0x2c, p.offset);
++  u32(0x30, p.pixel_format);
++  u32(0x38, p.plane_count);
++  u16(0x40, p.bytes_per_element);
++  b[0x42] = p.element_width;
++  b[0x43] = p.element_height;
++  u32(0x44, p.cache_mode);
++  u64(0x58, 0x100001000ull + id);
+   for (uint32_t i = 0; i < n; ++i) {
+-    size_t o = 0x88 + i * 0x98ull;
++    size_t o = 0x68 + i * 0x80ull;
+     const Plane& pl = p.planes[i];
+-    // IOSurfaceRoot on macOS 27 returns top-level edges in record zero even with no planes.
+-    u32(o + 0x88, pl.ext_right);
+-    u32(o + 0x8c, pl.ext_bottom);
+-    u32(o + 0x90, pl.ext_left);
+-    u32(o + 0x94, pl.ext_top);
++    u32(o + 0x70, pl.ext_right);
++    u32(o + 0x74, pl.ext_bottom);
++    u32(o + 0x78, pl.ext_left);
++    u32(o + 0x7c, pl.ext_top);
+     if (!p.plane_count) break;
+-    u64(o + 0x00, pl.width);
+-    u64(o + 0x08, pl.height);
+-    u64(o + 0x10, pl.base);
+-    u64(o + 0x18, pl.offset);
+-    u64(o + 0x20, pl.bytes_per_row);
+-    u64(o + 0x28, pl.size);
+-    u16(o + 0x30, pl.bytes_per_element);
+-    b[o + 0x32] = pl.element_width;
+-    b[o + 0x33] = pl.element_height;
++    u32(o, pl.width);
++    u32(o + 0x04, pl.height);
++    u32(o + 0x0c, pl.offset);
++    u32(o + 0x10, pl.bytes_per_row);
++    u32(o + 0x14, pl.size);
++    u16(o + 0x18, pl.bytes_per_element);
++    b[o + 0x1a] = pl.element_width;
++    b[o + 0x1b] = pl.element_height;
+   }
+@@ -1192,4 +1188,3 @@ void set_bulk_attachments(uint8_t* at, const uint8_t* from, uint64_t have, uint6
+       {0, 32},  {32, 16}, {48, 8},  {56, 1},  {57, 1},  {58, 1},  {59, 1},   {60, 1},
+-      {61, 1},  {62, 1},  {63, 1},  {64, 24}, {88, 4},  {92, 8},  {100, 1},  {104, 8},
+-      {112, 4}, {101, 1}, {102, 1}, {116, 12}, {128, 2}, {130, 2}};
++      {61, 1},  {62, 1},  {63, 1},  {64, 24}, {88, 4},  {92, 8},  {100, 1}};
+   for (size_t bit = 0; bit < sizeof kFields / sizeof kFields[0]; ++bit) {
+@@ -1274,14 +1269,6 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+       return lookup(static_cast<uint32_t>(in[0]), struct_out);
+-    case 13: {  // limits: offset/row alignment masks, max bytes per row, width, height; version 1 at 0x22
+-      struct_out.assign(40, 0);
+-      // The alignment masks of plane offsets and row strides, as layout() works them out: 64 bytes,
+-      // or the GPU host's linear images' alignment where it is more (gpu::surface_row_alignment),
+-      // as reims-vgpu's guest kext updates IOSurfaceRoot's limits with it.
+-      const uint32_t mask = gpu::surface_row_alignment() - 1;
+-      uint32_t align_masks[2] = {mask, mask};
+-      memcpy(struct_out.data(), align_masks, sizeof align_masks);
+-      uint64_t v[3] = {16384ull * 16, 16384, 16384};
+-      memcpy(struct_out.data() + 8, v, sizeof v);
+-      uint16_t one = 1;
+-      memcpy(struct_out.data() + 0x22, &one, 2);
++    case 13: {
++      const uint32_t limits[] = {vm::kPage - 1, gpu::surface_row_alignment() - 1, 16384 * 16, 16384, 16384, 1u << 16};
++      struct_out.resize(sizeof limits);
++      memcpy(struct_out.data(), limits, sizeof limits);
+       return 0;
+@@ -1312,4 +1299,4 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+     }
+-    case 9: {  // set_value(IOSurfaceValueArgs: u32 id, u32 pad, u32 flags, OSSerializeBinary) -> u32 seed
+-      if (struct_in.size() < 16) return kIOReturnBadArgument;
++    case 9: {
++      if (struct_in.size() < 12) return kIOReturnBadArgument;
+       uint32_t id = 0;
+@@ -1317,3 +1304,3 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+       std::vector<KvEntry> updates;
+-      if (!oss_parse_set_value(reinterpret_cast<const uint8_t*>(struct_in.data() + 12), struct_in.size() - 12,
++      if (!oss_parse_set_value(reinterpret_cast<const uint8_t*>(struct_in.data() + 8), struct_in.size() - 8,
+                                updates)) {
+@@ -1345,9 +1332,9 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+     }
+-    case 10: {  // get_value(IOSurfaceValueArgs: u32 id, u32 pad, u32 flags, cstr key) -> 12B hdr + OSSerialize
+-      if (struct_in.size() < 13) return kIOReturnBadArgument;
++    case 10: {
++      if (struct_in.size() < 9) return kIOReturnBadArgument;
+       uint32_t id = 0;
+       memcpy(&id, struct_in.data(), 4);
+-      size_t max_k = struct_in.size() - 12;
+-      size_t klen = strnlen(reinterpret_cast<const char*>(struct_in.data() + 12), max_k);
+-      std::string key(reinterpret_cast<const char*>(struct_in.data() + 12), klen);
++      size_t max_k = struct_in.size() - 8;
++      size_t klen = strnlen(reinterpret_cast<const char*>(struct_in.data() + 8), max_k);
++      std::string key(reinterpret_cast<const char*>(struct_in.data() + 8), klen);
+       uint32_t seed = 3;
+@@ -1374,15 +1361,15 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+       }
+-      struct_out.resize(12 + payload.size());
+-      uint32_t hdr[3] = {seed, seed, 0};
+-      memcpy(struct_out.data(), hdr, 12);
+-      memcpy(struct_out.data() + 12, payload.data(), payload.size());
++      struct_out.resize(8 + payload.size());
++      uint32_t hdr[2] = {0, seed};
++      memcpy(struct_out.data(), hdr, sizeof hdr);
++      memcpy(struct_out.data() + 8, payload.data(), payload.size());
+       return 0;
+     }
+-    case 11: {  // remove_value(IOSurfaceValueArgs: u32 id, u32 pad, u32 flags, cstr key) -> u32 seed
+-      if (struct_in.size() < 13) return kIOReturnBadArgument;
++    case 11: {
++      if (struct_in.size() < 9) return kIOReturnBadArgument;
+       uint32_t id = 0;
+       memcpy(&id, struct_in.data(), 4);
+-      size_t max_k = struct_in.size() - 12;
+-      size_t klen = strnlen(reinterpret_cast<const char*>(struct_in.data() + 12), max_k);
+-      std::string key(reinterpret_cast<const char*>(struct_in.data() + 12), klen);
++      size_t max_k = struct_in.size() - 8;
++      size_t klen = strnlen(reinterpret_cast<const char*>(struct_in.data() + 8), max_k);
++      std::string key(reinterpret_cast<const char*>(struct_in.data() + 8), klen);
+       uint32_t seed = 3;
+@@ -1414,11 +1401,8 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+     case 27: {  // set bulk attachments
+-      // IOSurface.framework's argument (IOSurfaceClientSetBulkAttachments): the attachments, how
+-      // many of their bytes the caller has at 0x88, which of them changed at 0x90, the surface at
+-      // 0x98. There is no call to read them: every client does so in the state page.
+-      if (struct_in.size() < 0xa0) return kIOReturnBadArgument;
++      if (struct_in.size() < 0x88) return kIOReturnBadArgument;
+       uint64_t have, changed;
+       uint32_t id;
+-      memcpy(&have, struct_in.data() + 0x88, 8);
+-      memcpy(&changed, struct_in.data() + 0x90, 8);
+-      memcpy(&id, struct_in.data() + 0x98, 4);
++      memcpy(&have, struct_in.data() + 0x70, 8);
++      memcpy(&changed, struct_in.data() + 0x78, 8);
++      memcpy(&id, struct_in.data() + 0x80, 4);
+       return change_bulk_attachments(id, reinterpret_cast<const uint8_t*>(struct_in.data()), have, changed);
+diff --git a/kernel/iosurface.h b/kernel/iosurface.h
+index 965b031..c7606c3 100644
+--- a/kernel/iosurface.h
++++ b/kernel/iosurface.h
+@@ -45,3 +45,3 @@ bool layout(Props& p);
+ // which leaves zeros.
+-constexpr uint64_t kBulkAttachments = 0x84;
++constexpr uint64_t kBulkAttachments = 0x70;
+ void set_bulk_attachments(uint8_t* at, const uint8_t* from, uint64_t have, uint64_t changed);
+diff --git a/kernel/loader.cpp b/kernel/loader.cpp
+index 3aa1c9d..739ce90 100644
+--- a/kernel/loader.cpp
++++ b/kernel/loader.cpp
+@@ -8,2 +8,3 @@
+ #include <fcntl.h>
++#include <malloc.h>
+ #include <sys/mman.h>
+@@ -253,3 +254,4 @@
+ void restore_metal_compositor() {
++  if (!strcmp(identity::get().os_build, "20F66")) return;
+   struct Word { uint64_t addr; uint32_t patched, original; };
+   static const Word kWords[] = {
+@@ -964,2 +966,11 @@ const char* shared_cache_dir() {
+
++void trim_cache_text(uint64_t start, uint64_t end) {
++  mallopt(M_PURGE, 0);
++  for (int i = 0; i < g_nexec_maps; ++i) {
++    const auto& r = g_exec_maps[i];
++    if (r.lo >= start && r.hi <= end)
++      madvise(reinterpret_cast<void*>(r.lo), r.hi - r.lo, MADV_PAGEOUT);
++  }
++}
++
+ void map_shared_cache(const char* guest_dir) {
+diff --git a/kernel/loader.h b/kernel/loader.h
+index fd84537..c741e33 100644
+--- a/kernel/loader.h
++++ b/kernel/loader.h
+@@ -35,2 +35,3 @@ const char* shared_cache_dir();
+ void map_shared_cache(const char* guest_dir);
++void trim_cache_text(uint64_t start, uint64_t end);
+ // Resets guest VM and prepares the shared cache for a fresh exec: when this process
+diff --git a/kernel/mig.cpp b/kernel/mig.cpp
+index 968b0f5..144d595 100644
+--- a/kernel/mig.cpp
++++ b/kernel/mig.cpp
+@@ -1016,6 +1016,6 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
+     case gen::MIG_mach_ports_lookup: {
+-      // _kernelrpc_mach_ports_lookup3 (same id): three port descriptors
+-      uint32_t names[3] = {0, 0, 0}, disp[3] = {MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND};
++      static thread_local uint32_t names[3];
++      uint32_t count = 3;
+       for (int k = 0; k < 3; ++k) ipc::registered_get(static_cast<int>(rq.kobj_data), k, &names[k]);
+-      n = r.ports(names, disp, 3);
++      n = r.ool_ports(names, count, MACH_MSG_TYPE_MOVE_SEND, &count, 4);
+       return 0;
+@@ -1110,7 +1110,27 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
+       return 0;
+-    case gen::MIG_mach_ports_register:  // _kernelrpc_mach_ports_register3: three ports
+-      for (uint32_t k = 0; k < 3 && k < rq.nports; ++k)
+-        ipc::registered_set(static_cast<int>(rq.kobj_data), static_cast<int>(k), rq.ports[k]);
+-      n = r.simple(KERN_SUCCESS);
++    case gen::MIG_mach_ports_register: {
++      uint32_t names[3] = {}, descriptors, count;
++      uint64_t addr;
++      if (kind != Kobj::kTask || !(rq.bits & MACH_MSGH_BITS_COMPLEX) || rq.size != 56 ||
++          rq.data_size != 4 || rq.body[15] != 2) {
++        n = r.simple(KERN_INVALID_ARGUMENT);
++        return 0;
++      }
++      memcpy(&descriptors, rq.body, 4);
++      memcpy(&addr, rq.body + 4, 8);
++      memcpy(&count, rq.body + 16, 4);
++      if (descriptors != 1 || count > 3 || count != arg<uint32_t>(rq, 0)) {
++        n = r.simple(KERN_INVALID_ARGUMENT);
++        return 0;
++      }
++      if (count && !trap::copy_in(names, addr, count * sizeof(uint32_t))) {
++        n = r.simple(KERN_INVALID_ARGUMENT);
++        return 0;
++      }
++      int kr = KERN_SUCCESS;
++      for (int k = 0; k < 3 && !kr; ++k)
++        kr = ipc::registered_set(static_cast<int>(rq.kobj_data), k, names[k]);
++      n = r.simple(kr);
+       return 0;
++    }
+     case gen::MIG_host_set_atm_diagnostic_flag:
+diff --git a/kernel/proc.cpp b/kernel/proc.cpp
+index 13c9b44..18ecd7a 100644
+--- a/kernel/proc.cpp
++++ b/kernel/proc.cpp
+@@ -575,2 +575,13 @@ int guest_env(const char* gpath, const char** out) {
+   // Leave explicit developer overrides alone, including those used for tracing.
++  const std::string_view program(gpath);
++  const bool bundled_app = program.starts_with("/Applications/") &&
++                           program.substr(0, program.rfind('/')).ends_with(".app");
++  if (identity::phone() && (program == "/System/Library/CoreServices/SpringBoard.app/SpringBoard" ||
++                            (bundled_app && !panel::motion_client(gpath)))) {
++    for (int i = 0; i < n; ++i)
++      if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
++    char host[path::kMax];
++    if (path::resolve("/usr/libexec/hakios-desktop.dylib", true, host) == 0 && access(host, R_OK) == 0)
++      out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/hakios-desktop.dylib";
++  }
+   if (identity::phone() && panel::motion_client(gpath)) {
+@@ -1702,2 +1713,6 @@ bool is_early_shed_appex(const char* path) {
+   if (appex == std::string_view::npos || is_webkit_helper(gp)) return false;
++  if (gp == "/System/Library/PrivateFrameworks/WallpaperKit.framework/PlugIns/CollectionsPoster.appex/CollectionsPoster" ||
++      gp.starts_with("/Applications/MobileCal.app/PlugIns/CalendarWidgetExtension.appex/") ||
++      gp.starts_with("/Applications/Weather.app/PlugIns/WeatherWidget.appex/"))
++    return false;
+   // macOS WallpaperAgent keeps these providers attached to the desktop. It does
+@@ -1718,2 +1733,4 @@ bool is_early_shed_appex(const char* path) {
++constexpr long kOndemandFloorKb = 1200L * 1024;
++
+ ShedLevels shed_levels(long total_kb) {
+   ShedLevels l{12, 12, 6};
+@@ -1722,2 +1739,2 @@ ShedLevels shed_levels(long total_kb) {
+-  constexpr long kOndemandFloorKb = 1200L * 1024, kSevereFloorKb = 600L * 1024;
++  constexpr long kSevereFloorKb = 600L * 1024;
+   l.ondemand_pct = std::max(l.ondemand_pct, (kOndemandFloorKb * 100 + total_kb - 1) / total_kb);
+@@ -1749,3 +1766,8 @@ int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
+   if (pct < levels.severe_pct) return 16;
++  if (pct >= 20 && pct < levels.ondemand_pct) {
++    constexpr long step_kb = 24 * 1024;
++    const long deficit = kOndemandFloorKb - avail_kb;
++    return static_cast<int>(std::clamp((deficit + step_kb - 1) / step_kb, 0L, 8L));
++  }
+   if (pct < levels.ondemand_pct) return 8;
+   if (pct >= 35 || early_appex <= 16) return 0;
+@@ -1840,3 +1862,3 @@ void shed_under_pressure() {
+   constexpr int kCooldownCap = 512;
+-  constexpr int64_t kCooldownNs = 20000000000LL;
++  const int64_t kCooldownNs = pct >= 20 ? 60000000000LL : 20000000000LL;
+   static struct {

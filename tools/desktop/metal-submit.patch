@@ -1,0 +1,658 @@
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -207,4 +207,6 @@
+     /// Its tag ([`CommandBuffer::set_tag`]), read at its commit.
+     tag: AtomicU64,
++    #[cfg(target_os = "android")]
++    pub(crate) send_on_commit: std::sync::atomic::AtomicBool,
+     /// The pipeline states its encoders set, for the fault report (`crate::fault::Recent`).
+     binds: Binds,
+@@ -462,4 +464,7 @@
+ /// What the GPU uses: the recorder, the segments, and the blocks kept until retirement.
+ pub(crate) struct Gpu {
++    pub(crate) issued_at: u64,
++    pub(crate) returned_at: u64,
++    pub(crate) leads_submit: bool,
+     trace: Option<Box<crate::pass_trace::Trace>>,
+     pub(crate) recorder: Option<Recorder>,
+@@ -666,4 +671,6 @@
+                 queue,
+                 tag: AtomicU64::new(0),
++                #[cfg(target_os = "android")]
++                send_on_commit: std::sync::atomic::AtomicBool::new(false),
+                 binds: Binds::default(),
+                 state: Mutex::new(CbState {
+@@ -683,4 +690,7 @@
+                         writes_unbound: false,
+                         gpu: Gpu {
++                            issued_at: 0,
++                            returned_at: 0,
++                            leads_submit: false,
+                             trace: None,
+                             recorder: None,
+@@ -1153,6 +1163,8 @@
+             // One ended while enqueued retires behind its queue's work held or in flight.
+             work.commit(&self.inner, pending, ended);
++            if work.needs_commit_wake() {
++                core.work.wake();
++            }
+             drop(work);
+-            core.work.wake();
+         }
+         drop(core);
+@@ -1292,4 +1304,10 @@
+     pub(crate) fn bound(&self, tag: u64, render: bool) {
+         self.inner.binds.set(tag, render);
++    }
++
++    #[cfg(target_os = "android")]
++    #[doc(hidden)]
++    pub fn send_on_commit(&self) {
++        self.inner.send_on_commit.store(true, std::sync::atomic::Ordering::Release);
+     }
+ 
+@@ -3243,4 +3261,7 @@
+     };
+     let Gpu {
++        issued_at,
++        returned_at,
++        leads_submit,
+         trace,
+         recorder,
+@@ -3284,4 +3305,17 @@
+         counters.stage(Stage::ScheduledToGpuStart, start.saturating_sub(scheduled));
+         counters.scheduled_behind(spans.covered(scheduled, start));
++        if issued_at != 0 {
++            let split = issued_at.max(scheduled).min(start);
++            counters.queue_split(split.saturating_sub(scheduled), start - split);
++        }
++        if returned_at != 0 && gpu_run.is_some() && error.is_none() {
++            let delay = start.saturating_sub(returned_at);
++            if leads_submit && core.work.adaptive {
++                inner.queue.record_delay(delay);
++            }
++            if core.work.trace_delay {
++                counters.driver_return(delay, spans.covered(returned_at, start), leads_submit);
++            }
++        }
+         counters.stage(Stage::GpuRun, end.saturating_sub(start));
+         let handled = times::host_time();
+diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
+--- a/crates/metal2vulkan-runtime/src/submit.rs
++++ b/crates/metal2vulkan-runtime/src/submit.rs
+@@ -163,6 +163,13 @@
+ /// later waits behind no more of it.
+ pub(crate) fn room(in_flight: &VecDeque<(u64, u64)>, run: u64) -> bool {
+-    let behind = (in_flight.iter().skip(1)).fold(run, |sum, &(_, run)| sum.saturating_add(run));
+-    in_flight.len() < 2 || (in_flight.len() < IN_FLIGHT && behind <= GROUP_RUN)
++    room_for(in_flight.iter(), run)
++}
++
++fn room_for<'a>(flight: impl ExactSizeIterator<Item = &'a (u64, u64)>, run: u64) -> bool {
++    let count = flight.len();
++    let behind = flight.skip(1).fold(run, |sum, &(_, run)| sum.saturating_add(run));
++    static PAIR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    count < 2 || (count < IN_FLIGHT && behind <= GROUP_RUN
++        && !*PAIR.get_or_init(|| std::env::var("HAKIOS_BATCH_PAIR").as_deref() == Ok("1")))
+ }
+ 
+@@ -219,4 +226,8 @@
+     state: Mutex<WorkState>,
+     changed: Condvar,
++    polling: AtomicBool,
++    probe_room: bool,
++    pub(crate) trace_delay: bool,
++    pub(crate) adaptive: bool,
+     /// The staging lock: the staging regions and the calls that wait on them. Lock order: the
+     /// work lock ([`Work::state`]), then this one; no call takes the work lock or the pool's lock
+@@ -311,4 +322,8 @@
+     /// Something changed that may let a held segment or group go.
+     dirty: bool,
++    sleeping: bool,
++    notified_at: u64,
++    quiet_commits: u64,
++    trace_submit: bool,
+     /// The submit thread is to end: what is held in groups goes, then what is held at waits ends.
+     stop: bool,
+@@ -371,4 +386,6 @@
+ 
+ struct Fifo {
++    observed: u64,
++    adaptive: bool,
+     queue: Arc<QueueInner>,
+     entries: VecDeque<Entry>,
+@@ -1090,4 +1107,8 @@
+                 changes: Changes::default(),
+                 dirty: false,
++                sleeping: false,
++                notified_at: 0,
++                quiet_commits: 0,
++                trace_submit: std::env::var("HAKIOS_TRACE_WINDOW").as_deref() == Ok("1"),
+                 stop: false,
+                 closed: false,
+@@ -1105,4 +1126,10 @@
+             }),
+             changed: Condvar::new(),
++            polling: AtomicBool::new(false),
++            trace_delay: std::env::var("HAKIOS_TRACE_WINDOW").as_deref() == Ok("1"),
++            adaptive: cfg!(target_os = "android")
++                && std::env::var("HAKIOS_ADAPT_FLIGHT").as_deref() == Ok("1"),
++            probe_room: cfg!(target_os = "android")
++                && std::env::var("HAKIOS_PROBE_ROOM").as_deref() != Ok("0"),
+             staging: Mutex::new(Staging {
+                 regions: [const { None }; REGIONS],
+@@ -1282,4 +1309,7 @@
+     /// Wakes the submit thread after a change [`WorkState`] recorded.
+     pub(crate) fn wake(&self) {
++        if self.polling.load(Ordering::Acquire) {
++            self.polling.store(false, Ordering::Release);
++        }
+         self.changed.notify_one();
+     }
+@@ -2196,4 +2226,16 @@
+ 
+ impl WorkState {
++    pub(crate) fn needs_commit_wake(&mut self) -> bool {
++        let wake = std::mem::take(&mut self.sleeping);
++        if self.trace_submit {
++            if wake {
++                self.notified_at = times::host_time();
++            } else {
++                self.quiet_commits += 1;
++            }
++        }
++        wake
++    }
++
+     pub(crate) fn closed(&self) -> bool {
+         self.closed
+@@ -2378,9 +2420,11 @@
+     }
+ 
+-    fn fifo(&mut self, queue: &Arc<QueueInner>) -> &mut Fifo {
++    fn fifo_index(&mut self, queue: &Arc<QueueInner>) -> usize {
+         let index = match self.fifos.iter().position(|fifo| fifo.queue.is(queue)) {
+             Some(index) => index,
+             None => {
+                 self.fifos.push(Fifo {
++                    observed: 0,
++                    adaptive: false,
+                     queue: Arc::clone(queue),
+                     entries: VecDeque::new(),
+@@ -2394,12 +2438,12 @@
+             }
+         };
+-        &mut self.fifos[index]
++        index
+     }
+ 
+     /// Takes `cb`'s place at its queue's end.
+-    fn push(&mut self, cb: &Arc<CbInner>) -> &mut Entry {
++    fn push(&mut self, index: usize, cb: &Arc<CbInner>) -> &mut Entry {
+         self.next_place += 1;
+         let place = self.next_place;
+-        let entries = &mut self.fifo(&cb.queue).entries;
++        let entries = &mut self.fifos[index].entries;
+         entries.push_back(Entry {
+             cb: Arc::clone(cb),
+@@ -2414,5 +2458,6 @@
+     /// Takes `cb`'s place in its queue's FIFO.
+     pub(crate) fn enqueue(&mut self, cb: &Arc<CbInner>) {
+-        self.push(cb);
++        let index = self.fifo_index(&cb.queue);
++        self.push(index, cb);
+     }
+ 
+@@ -2427,12 +2472,19 @@
+     ) {
+         self.dirty = true;
+-        let enqueued = (self.fifo(&cb.queue).entries.iter_mut())
++        let index = self.fifo_index(&cb.queue);
++        let enqueued = (self.fifos[index].entries.iter_mut())
+             .find(|entry| Arc::ptr_eq(&entry.cb, cb) && entry.pending.is_none());
+         let entry = match enqueued {
+             Some(entry) => entry,
+-            None => self.push(cb),
++            None => self.push(index, cb),
+         };
+         entry.pending = Some(pending);
+         entry.error = error;
++        #[cfg(target_os = "android")]
++        if entry.error.is_none() && cb.send_on_commit.load(Ordering::Acquire) {
++            let place = entry.place;
++            let fifo = &mut self.fifos[index];
++            fifo.send_through = fifo.send_through.max(place);
++        }
+     }
+ 
+@@ -2545,5 +2597,5 @@
+             }
+             None => {
+-                let room = room(&fifo.in_flight, run.unwrap_or(u64::MAX));
++                let room = fifo.room(run.unwrap_or(u64::MAX));
+                 signals && !(self.stop || fifo.send_through >= head.place || room)
+             }
+@@ -2864,5 +2916,6 @@
+         // its queue already committed and ready behind it, each the next staged.
+         let for_room = !stop && (fifo.group.as_ref()).is_some_and(|g| fifo.send_through < g.first);
+-        match for_room && self.takes_next(index) {
++        let through = fifo.entries.front().is_some_and(|entry| entry.place <= fifo.send_through);
++        match (for_room || (!stop && through)) && self.takes_next(index) {
+             true => Step::Staged,
+             false => Step::Goes(index),
+@@ -2905,7 +2958,10 @@
+         // have raised it.
+         batch.apart = apart(batch.starts.len() as u64, fifo.queue.expected_run());
++        if self.trace_submit && !batch.starts.is_empty() {
++            core.counters.command_group(batch.starts.len() as u64, batch.apart);
++        }
+         // A group held that goes with room goes as a completion left it, whatever else would have
+         // sent it now.
+-        batch.held &= room(&fifo.in_flight, batch.run);
++        batch.held &= fifo.room(batch.run);
+         if batch.held {
+             core.counters.held_start();
+@@ -3100,4 +3156,19 @@
+ 
+ impl Fifo {
++    fn room(&self, run: u64) -> bool {
++        if self.adaptive
++            && self.in_flight.iter().rev().nth(1).is_some_and(|&(value, _)| value > self.observed) {
++            return false;
++        }
++        if self.observed == 0 {
++            return room(&self.in_flight, run);
++        }
++        let mut flight = self.in_flight.iter();
++        while flight.clone().next().is_some_and(|&(value, _)| value <= self.observed) {
++            flight.next();
++        }
++        room_for(flight, run)
++    }
++
+     /// Its head's pending part, where its head is committed.
+     fn head(&self) -> Option<&Pending> {
+@@ -3111,5 +3182,5 @@
+     fn goes(&self, stop: bool) -> bool {
+         self.group.as_ref().is_some_and(|group| {
+-            stop || self.send_through >= group.first || room(&self.in_flight, group.run)
++            stop || self.send_through >= group.first || self.room(group.run)
+         })
+     }
+@@ -3274,7 +3345,10 @@
+ /// The submit thread, until it is stopped.
+ pub(crate) fn run(core: Arc<Core>) {
++    let poll_ns = std::env::var("HAKIOS_SUBMIT_POLL_US").ok()
++        .and_then(|s| s.parse::<u64>().ok()).unwrap_or(0).min(80) * 1000;
+     let work = &core.work;
+     let mut state = work.lock();
+     loop {
++        let prior = state.progress;
+         if state.lost() {
+             let submitted = state.progress;
+@@ -3325,5 +3399,23 @@
+             return;
+         }
++        if poll_ns != 0 && !state.dirty && state.progress != prior && !state.lost() {
++            state.sleeping = true;
++            work.polling.store(true, Ordering::Release);
++            drop(state);
++            let began = times::host_time();
++            while work.polling.load(Ordering::Acquire)
++                && times::host_time().saturating_sub(began) < poll_ns {
++                for _ in 0..16 {
++                    std::hint::spin_loop();
++                }
++            }
++            state = work.lock();
++            work.polling.store(false, Ordering::Release);
++            if state.trace_submit {
++                core.counters.submit_poll(state.notified_at != 0, times::host_time().saturating_sub(began));
++            }
++        }
+         while !state.dirty {
++            state.sleeping = true;
+             state = work
+                 .changed
+@@ -3331,5 +3423,11 @@
+                 .unwrap_or_else(PoisonError::into_inner);
+         }
++        state.sleeping = false;
+         state.dirty = false;
++        if state.trace_submit {
++            let at = std::mem::take(&mut state.notified_at);
++            let delay = if at == 0 { 0 } else { times::host_time().saturating_sub(at) };
++            core.counters.commit_wake(delay, std::mem::take(&mut state.quiet_commits));
++        }
+         // For the device tests: a pause holds the thread here, between passes (`Work::pause`).
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -3352,4 +3450,9 @@
+     work.wake_at.store(0, Ordering::SeqCst);
+     state.settle(core.done.completed());
++    if work.adaptive {
++        for fifo in &mut state.fifos {
++            fifo.adaptive = fifo.queue.congested();
++        }
++    }
+     let mut joined: Vec<Joined> = Vec::new();
+     let mut ended: Vec<Ended> = Vec::new();
+@@ -3370,4 +3473,13 @@
+                 None => {
+                     state.mark_holds(now);
++                    if work.adaptive && work.trace_delay {
++                        for fifo in &state.fifos {
++                            if fifo.adaptive && fifo.group.as_ref().is_some_and(|group| {
++                                !group.held && room(&fifo.in_flight, group.run) && !fifo.room(group.run)
++                            }) {
++                                core.counters.pressure_hold();
++                            }
++                        }
++                    }
+                     // Each group open now waits for its queue's submissions in flight (`unheld`).
+                     for group in (state.fifos.iter_mut()).filter_map(|fifo| fifo.group.as_mut()) {
+@@ -3420,5 +3532,6 @@
+     let wake_at = (state.fifos.iter())
+         .filter(|fifo| fifo.group.is_some() || holds(fifo))
+-        .map(|fifo| (fifo.in_flight.front()).map_or(0, |&(value, _)| value))
++        .map(|fifo| fifo.in_flight.iter().find(|&&(value, _)| value > fifo.observed)
++            .map_or(0, |&(value, _)| value))
+         .min()
+         .unwrap_or(u64::MAX);
+@@ -3430,4 +3543,23 @@
+         core.done.end_all(core, ended);
+         state = work.lock();
++    }
++    if work.probe_room && wake_at != 0 && wake_at != u64::MAX
++        && !state.dirty && !state.stop && !state.lost() {
++        drop(state);
++        let began = times::host_time();
++        let reached = unsafe { core.device.get_semaphore_counter_value(core.done.progress) }
++            .unwrap_or(0);
++        let elapsed = times::host_time().saturating_sub(began);
++        state = work.lock();
++        let hit = reached >= wake_at && !state.dirty;
++        if hit {
++            for fifo in &mut state.fifos {
++                fifo.observed = fifo.observed.max(reached);
++            }
++            state.dirty = true;
++        }
++        if state.trace_submit {
++            core.counters.room_probe(hit, elapsed);
++        }
+     }
+     state
+@@ -4084,6 +4216,21 @@
+             CallError::Drain(result) => DeviceLoss::of("vkQueueWaitIdle")(result),
+         };
++        let sample = parts.len() == 1 && !finished.is_empty()
++            && (core.work.trace_delay || core.work.adaptive);
++        let issued = if sample { times::host_time() } else { 0 };
+         match calls(core, &queue, &parts, 0) {
+-            Ok(used) => sync_used = used,
++            Ok((used, returned)) => {
++                sync_used = used;
++                if sample {
++                    let head = parts[0].1.iter().find_map(|s| s.segment);
++                    for (_, pending, _) in &mut finished {
++                        if core.work.trace_delay {
++                            pending.gpu.issued_at = issued;
++                        }
++                        pending.gpu.returned_at = returned;
++                        pending.gpu.leads_submit = head == Some((pending.seq, 0));
++                    }
++                }
++            }
+             Err((_, err)) if !err.short_of_memory() => ok = Err(lost(err)),
+             Err((from, _)) => {
+@@ -4105,5 +4252,5 @@
+                 queue = lock(&core.queue);
+                 match calls(core, &queue, &parts, from) {
+-                    Ok(used) => sync_used = used,
++                    Ok((used, _)) => sync_used = used,
+                     Err((_, err)) if !err.short_of_memory() => ok = Err(lost(err)),
+                     Err((from, _)) => {
+@@ -4120,5 +4267,5 @@
+                         if ok.is_ok() {
+                             match calls(core, &queue, &parts, from) {
+-                                Ok(used) => sync_used = used,
++                                Ok((used, _)) => sync_used = used,
+                                 Err((_, err)) => ok = Err(lost(err)),
+                             }
+@@ -4232,9 +4379,9 @@
+     parts: &[(u64, Vec<Staged>)],
+     from: usize,
+-) -> Result<bool, (usize, CallError)> {
+-    let mut sync_used = false;
++) -> Result<(bool, u64), (usize, CallError)> {
++    let mut submitted = (false, 0);
+     for (at, (_, part)) in parts.iter().enumerate().skip(from) {
+         let last = at + 1 == parts.len();
+-        sync_used = call(core, queue, part, last)
++        submitted = call(core, queue, part, last)
+             .map_err(|(result, timed)| (at, CallError::Submit(result, timed)))?;
+         if part.last().is_some_and(|staged| staged.drain_after) {
+@@ -4244,5 +4391,5 @@
+         }
+     }
+-    Ok(sync_used)
++    Ok(submitted)
+ }
+ 
+@@ -4270,5 +4417,5 @@
+     part: &[Staged],
+     last: bool,
+-) -> Result<bool, (vk::Result, Timed)> {
++) -> Result<(bool, u64), (vk::Result, Timed)> {
+     let merged = infos(part);
+     let infos: Vec<vk::SubmitInfo2<'_>> = merged
+@@ -4325,5 +4472,6 @@
+         false => unsafe { core.device.queue_submit2(*queue, &infos, fence) },
+     };
+-    let nanos = times::host_time().saturating_sub(began);
++    let returned = times::host_time();
++    let nanos = returned.saturating_sub(began);
+     core.counters.submit_call(nanos);
+     let met_free = call.met_free();
+@@ -4336,5 +4484,5 @@
+     let met_free = Some(met_free);
+     result
+-        .map(|()| fence != vk::Fence::null())
++        .map(|()| (fence != vk::Fence::null(), returned))
+         .map_err(|result| (result, Timed { nanos, met_free }))
+ }
+diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
+--- a/crates/metal2vulkan-runtime/src/counters.rs
++++ b/crates/metal2vulkan-runtime/src/counters.rs
+@@ -1073,4 +1073,28 @@
+     submissions: AtomicU64,
+     submit_infos: AtomicU64,
++    commit_wakes: AtomicU64,
++    commit_wake_ns: AtomicU64,
++    slow_commit_wakes: AtomicU64,
++    quiet_commits: AtomicU64,
++    command_groups: AtomicU64,
++    group_members: AtomicU64,
++    group_joins: AtomicU64,
++    return_count: AtomicU64,
++    return_delay_ns: AtomicU64,
++    return_busy_ns: AtomicU64,
++    return_over_4ms: AtomicU64,
++    return_heads: AtomicU64,
++    head_delay_ns: AtomicU64,
++    pressure_holds: AtomicU64,
++    room_probes: AtomicU64,
++    room_hits: AtomicU64,
++    room_probe_ns: AtomicU64,
++    submit_polls: AtomicU64,
++    poll_hits: AtomicU64,
++    poll_ns: AtomicU64,
++    split_count: AtomicU64,
++    pre_issue_ns: AtomicU64,
++    post_issue_ns: AtomicU64,
++    wake_over_4ms: AtomicU64,
+     submit_call_nanos: AtomicU64,
+     submit_call_max_nanos: AtomicU64,
+@@ -1817,4 +1841,73 @@
+     }
+ 
++    pub(crate) fn commit_wake(&self, delay: u64, quiet: u64) {
++        let a = &self.atomics;
++        if quiet != 0 {
++            a.quiet_commits.fetch_add(quiet, Relaxed);
++        }
++        if delay != 0 {
++            a.commit_wakes.fetch_add(1, Relaxed);
++            a.commit_wake_ns.fetch_add(delay, Relaxed);
++            if delay >= 1_000_000 {
++                a.slow_commit_wakes.fetch_add(1, Relaxed);
++                if delay >= 4_000_000 {
++                    a.wake_over_4ms.fetch_add(1, Relaxed);
++                }
++            }
++        }
++    }
++
++    pub(crate) fn submit_poll(&self, hit: bool, elapsed: u64) {
++        let a = &self.atomics;
++        a.submit_polls.fetch_add(1, Relaxed);
++        a.poll_ns.fetch_add(elapsed, Relaxed);
++        if hit {
++            a.poll_hits.fetch_add(1, Relaxed);
++        }
++    }
++
++    pub(crate) fn room_probe(&self, hit: bool, elapsed: u64) {
++        let a = &self.atomics;
++        a.room_probes.fetch_add(1, Relaxed);
++        a.room_probe_ns.fetch_add(elapsed, Relaxed);
++        if hit {
++            a.room_hits.fetch_add(1, Relaxed);
++        }
++    }
++
++    pub(crate) fn pressure_hold(&self) {
++        self.atomics.pressure_holds.fetch_add(1, Relaxed);
++    }
++
++    pub(crate) fn driver_return(&self, delay: u64, busy: u64, head: bool) {
++        let a = &self.atomics;
++        a.return_count.fetch_add(1, Relaxed);
++        a.return_delay_ns.fetch_add(delay, Relaxed);
++        a.return_busy_ns.fetch_add(busy, Relaxed);
++        if delay >= 4_000_000 {
++            a.return_over_4ms.fetch_add(1, Relaxed);
++        }
++        if head {
++            a.return_heads.fetch_add(1, Relaxed);
++            a.head_delay_ns.fetch_add(delay, Relaxed);
++        }
++    }
++
++    pub(crate) fn queue_split(&self, before: u64, after: u64) {
++        let a = &self.atomics;
++        a.split_count.fetch_add(1, Relaxed);
++        a.pre_issue_ns.fetch_add(before, Relaxed);
++        a.post_issue_ns.fetch_add(after, Relaxed);
++    }
++
++    pub(crate) fn command_group(&self, members: u64, apart: bool) {
++        let a = &self.atomics;
++        a.command_groups.fetch_add(1, Relaxed);
++        a.group_members.fetch_add(members, Relaxed);
++        if members > 1 && !apart {
++            a.group_joins.fetch_add(members - 1, Relaxed);
++        }
++    }
++
+     /// A `vkFlushMappedMemoryRanges` or `vkInvalidateMappedMemoryRanges` call over `bytes` bytes
+     /// of Shared memory ([`Metrics::shared_flushes`] and the three after it) that took `nanos`
+@@ -2760,4 +2853,28 @@
+             submissions: a.submissions.load(Relaxed),
+             submit_infos: a.submit_infos.load(Relaxed),
++            commit_wakes: a.commit_wakes.load(Relaxed),
++            commit_wake_ns: a.commit_wake_ns.load(Relaxed),
++            slow_commit_wakes: a.slow_commit_wakes.load(Relaxed),
++            quiet_commits: a.quiet_commits.load(Relaxed),
++            command_groups: a.command_groups.load(Relaxed),
++            group_members: a.group_members.load(Relaxed),
++            group_joins: a.group_joins.load(Relaxed),
++            return_count: a.return_count.load(Relaxed),
++            return_delay_ns: a.return_delay_ns.load(Relaxed),
++            return_busy_ns: a.return_busy_ns.load(Relaxed),
++            return_over_4ms: a.return_over_4ms.load(Relaxed),
++            return_heads: a.return_heads.load(Relaxed),
++            head_delay_ns: a.head_delay_ns.load(Relaxed),
++            pressure_holds: a.pressure_holds.load(Relaxed),
++            room_probes: a.room_probes.load(Relaxed),
++            room_hits: a.room_hits.load(Relaxed),
++            room_probe_ns: a.room_probe_ns.load(Relaxed),
++            submit_polls: a.submit_polls.load(Relaxed),
++            poll_hits: a.poll_hits.load(Relaxed),
++            poll_ns: a.poll_ns.load(Relaxed),
++            split_count: a.split_count.load(Relaxed),
++            pre_issue_ns: a.pre_issue_ns.load(Relaxed),
++            post_issue_ns: a.post_issue_ns.load(Relaxed),
++            wake_over_4ms: a.wake_over_4ms.load(Relaxed),
+             shared_flushes: a.shared_flushes.load(Relaxed),
+             shared_flushed_bytes: a.shared_flushed_bytes.load(Relaxed),
+@@ -3281,4 +3398,28 @@
+     /// signal separates share one, and the upload shares the first.
+     pub submit_infos: u64,
++    pub commit_wakes: u64,
++    pub commit_wake_ns: u64,
++    pub slow_commit_wakes: u64,
++    pub quiet_commits: u64,
++    pub command_groups: u64,
++    pub group_members: u64,
++    pub group_joins: u64,
++    pub return_count: u64,
++    pub return_delay_ns: u64,
++    pub return_busy_ns: u64,
++    pub return_over_4ms: u64,
++    pub return_heads: u64,
++    pub head_delay_ns: u64,
++    pub pressure_holds: u64,
++    pub room_probes: u64,
++    pub room_hits: u64,
++    pub room_probe_ns: u64,
++    pub submit_polls: u64,
++    pub poll_hits: u64,
++    pub poll_ns: u64,
++    pub split_count: u64,
++    pub pre_issue_ns: u64,
++    pub post_issue_ns: u64,
++    pub wake_over_4ms: u64,
+     /// `vkFlushMappedMemoryRanges` calls over Shared memory: one before each submission whose
+     /// command buffers or copy-ins reach Shared memory, one before each invalidate
+diff --git a/crates/metal2vulkan-runtime/src/queue.rs b/crates/metal2vulkan-runtime/src/queue.rs
+--- a/crates/metal2vulkan-runtime/src/queue.rs
++++ b/crates/metal2vulkan-runtime/src/queue.rs
+@@ -38,4 +38,5 @@
+     /// retired with its GPU times.
+     run: AtomicU64,
++    pressure: AtomicU64,
+     /// Its command buffers retired with their GPU times ([`retired`](Self::retired)).
+     retired: AtomicU64,
+@@ -85,4 +86,5 @@
+                 last_scheduled: AtomicU64::new(0),
+                 run: AtomicU64::new(u64::MAX),
++                pressure: AtomicU64::new(0),
+                 retired: AtomicU64::new(0),
+                 counters: core.counters.clone(),
+@@ -171,4 +173,14 @@
+ 
+ impl QueueInner {
++    pub(crate) fn record_delay(&self, delay: u64) {
++        let history = self.pressure.load(Ordering::Relaxed);
++        let next = ((history << 1) | u64::from(delay >= 2_000_000)) & 15;
++        self.pressure.store(next, Ordering::Relaxed);
++    }
++
++    pub(crate) fn congested(&self) -> bool {
++        self.pressure.load(Ordering::Relaxed).count_ones() >= 3
++    }
++
+     /// The GPU run, in nanoseconds, its next command buffer is expected to take: its command
+     /// buffers' own, by their timestamps, as each retires ([`ran`](Self::ran)); None before one

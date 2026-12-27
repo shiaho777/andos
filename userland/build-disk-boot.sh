@@ -115,7 +115,7 @@ fi
 if [ "${HAKIOS_APK_LATENCY:-0}" = 1 ]; then
     timing_args="$timing_args apk_latency=1"
 fi
-python3 - "$work/root/redwood/LaunchDaemons" "${7:-}" <<'PY'
+python3 -B - "$work/root/redwood/LaunchDaemons" "${7:-}" "$repo/userland" <<'PY'
 import plistlib
 import sys
 from pathlib import Path
@@ -147,39 +147,12 @@ if sys.argv[2]:
         services.setdefault(name, True)
     path.write_bytes(plistlib.dumps(job))
 
-    def widget_job(label, executable, services, **options):
-        path = jobs / (label + ".plist")
-        if path.exists():
-            return
-        job = {
-            "Label": label,
-            "ProgramArguments": ["/System/Library/PrivateFrameworks/" + executable],
-            "MachServices": dict.fromkeys(services, True),
-            "StandardErrorPath": "/dev/console",
-            "UserName": "mobile",
-            "EnablePressuredExit": True,
-            **options,
-        }
-        path.write_bytes(plistlib.dumps(job))
-
-    widget_job("com.apple.chronod", "ChronoCore.framework/Support/chronod",
-               ["com.apple.chronoservices", "com.apple.chrono.widgetcenterconnection"],
-               POSIXSpawnType="Interactive", ThrottleInterval=3)
-    widget_job("com.apple.email.maild", "EmailDaemon.framework/maild",
-               ["com.apple.email.maild"], POSIXSpawnType="Adaptive", EnableTransactions=True)
-    widget_job("com.apple.weatherd", "WeatherDaemon.framework/weatherd",
-               ["com.apple.weatherd.weatherkit"], ProcessType="Adaptive", EnableTransactions=True)
-    widget_job("com.apple.sleepd", "SleepDaemon.framework/sleepd",
-               ["com.apple.sleepd.sleepserver", "com.apple.private.alloy.sleep.classd-idswake"],
-               POSIXSpawnType="Interactive", EnableTransactions=True,
-               EnvironmentVariables={"OS_ACTIVITY_ENABLE_DYNAMIC": "1"})
-    widget_job("com.apple.geod", "GeoServices.framework/geod",
-               ["com.apple.geod", "com.apple.geod.cachedelete"], POSIXSpawnType="Adaptive",
-               EnvironmentVariables={"DEFAULT_NETWORK_PRIVACY_LEVEL": "public"})
-    widget_job("com.apple.navd", "MapsSupport.framework/navd",
-               ["com.apple.navd", "com.apple.navd.recentLocationsService", "com.apple.navigationListener",
-                "com.apple.navigationServer", "com.apple.navigationService", "com.apple.maps.virtualgarage.server",
-                "com.apple.navd.routegenius"], POSIXSpawnType="Adaptive")
+    sys.path.insert(0, sys.argv[3])
+    from desktop_jobs import widget_jobs
+    for job in widget_jobs():
+        path = jobs / (job["Label"] + ".plist")
+        if not path.exists():
+            path.write_bytes(plistlib.dumps(job))
 
 path = jobs / "com.hakios.wifi.plist"
 job = plistlib.loads(path.read_bytes())

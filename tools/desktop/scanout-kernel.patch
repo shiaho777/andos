@@ -1,0 +1,102 @@
+diff --git a/kernel/hostlink.cpp b/kernel/hostlink.cpp
+index dfbf0d3..ab9f2d8 100644
+--- a/kernel/hostlink.cpp
++++ b/kernel/hostlink.cpp
+@@ -42,4 +42,5 @@
+ #include "torch.h"
+ #include "wifi.h"
++#include "SharedFrames.h"
+ 
+ namespace idroid::hostlink {
+@@ -142,4 +143,5 @@ float g_color_matrix[9] = {};  // under g_lock
+ struct PanelClient {
+   int fd;
++  SharedFrames shared{};
+   bool gone = false;  // its connection ended (under g_lock)
+   bool sample_clock = false;  // a client on another clock asked for a time sample
+@@ -282,4 +284,14 @@ void* touch_main(void* arg) {
+       memcpy(&in.y, &w[0], 4);
+       memcpy(&in.x, &w[1], 4);
++    } else if (magic == SharedFrames::request && w[0] == 1) {
++      pthread_mutex_lock(&g_lock);
++      client->shared.requested = true;
++      client->shared.refresh = true;
++      pthread_cond_broadcast(&g_cond);
++      pthread_mutex_unlock(&g_lock);
++      continue;
++    } else if (magic == SharedFrames::release) {
++      client->shared.acknowledge(w[0]);
++      continue;
+     } else if (magic == kNoPicturesMagic) {
+       pthread_mutex_lock(&g_lock);
+@@ -324,11 +336,18 @@ uint64_t now_ms() { return now_us() / 1000ULL; }
+ 
+ // Reads the picture into `out` as RGBA. Returns a hash of it, or 0 if there is none.
+-uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
++uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height, uint8_t* d) {
+   auto lock = g_scanout_lock.load();
+   auto unlock = g_scanout_unlock.load();
+   Picture p;
+   if (!lock || !unlock || !lock(&p)) return 0;
+-  out->resize(static_cast<size_t>(p.width) * p.height * 4);
+-  uint8_t* d = out->data();
++  if (d && (!p.width || !p.height || p.width > SharedFrames::capacity / 4 / p.height)) {
++    unlock();
++    *width = UINT32_MAX;
++    return 0;
++  }
++  if (!d) {
++    out->resize(static_cast<size_t>(p.width) * p.height * 4);
++    d = out->data();
++  }
+   constexpr uint64_t kPrime = 0x100000001b3ull;
+   uint64_t h0 = 0xcbf29ce484222325ull ^ (static_cast<uint64_t>(p.width) << 32 | p.height);
+@@ -447,4 +466,5 @@ void* serve_client(void* arg) {
+     float color[9];
+     int scan_cap_fps = kMaxFps;
++    bool shared = false;
+ 
+     pthread_mutex_lock(&g_lock);
+@@ -461,4 +481,10 @@ void* serve_client(void* arg) {
+           color_changed || changed_pad() != kGamepads || changed_led() != kKeyboards) break;
+ 
++      if (client.shared.refresh) {
++        client.shared.refresh = false;
++        sent_hash = 0;
++        seen = g_changes - 1;
++        seen_host = g_host_changes;
++      }
+       if (g_changes == seen) {
+         pthread_cond_wait(&g_cond, &g_lock);
+@@ -482,4 +508,5 @@ void* serve_client(void* arg) {
+         continue;
+       }
++      shared = client.shared.requested;
+       scan_cap_fps = cap_fps;
+       seen = g_changes;
+@@ -577,7 +604,24 @@ void* serve_client(void* arg) {
+     pacer.note_scan(now_us(), scan_cap_fps);
+     uint32_t w = 0, h = 0;
+-    uint64_t hash = scan(&out, &w, &h);
++    uint8_t* pixels = nullptr;
++    if (shared) {
++      if (!client.shared.base) {
++        if (!peer_is_self(fd) || !client.shared.connect(fd)) break;
++        std::vector<uint8_t>().swap(out);
++      }
++      pixels = client.shared.acquire();
++      if (!pixels) break;
++    }
++    uint64_t hash = scan(&out, &w, &h, pixels);
++    if (w == UINT32_MAX) break;
+     if (!hash || hash == sent_hash) continue;  // nothing to show, or the same picture again
+     sent_hash = hash;
++    if (shared) {
++      const uint32_t seq = client.shared.serial;
++      client.shared.publish();
++      const uint32_t ready[] = {SharedFrames::frame, w, h, seq};
++      if (!write_all(fd, ready, sizeof ready)) break;
++      continue;
++    }
+     hdr[0] = kFrameMagic;
+     hdr[1] = w;

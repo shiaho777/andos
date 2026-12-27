@@ -22,7 +22,10 @@ CACHE = "System/Cryptexes/OS/System/Library/Caches/com.apple.dyld"
 MAIN = "dyld_shared_cache_arm64"
 FONTS = ("System/Library/Fonts/CoreUI/SFUI.ttf", "System/Library/Fonts/Core/Helvetica.ttc",
          "System/Library/Fonts/LanguageSupport/PingFang.ttc")
-REV, DIGEST = runpy.run_path(str(REPO / "tools/reims/probe.py"))["SOURCES"]["tiann/iDroid"]
+OPTIONAL_FONTS = ("System/Library/Fonts/Core/HelveticaNeue.ttc",
+                  "System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc")
+IKERNEL = json.loads((HERE / "ikernel.json").read_text())
+REV, DIGEST = IKERNEL["revision"], IKERNEL["archive"]
 
 
 def run(*args):
@@ -154,9 +157,9 @@ def cache_layout(data, uuid):
     return thread_reads, slides
 
 
-def prepared_digest(data, reads, slides):
+def prepare_cache(data, reads, slides):
     if not reads and not slides:
-        return hashlib.sha256(data).hexdigest()
+        return data
     output = bytearray(data)
     for offset in reads:
         insn, = struct.unpack_from("<I", output, offset)
@@ -179,7 +182,11 @@ def prepared_digest(data, reads, slides):
                     break
                 struct.pack_into("<Q", output, page + pointer, value ^ delta)
                 pointer += delta >> 38
-    return hashlib.sha256(output).hexdigest()
+    return output
+
+
+def prepared_digest(data, reads, slides):
+    return hashlib.sha256(prepare_cache(data, reads, slides)).hexdigest()
 
 
 def index_image(path):
@@ -194,12 +201,15 @@ def index_image(path):
             return volume.inode(item[0])
 
         version = plistlib.loads(inode("System/Library/CoreServices/SystemVersion.plist").contents())
-        if version.get("ProductBuildVersion") != "20F66":
+        if version.get("ProductBuildVersion") != "20F66" or version.get("ProductVersion") != "16.5":
             raise ValueError("Expected iOS 16.5 (20F66)")
         main = inode(f"{CACHE}/{MAIN}").contents()
         names = {"usr/lib/dyld": None, f"{CACHE}/{MAIN}": None}
         names.update({f"{CACHE}/{MAIN}{suffix}": uuid for suffix, uuid in subcaches(main).items()})
         names.update(dict.fromkeys(FONTS))
+        for name in OPTIONAL_FONTS:
+            if volume.lookup(name):
+                names[name] = None
         files = []
         for name, uuid in names.items():
             node = inode(name)
@@ -212,7 +222,8 @@ def index_image(path):
                               sha256=hashlib.sha256(data).hexdigest(), reads=reads, slides=slides,
                               prepared=prepared_digest(data, reads, slides)))
             del data
-        return dict(image=digest(path), files=files, revision=REV, archive=DIGEST)
+        return dict(image=digest(path), files=files, systemVersion=version["ProductVersion"],
+                    systemBuild=version["ProductBuildVersion"], **IKERNEL)
     finally:
         disk.close()
 
@@ -250,9 +261,7 @@ def main():
         index = index_image(args.image)
         index["kernel"] = digest(kernel)
         index["window"] = digest(window)
-        index["windowFormat"] = "rgba-v3"
-        index["windowInput"] = "input-v5"
-        index["windowDefaults"] = "plist-v1"
+        index.update(json.loads((HERE / "protocol.json").read_text()))
         index["atlas"] = digest(assets / "Atlas.ipa")
         index["orbit"] = digest(assets / "Orbit.ipa")
         (assets / "index.json").write_text(json.dumps(index, separators=(",", ":")) + "\n")

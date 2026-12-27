@@ -2,6 +2,8 @@ package com.hakios.vm
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -54,6 +56,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
     val test = action(context.getString(R.string.xnu_self_test))
     val compatibility = action("兼容性自检")
     val userspace = action("无 KVM · 运行应用（实验）")
+    private val desktop = action("无 KVM · 启动 iOS 桌面（实验）")
     val metal = action("Metal → Vulkan 宿主自检").apply { if (!BuildConfig.METAL_HOST) visibility = GONE }
     val metalBoard = action("使用 Metal 启动 iOS（实验）").apply { if (!BuildConfig.METAL_BOARD) visibility = GONE }
     val guestMetal = action("iOS Metal 计算与显示自检").apply { if (!BuildConfig.METAL_GUEST) visibility = GONE }
@@ -132,7 +135,13 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         meter.progressTintList = ColorStateList.valueOf(primary)
         column.addView(meter, row(14))
         column.addView(progress, row(6))
-        for (button in listOf(choose, install, start, userspace, secondary, cancel, apps, cancelIpa)) column.addView(button, row(12))
+        desktop.setOnClickListener {
+            val intent = desktopIntent()
+            if (intent == null || runCatching { activity.startActivity(intent) }.isFailure) {
+                status("无法打开 HakiOS Desktop，请检查应用是否已启用且与主程序签名一致。", true)
+            }
+        }
+        for (button in listOf(choose, install, start, desktop, userspace, secondary, cancel, apps, cancelIpa)) column.addView(button, row(12))
         column.addView(notice, row(12))
         column.addView(message, row(12))
         column.addView(metalPreview, row(12).apply { height = dp(180) })
@@ -202,6 +211,13 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         }
     }
 
+    private fun desktopIntent(): Intent? {
+        val target = "com.hakios.desktop"
+        val pm = activity.packageManager
+        if (pm.checkSignatures(activity.packageName, target) != PackageManager.SIGNATURE_MATCH) return null
+        return pm.getLaunchIntentForPackage(target)
+    }
+
     fun update(state: LaunchReadiness?, idle: Boolean, checking: Boolean, selection: ImageInfo?,
                filename: String?, busy: Boolean, cancelling: Boolean, ipa: AppAction? = null) {
         val hasImage = state?.imageBytes != null
@@ -244,12 +260,14 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         meter.isIndeterminate = selection == null || cancelling
         progress.visibility = if (busy && selection != null && !cancelling) VISIBLE else GONE
         choose.visibility = if (!ready && selection == null && !busy) VISIBLE else GONE
-        choose.isEnabled = idle && state?.runtimeAvailable == true
+        choose.isEnabled = idle && state != null && (state.runtimeAvailable || BuildConfig.USERSPACE)
         install.visibility = if (reviewing) VISIBLE else GONE
         install.isEnabled = idle && enough
         install.text = if (hasImage) "确认替换" else "开始安装"
         userspace.visibility = if (BuildConfig.USERSPACE && ready) VISIBLE else GONE
         userspace.isEnabled = idle && ready
+        desktop.visibility = if (!busy && !reviewing && desktopIntent() != null) VISIBLE else GONE
+        desktop.isEnabled = idle
         start.visibility = if (ready && (!BuildConfig.USERSPACE || state?.runtimeAvailable == true)) VISIBLE else GONE
         val tcg = state?.useTcg == true
         val metalApp = ready && state?.iosIssue == null && ipa?.opensMetalApp == true
@@ -285,10 +303,14 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
             metalApp -> if (BuildConfig.METAL_BOARD)
                 "待打开的应用需要 Metal。启动时请选择「Metal 启动」。"
                 else "待打开的应用需要 Metal。当前版本不含 Metal 启动镜像，可能无法正常显示。"
+            desktop.visibility == VISIBLE && state?.kvmIssue != null ->
+                if (ready && BuildConfig.USERSPACE) "桌面组件单独管理系统和数据。运行已登记的开发应用，请选择「无 KVM · 运行应用（实验）」。"
+                else "桌面组件可以独立打开。此处选择的系统镜像仅供主程序使用。"
             tcg && ready -> "当前无法使用 KVM。TCG 通过软件模拟 CPU，启动可能需要数分钟，运行时耗电较高。"
             tcg -> "安装后可使用 TCG 模拟启动 iOS，速度较慢。"
-            BuildConfig.USERSPACE && ready && (state?.runtimeAvailable != true || state.kvmIssue != null) ->
-                "可选择 Atlas 或 Orbit 进行自检。当前运行时无法启动 iOS 桌面。"
+            BuildConfig.USERSPACE && state != null && (!state.runtimeAvailable || state.kvmIssue != null) ->
+                if (ready) "可运行内置示例和已登记的开发应用。桌面实验需要另装 HakiOS Desktop。"
+                else "请选择与此版本配套的 system.apfs。安装后可在无 KVM 模式下运行 UIKit 应用。"
             state?.runtimeAvailable == false -> state.xnuIssue
             state?.kvmIssue != null -> if (ready) "启动 iOS 需要 KVM。请在高级选项中查看自检结果。"
                 else "这台设备暂时无法使用 KVM，可以安装镜像，但无法启动 iOS。"
@@ -314,7 +336,7 @@ internal class SetupView(private val activity: Activity) : ScrollView(activity) 
         metal.isEnabled = idle && !reviewing
         guestMetal.isEnabled = idle && ready && state?.runtimeAvailable == true
         avf.isEnabled = idle && state != null && state.avfIssue == null && !reviewing
-        for (button in listOf(choose, install, start, userspace, secondary, cancel, apps, compatibility, metalBoard, metal, guestMetal, test, avf)) {
+        for (button in listOf(choose, install, start, desktop, userspace, secondary, cancel, apps, compatibility, metalBoard, metal, guestMetal, test, avf)) {
             button.alpha = if (button.isEnabled) 1f else .48f
         }
     }

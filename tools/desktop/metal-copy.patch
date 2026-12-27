@@ -1,0 +1,817 @@
+diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
+--- a/crates/reims-vgpu-graphics/src/device.rs
++++ b/crates/reims-vgpu-graphics/src/device.rs
+@@ -3197,18 +3197,34 @@
+ 
+ impl CompleteAnswer {
++    #[cfg(target_os = "android")]
++    #[doc(hidden)]
++    pub fn android_present_seq(&self) -> u64 {
++        self.seqno
++    }
++
+     /// Android's host can release this source early only after a window draw has read it.
+     /// The control-ring sequence number identifies the present even across a host timeout.
+     #[cfg(target_os = "android")]
+-    pub fn android_copy_notice(&self) -> Box<dyn FnOnce() + Send> {
++    pub fn android_copy_notice(&self) -> Box<dyn FnOnce(bool, [u64; 4]) + Send> {
+         let shared = self.shared.clone();
+         let epoch = self.epoch;
+-        let notice = RgfxMsgHeader {
+-            r#type: 0x49444350, // IDCP, gpu-host's kPresentCopied
+-            size: size_of::<RgfxMsgHeader>() as u32,
+-            seqno: self.seqno,
+-        };
+-        Box::new(move || {
++        let seqno = self.seqno;
++        let taken = crate::clock::monotonic_ns();
++        Box::new(move |copied, stages| {
+             if let Some(shared) = shared.upgrade() {
+-                shared.post_unwaiting(notice.as_bytes(), epoch);
++                let notice = RgfxMsgHeader {
++                    r#type: if copied { 0x49444350 } else { 0x4944534b },
++                    size: (size_of::<RgfxMsgHeader>() + if stages[0] == 0 { 16 } else { 48 }) as u32,
++                    seqno,
++                };
++                let mut record = [0u8; size_of::<RgfxMsgHeader>() + 48];
++                let (header, times) = record.split_at_mut(size_of::<RgfxMsgHeader>());
++                header.copy_from_slice(notice.as_bytes());
++                times[..8].copy_from_slice(&taken.to_ne_bytes());
++                times[8..16].copy_from_slice(&crate::clock::monotonic_ns().to_ne_bytes());
++                for (slot, ns) in times[16..].chunks_exact_mut(8).zip(stages) {
++                    slot.copy_from_slice(&ns.to_ne_bytes());
++                }
++                shared.post_unwaiting(&record[..notice.size as usize], epoch);
+             }
+         })
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -2814,13 +2814,49 @@
+     released: Vec<DrainAnswer>,
+     #[cfg(target_os = "android")]
+-    copied: Option<DrainAnswer>,
++    copied: Option<Box<dyn FnOnce(bool, [u64; 4]) + Send>>,
++    #[cfg(target_os = "android")]
++    shown_ns: u64,
++    #[cfg(target_os = "android")]
++    window_seq: u64,
++    #[cfg(target_os = "android")]
++    source_trace: [u64; 5],
++}
++
++#[cfg(target_os = "android")]
++static FIRST_COPY: AtomicBool = AtomicBool::new(false);
++
++#[cfg(target_os = "android")]
++fn android_writer_hints() -> bool {
++    enum Mode { Off, Startup, Always }
++    static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
++    match MODE.get_or_init(|| match std::env::var("HAKIOS_WRITER_HINTS").as_deref() {
++        Ok("1") => Mode::Always,
++        Ok("startup") => Mode::Startup,
++        _ => Mode::Off,
++    }) {
++        Mode::Always => true,
++        Mode::Startup => !FIRST_COPY.load(Ordering::Acquire),
++        Mode::Off => false,
++    }
++}
++
++#[cfg(target_os = "android")]
++fn android_window_trace() -> bool {
++    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *TRACE.get_or_init(|| std::env::var("HAKIOS_TRACE_WINDOW").as_deref() == Ok("1"))
+ }
+ 
+ #[cfg(target_os = "android")]
+ impl DisplayHold {
+-    fn notify_copied(&self) {
+-        let notice = self.answers.lock().copied.take();
++    fn notify_copied(&self, window: [u64; 3]) {
++        let (notice, shown) = {
++            let mut answers = self.answers.lock();
++            (answers.copied.take(), answers.shown_ns)
++        };
+         if let Some(notice) = notice {
+-            notice();
++            if !FIRST_COPY.load(Ordering::Relaxed) {
++                FIRST_COPY.store(true, Ordering::Release);
++            }
++            notice(true, [shown, window[0], window[1], window[2]]);
+         }
+     }
+@@ -2829,4 +2865,8 @@
+ impl Drop for DisplayHold {
+     fn drop(&mut self) {
++        #[cfg(target_os = "android")]
++        if let Some(notice) = self.answers.get_mut().copied.take() {
++            notice(false, [0; 4]);
++        }
+         if let Some((at, size)) = self.span {
+             trail::record(
+@@ -3099,4 +3139,5 @@
+         answer: PresentAnswer,
+         taken: present::Taken,
++        #[cfg(target_os = "android")] source_trace: [u64; 5],
+     ) -> Option<Arc<DisplayHold>> {
+         if let Some(change) = color {
+@@ -3119,4 +3160,10 @@
+         if let Shows::Surface(_, Some(shown)) = &shows {
+             reims_vgpu_vulkan::recorder::present(&shown.texture);
++            #[cfg(target_os = "android")]
++            if android_window_trace() {
++                let mut answers = shown.hold.answers.lock();
++                answers.shown_ns = reims_vgpu_graphics::clock::monotonic_ns();
++                answers.source_trace = source_trace;
++            }
+         }
+         // Its hold keeps its show for the summary's draws, where the summary is on.
+@@ -3407,5 +3454,5 @@
+                 && let Some(source) = &hold
+             {
+-                source.notify_copied();
++                source.notify_copied([0; 3]);
+             }
+             drop((answers, hold));
+@@ -5009,4 +5056,8 @@
+                         (Arc::clone(&control.presents), message_identity(&message).1);
+                     let poster = poster.clone();
++                    #[cfg(target_os = "android")]
++                    if android_writer_hints() {
++                        decoder.writer_check.set(Some((Arc::clone(&presents), poster.clone())));
++                    }
+                     decoder.when_submitted(Box::new(move |signals| {
+                         presents.submitted(queue, seqno, &poster, signals)
+@@ -5020,4 +5071,11 @@
+                     Err(raise) => Err(raise),
+                 };
++                #[cfg(target_os = "android")]
++                if let Some(hint) = decoder.writer_hint.take()
++                    && let Some(queue) = poster.queue_obj_id()
++                    && matches!(outcome, Ok(Ok(())))
++                {
++                    control.presents.committed_writer(queue, message_identity(&message).1, &poster, hint);
++                }
+                 // Committed to rt: the presents' late-show lines keep when, with its walk's start.
+                 if let (Some(walked), Some(queue)) = (walked, poster.queue_obj_id())
+@@ -6242,5 +6300,7 @@
+                 #[cfg(target_os = "android")]
+                 {
+-                    shown.hold.answers.lock().copied = Some(answer.android_copy_notice());
++                    let mut answers = shown.hold.answers.lock();
++                    answers.window_seq = answer.android_present_seq();
++                    answers.copied = Some(answer.android_copy_notice());
+                 }
+                 let color = staging.lock().take();
+diff --git a/crates/reims-vgpu/src/graphics/rt_window.rs b/crates/reims-vgpu/src/graphics/rt_window.rs
+--- a/crates/reims-vgpu/src/graphics/rt_window.rs
++++ b/crates/reims-vgpu/src/graphics/rt_window.rs
+@@ -54,4 +54,45 @@
+ use crate::entry::no_catch;
+ 
++#[cfg(target_os = "android")]
++mod window_posts {
++    use parking_lot::Mutex;
++    use reims_vgpu_graphics::clock::monotonic_ns;
++
++    #[derive(Clone, Copy)]
++    struct Post {
++        seq: u64,
++        start: u64,
++        end: u64,
++    }
++
++    static POSTS: Mutex<([Post; 32], usize)> = Mutex::new((
++        [Post { seq: 0, start: 0, end: 0 }; 32], 0,
++    ));
++
++    pub(super) fn mark(seq: u64, begin: bool) {
++        let mut guard = POSTS.lock();
++        let (posts, current) = &mut *guard;
++        if begin {
++            *current = (*current + 1) % posts.len();
++            posts[*current] = Post { seq, start: monotonic_ns(), end: u64::MAX };
++        } else {
++            posts[*current].end = monotonic_ns();
++        }
++    }
++
++    #[unsafe(no_mangle)]
++    pub extern "C" fn rvg_android_present_seq(queued_ns: u64) -> u64 {
++        if queued_ns == 0 || queued_ns > monotonic_ns() {
++            return 0;
++        }
++        let guard = POSTS.lock();
++        let mut found = guard.0.iter().filter(|p| p.start < queued_ns && queued_ns < p.end);
++        match (found.next(), found.next()) {
++            (Some(post), None) => post.seq,
++            _ => 0,
++        }
++    }
++}
++
+ /// The sink of a graphics display on the rt platform, over `region`; `None` where rt refuses a
+ /// queue.
+@@ -199,4 +240,5 @@
+         &self,
+         buffer: &metal2vulkan_runtime::CommandBuffer,
++        window: [u64; 3],
+     ) -> Result<(), metal2vulkan_runtime::Error> {
+         if let Some(source) = self.hold.as_ref().filter(|h| h.queued) {
+@@ -204,5 +246,5 @@
+             buffer.add_scheduled_handler(move |buffer| {
+                 if buffer.status() == metal2vulkan_runtime::CommandBufferStatus::Scheduled {
+-                    source.notify_copied();
++                    source.notify_copied(window);
+                 }
+             })?;
+@@ -258,4 +300,12 @@
+                 }
+             }
++            #[cfg(target_os = "android")]
++            let stamp = || if super::android_window_trace() {
++                reims_vgpu_graphics::clock::monotonic_ns()
++            } else {
++                0
++            };
++            #[cfg(target_os = "android")]
++            let begin = stamp();
+             let frame = match self.swapchain.acquire(drawable) {
+                 Acquired::Image(frame) => frame,
+@@ -265,8 +315,14 @@
+                 Acquired::Lost => return Drawn::Lost,
+             };
++            #[cfg(target_os = "android")]
++            let acquired = stamp();
+             let Some(texture) = self.swapchain.texture(frame) else {
+                 return Drawn::Nothing;
+             };
+             let swapchain = &self.swapchain;
++            #[cfg(target_os = "android")]
++            let mut window_seq = 0;
++            #[cfg(target_os = "android")]
++            let mut source = [0; 5];
+             let committed = self.draw.scoped(|| {
+                 let (command_buffer, presents) =
+@@ -277,5 +333,16 @@
+                 }
+                 #[cfg(target_os = "android")]
+-                presents.on_window_submission(command_buffer.rt()).ok()?;
++                let flush_window = presents.hold.as_ref().is_some_and(|hold| hold.queued) && {
++                    static SEND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++                    *SEND.get_or_init(|| std::env::var("HAKIOS_WINDOW_SEND").as_deref() == Ok("1"))
++                };
++                #[cfg(target_os = "android")]
++                presents.on_window_submission(command_buffer.rt(), [begin, acquired, stamp()]).ok()?;
++                #[cfg(target_os = "android")]
++                if let Some(hold) = &presents.hold {
++                    let answers = hold.answers.lock();
++                    window_seq = answers.window_seq;
++                    source = answers.source_trace;
++                }
+                 presents.after(&command_buffer);
+                 if window_times::on() {
+@@ -286,4 +353,8 @@
+                     no_catch(command_buffer.add_completed_handler(OnFault::Die, ran));
+                 }
++                #[cfg(target_os = "android")]
++                if flush_window {
++                    command_buffer.rt().send_on_commit();
++                }
+                 no_catch(command_buffer.commit(OnFault::Die));
+                 Some(command_buffer)
+@@ -292,5 +363,32 @@
+                 return Drawn::Nothing;
+             };
+-            match self.swapchain.present(frame, &command_buffer) {
++            #[cfg(target_os = "android")]
++            let committed_ns = stamp();
++            #[cfg(target_os = "android")]
++            let post = std::cell::Cell::new([0; 2]);
++            let presented = self.swapchain.present(
++                frame,
++                &command_buffer,
++                #[cfg(target_os = "android")]
++                |begin| {
++                    let mut pair = post.get();
++                    if begin {
++                        window_posts::mark(window_seq, true);
++                        pair[0] = stamp();
++                    } else {
++                        pair[1] = stamp();
++                        window_posts::mark(window_seq, false);
++                    }
++                    post.set(pair);
++                },
++            );
++            #[cfg(target_os = "android")]
++            if window_seq != 0 && source[0] != 0 {
++                let [push, writer, observed, path, flags] = source;
++                let [call, returned] = post.get();
++                log::info!(target: "reims_vgpu::graphics",
++                    "window source: seq={window_seq} push={push} writer={writer} observed={observed} path={path} flags={flags} commit={committed_ns} call={call} returned={returned}");
++            }
++            match presented {
+                 true => {
+                     #[cfg(any(target_os = "linux", target_os = "android"))]
+@@ -353,5 +451,6 @@
+                 stamps: Default::default(),
+                 answers: parking_lot::Mutex::new(DisplayHoldAnswers {
+-                    copied: Some(Box::new(move || {
++                    copied: Some(Box::new(move |copied, _| {
++                        assert!(copied);
+                         observed.fetch_add(1, Ordering::SeqCst);
+                     })),
+@@ -375,5 +474,5 @@
+                 let mut draw = frame.drawn();
+                 draw.hold = Some(Arc::clone(&hold));
+-                draw.on_window_submission(buffer.rt()).unwrap();
++                draw.on_window_submission(buffer.rt(), [0; 3]).unwrap();
+                 draw.after(&buffer);
+                 buffer.commit(OnFault::Return).unwrap();
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
+@@ -555,4 +555,8 @@
+             return self.wait_for(index);
+         }
++        self.take_next(false)
++    }
++
++    fn take_next(&mut self, ahead: bool) -> Acquired {
+         let Some(chain) = &self.chain else {
+             return Acquired::Failed;
+@@ -566,6 +570,6 @@
+         let long = long_waits::begin();
+         let counted = window_times::on();
+-        let taken = take_image(
+-            |timeout| {
++        let taken = {
++            let take = |timeout| {
+                 let asked = trace::on().then(trace::now);
+                 let wsi = WSI.lock();
+@@ -596,12 +600,29 @@
+                 }
+                 taken
+-            },
+-            elapsed,
+-        );
++            };
++            if ahead { take(0) } else { take_image(take, elapsed) }
++        };
+         long.end("window-take");
+         match taken {
+             Ok((index, suboptimal)) => {
+                 self.stale |= suboptimal;
+-                self.wait_for(index)
++                if ahead {
++                    self.pending = Some(index);
++                    #[cfg(target_os = "android")]
++                    {
++                        static PREPARE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
++                        if let Some(timeout) = *PREPARE.get_or_init(|| match std::env::var("HAKIOS_PREPARE_DRAWABLE").as_deref() {
++                            Ok("poll") => Some(0),
++                            Ok("1") => Some(1_000_000),
++                            _ => None,
++                        }) {
++                            crate::os::ask_wake_slice();
++                            return self.wait_for_ns(index, timeout);
++                        }
++                    }
++                    Acquired::Retry
++                } else {
++                    self.wait_for(index)
++                }
+             }
+             Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Acquired::Retry,
+@@ -650,8 +671,12 @@
+     /// made, or a retry with it pending.
+     fn wait_for(&mut self, index: u32) -> Acquired {
++        self.wait_for_ns(index, WAIT_NS)
++    }
++
++    fn wait_for_ns(&mut self, index: u32, timeout: u64) -> Acquired {
+         let began = trace::on().then(trace::now);
+         let long = long_waits::begin();
+         // SAFETY: the fence is live, and image `index`'s acquire signals it.
+-        let waited = unsafe { self.vk.wait_for_fences(&[self.fence], true, WAIT_NS) };
++        let waited = unsafe { self.vk.wait_for_fences(&[self.fence], true, timeout) };
+         long.end("window-fence");
+         if let Some(began) = began {
+@@ -761,5 +786,10 @@
+     /// frame ended without running, or rt's device is lost, as it is before any frame ends with
+     /// rt's error naming a lost device (the module doc, "A lost device").
+-    pub fn present(&mut self, frame: Frame, command_buffer: &RtCommandBuffer) -> bool {
++    pub fn present(
++        &mut self,
++        frame: Frame,
++        command_buffer: &RtCommandBuffer,
++        #[cfg(target_os = "android")] stamp: impl Fn(bool),
++    ) -> bool {
+         let raw = command_buffer.rt().clone();
+         if matches!(
+@@ -839,5 +869,9 @@
+             // command buffer is scheduled. A fence is chained only where the device enabled
+             // `swapchainMaintenance1`, and is unsignalled with nothing pending on it.
++            #[cfg(target_os = "android")]
++            stamp(true);
+             let presented = unsafe { api.queue_present(queue, &info) };
++            #[cfg(target_os = "android")]
++            stamp(false);
+             if counted {
+                 call_returned = trace::now();
+@@ -882,4 +916,15 @@
+                 log::warn!(target: TARGET, kind:? = e; "vkQueuePresentKHR: {e}");
+                 self.stale = true;
++            }
++        }
++        #[cfg(target_os = "android")]
++        if !self.stale && !self.device_lost() && self.held.is_none() && self.pending.is_none() {
++            static AHEAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++            if *AHEAD.get_or_init(|| std::env::var("HAKIOS_ACQUIRE_AHEAD").as_deref() == Ok("1")) {
++                match self.take_next(true) {
++                    Acquired::Lost => return false,
++                    Acquired::Failed => self.stale = true,
++                    _ => {}
++                }
+             }
+         }
+diff --git a/crates/reims-vgpu-graphics/src/clock.rs b/crates/reims-vgpu-graphics/src/clock.rs
+--- a/crates/reims-vgpu-graphics/src/clock.rs
++++ b/crates/reims-vgpu-graphics/src/clock.rs
+@@ -12,5 +12,5 @@
+ 
+ #[cfg(all(unix, not(target_os = "macos")))]
+-pub(crate) use unix::monotonic_ns;
++pub use unix::monotonic_ns;
+ #[cfg(unix)]
+ pub(crate) use unix::now_ns;
+diff --git a/crates/reims-vgpu-graphics/src/clock/unix.rs b/crates/reims-vgpu-graphics/src/clock/unix.rs
+--- a/crates/reims-vgpu-graphics/src/clock/unix.rs
++++ b/crates/reims-vgpu-graphics/src/clock/unix.rs
+@@ -22,5 +22,5 @@
+ /// on outside macOS, which `runtime` places on [`now_ns`]'s.
+ #[cfg(not(target_os = "macos"))]
+-pub(crate) fn monotonic_ns() -> u64 {
++pub fn monotonic_ns() -> u64 {
+     read_ns(libc::CLOCK_MONOTONIC)
+ }
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/command.rs b/crates/reims-vgpu-vulkan/src/core/platform/command.rs
+--- a/crates/reims-vgpu-vulkan/src/core/platform/command.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/command.rs
+@@ -332,4 +332,13 @@
+ /// Core never nil-checks one.
+ pub trait CommandQueue<P: Platform>: Handle {
++    #[cfg(target_os = "android")]
++    fn send_on_commit(&self, _buffer: &P::CommandBuffer) -> bool {
++        false
++    }
++    #[cfg(target_os = "android")]
++    fn writer_hint(&self, _buffer: &P::CommandBuffer) -> Option<Box<dyn FnOnce() + Send>> {
++        None
++    }
++
+     /// sel: commandBuffer — core never checks for nil; later sends
+     /// go to nil (`nil_send!`).
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/queue.rs b/crates/reims-vgpu-vulkan/src/rt_platform/queue.rs
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/queue.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/queue.rs
+@@ -34,4 +34,21 @@
+ 
+ impl CommandQueue<RtPlatform> for RtObj<RtQueue> {
++    #[cfg(target_os = "android")]
++    fn send_on_commit(&self, buffer: &RtObj<RtCommandBuffer>) -> bool {
++        buffer.rt().send_on_commit();
++        true
++    }
++
++    #[cfg(target_os = "android")]
++    fn writer_hint(&self, buffer: &RtObj<RtCommandBuffer>) -> Option<Box<dyn FnOnce() + Send>> {
++        let queue = self.downgrade();
++        let buffer = buffer.rt().clone();
++        Some(Box::new(move || {
++            if let Some(queue) = queue.upgrade() {
++                queue.rt().send_now(&buffer);
++            }
++        }))
++    }
++
+     /// rt's command buffer, which waits as Metal's does while the queue's most command buffers
+     /// are made and not yet completed; nil where rt refuses it, counted under the refusal's kind
+diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
+--- a/crates/reims-vgpu/src/graphics/decode/mod.rs
++++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
+@@ -1670,4 +1670,8 @@
+     /// events that other processes hold too (`shared_signals`); none between messages.
+     when_submitted: Cell<Option<Box<dyn FnOnce(Vec<SharedSignal>) + Send>>>,
++    #[cfg(target_os = "android")]
++    pub(crate) writer_hint: Cell<Option<Box<dyn FnOnce() + Send>>>,
++    #[cfg(target_os = "android")]
++    pub(crate) writer_check: Cell<Option<(Arc<super::present::PresentQueue<P>>, super::CompletionPoster)>>,
+     /// The command buffer being walked's signals of shared events other ids hold too, in stream
+     /// order, for [`Self::when_submitted`]; none between messages.
+@@ -2029,4 +2033,8 @@
+             walks_video: Cell::new(false),
+             when_submitted: Cell::new(None),
++            #[cfg(target_os = "android")]
++            writer_hint: Cell::new(None),
++            #[cfg(target_os = "android")]
++            writer_check: Cell::new(None),
+             shared_signals: RefCell::new(Vec::new()),
+             walk_counted: Cell::new(u64::MAX),
+@@ -2137,4 +2145,8 @@
+         self.walks_video.set(false);
+         self.when_submitted.set(None);
++        #[cfg(target_os = "android")]
++        self.writer_hint.set(None);
++        #[cfg(target_os = "android")]
++        self.writer_check.set(None);
+         self.shared_signals.get_mut().clear();
+         self.walk_counted.set(u64::MAX);
+diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+--- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
++++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+@@ -2668,4 +2668,6 @@
+         self.failed.take().max(failure).fail::<P>(&cb);
+         self.name_firsts();
++        #[cfg(target_os = "android")]
++        let urgent = std::cell::Cell::new(false);
+         let commit = || {
+             if let Some(submission) = submission {
+@@ -2679,4 +2681,11 @@
+             if let Some(order_hold) = &order_hold {
+                 order_hold.queue.fetch_add(1, Ordering::AcqRel);
++            }
++            #[cfg(target_os = "android")]
++            if let Some((presents, poster)) = self.writer_check.take()
++                && presents.waiting_writer(queue_obj_id, seqno, &poster)
++                && let Some(ObjHandle::CommandQueue(queue)) = self.named(queue_obj_id)
++            {
++                urgent.set(queue.send_on_commit(&cb));
+             }
+             let committed = commit_holding(&cb, held.as_deref());
+@@ -2729,4 +2738,14 @@
+         self.end_ask(true);
+         drop((under_way, split_hold));
++        #[cfg(target_os = "android")]
++        if urgent.get() {
++            if super::super::android_window_trace() {
++                log::info!(target: "reims_vgpu::graphics", "window writer hint: queue={queue_obj_id} seq={seqno} phase=inline");
++            }
++        } else if super::super::android_writer_hints() && !self.walks_video()
++            && let Some(ObjHandle::CommandQueue(queue)) = self.named(queue_obj_id)
++        {
++            self.writer_hint.set(queue.writer_hint(&cb));
++        }
+         // Last in its queue's order: its records, and those before it, go now where they go at
+         // its commit.
+diff --git a/crates/reims-vgpu/src/graphics/present.rs b/crates/reims-vgpu/src/graphics/present.rs
+--- a/crates/reims-vgpu/src/graphics/present.rs
++++ b/crates/reims-vgpu/src/graphics/present.rs
+@@ -186,4 +186,6 @@
+     /// so every buffer at or below it has finished.
+     finished: HashMap<u64, u64>,
++    #[cfg(target_os = "android")]
++    hints: HashMap<u64, VecDeque<(u64, WriterHint)>>,
+     /// By queue id: the seqnos past `finished`'s whose buffer, holding no video op, rt has
+     /// submitted to the GPU ([`PresentQueue::submitted`]): the window's draws submitted after it
+@@ -207,4 +209,6 @@
+ /// One present not yet shown.
+ struct Waiting<P: Platform> {
++    #[cfg(target_os = "android")]
++    source_trace: [u64; 5],
+     /// What it shows: the IOSurface's texture, its block held, by its id (0 and `None` for the
+     /// scanout), or what the display shows already.
+@@ -288,5 +292,49 @@
+ }
+ 
++#[cfg(target_os = "android")]
++type WriterHint = Box<dyn FnOnce() + Send>;
++
++#[cfg(target_os = "android")]
++fn urge_writer(queue: u64, seqno: u64, phase: &str, hint: WriterHint) {
++    hint();
++    if super::android_window_trace() {
++        log::info!(target: "reims_vgpu::graphics", "window writer hint: queue={queue} seq={seqno} phase={phase}");
++    }
++}
++
+ impl<P: Platform> PresentQueue<P> {
++    #[cfg(target_os = "android")]
++    pub(crate) fn waiting_writer(&self, queue: u64, seqno: u64, poster: &CompletionPoster) -> bool {
++        let Some(state) = self.state.try_lock() else { return false };
++        !poster.stale() && state.queues.contains_key(&queue) &&
++            state.waiting.iter().flatten().any(|frame| {
++                frame.writers.iter().any(|w| w.queue_obj_id == queue && w.seqno == seqno)
++            })
++    }
++
++    #[cfg(target_os = "android")]
++    pub(crate) fn committed_writer(&self, queue: u64, seqno: u64, poster: &CompletionPoster, hint: WriterHint) {
++        let mut state = self.state.lock();
++        let writer = RgfxSurfaceWriter { queue_obj_id: queue, seqno };
++        if poster.stale() || !state.queues.contains_key(&queue) || !super::android_writer_hints()
++            || (super::FIRST_COPY.load(std::sync::atomic::Ordering::Acquire) && !state.hints.contains_key(&queue))
++            || written(&state.finished, &state.submitted, &state.apart, &writer)
++        {
++            return;
++        }
++        if state.waiting.iter().flatten().any(|frame| {
++            frame.writers.iter().any(|w| w.queue_obj_id == queue && w.seqno == seqno)
++        }) {
++            drop(state);
++            urge_writer(queue, seqno, "commit", hint);
++        } else {
++            let pending = state.hints.entry(queue).or_default();
++            if pending.len() >= 4 {
++                pending.pop_front();
++            }
++            pending.push_back((seqno, hint));
++        }
++    }
++
+     /// The presents of the displays `presented` shows, display `i` by `presented[i]`.
+     pub(crate) fn new(presented: Vec<Arc<Presented<P>>>) -> Self {
+@@ -296,4 +344,6 @@
+             state: Mutex::new(State {
+                 finished: HashMap::new(),
++                #[cfg(target_os = "android")]
++                hints: HashMap::new(),
+                 submitted: HashMap::new(),
+                 apart: HashMap::new(),
+@@ -354,7 +404,13 @@
+         signals: Vec<SharedSignal>,
+     ) {
++        #[cfg(target_os = "android")]
++        let at = if super::android_window_trace() { reims_vgpu_graphics::clock::monotonic_ns() } else { 0 };
+         let mut state = self.state.lock();
+         if poster.stale() {
+             return;
++        }
++        #[cfg(target_os = "android")]
++        if let Some(pending) = state.hints.get_mut(&queue) {
++            pending.retain(|(s, _)| *s != seqno);
+         }
+         // The most each share was signalled to, in the share's own word, under the presents'
+@@ -370,4 +426,6 @@
+         }
+         if state.waits() {
++            #[cfg(target_os = "android")]
++            state.writer_observed(queue, seqno, at, false);
+             let gone = self.show_ready(&mut state);
+             drop(state);
+@@ -454,4 +512,6 @@
+             Waiting {
+                 shows: Shows::Surface(id, texture),
++                #[cfg(target_os = "android")]
++                source_trace: [0; 5],
+                 color,
+                 answer,
+@@ -483,4 +543,6 @@
+             Waiting {
+                 shows: Shows::Kept,
++                #[cfg(target_os = "android")]
++                source_trace: [0; 5],
+                 color,
+                 answer,
+@@ -502,10 +564,38 @@
+         }
+         let mut state = self.state.lock();
+-        let Some(presents) = state.waiting.get_mut(display) else {
++        if display >= state.waiting.len() {
+             return;
+-        };
+-        presents.push_back(waiting);
++        }
++        #[cfg(target_os = "android")]
++        let mut hints = Vec::new();
++        #[cfg(target_os = "android")]
++        if super::android_writer_hints() {
++            for w in &waiting.writers {
++                if !state.queues.contains_key(&w.queue_obj_id) {
++                    continue;
++                }
++                let pending = state.hints.entry(w.queue_obj_id).or_default();
++                if let Some(i) = pending.iter().position(|(s, _)| *s == w.seqno)
++                    && let Some((seqno, hint)) = pending.remove(i)
++                {
++                    hints.push((w.queue_obj_id, seqno, hint));
++                }
++            }
++        }
++        #[cfg(target_os = "android")]
++        if super::android_window_trace() {
++            let blocked = waiting.writers.iter().any(|w| !written(&state.finished, &state.submitted, &state.apart, w));
++            let fill = waiting.fill.as_ref().is_some_and(|fill| !fill.done());
++            let flags = u64::from(blocked) | (u64::from(fill) << 1)
++                | (u64::from(waiting.signal.is_some()) << 2) | (u64::from(!state.waiting[display].is_empty()) << 3);
++            waiting.source_trace = [reims_vgpu_graphics::clock::monotonic_ns(), 0, 0, 0, flags];
++        }
++        state.waiting[display].push_back(waiting);
+         let gone = self.show_ready(&mut state);
+         drop(state);
++        #[cfg(target_os = "android")]
++        for (queue, seqno, hint) in hints {
++            urge_writer(queue, seqno, "present", hint);
++        }
+         drop(gone);
+     }
+@@ -587,4 +677,6 @@
+         ran: Option<Ran>,
+     ) {
++        #[cfg(target_os = "android")]
++        let at = if super::android_window_trace() { reims_vgpu_graphics::clock::monotonic_ns() } else { 0 };
+         let mut state = self.state.lock();
+         if poster.stale() {
+@@ -595,4 +687,8 @@
+         *done = (*done).max(seqno);
+         let done = *done;
++        #[cfg(target_os = "android")]
++        if let Some(pending) = state.hints.get_mut(&queue) {
++            pending.retain(|(s, _)| *s > done);
++        }
+         if late_lines() {
+             let ran = ran.map(|ran| (seqno, ran));
+@@ -621,4 +717,6 @@
+         }
+         if state.waits() {
++            #[cfg(target_os = "android")]
++            state.writer_observed(queue, seqno, at, true);
+             let gone = self.show_ready(&mut state);
+             drop(state);
+@@ -732,4 +830,6 @@
+             let mut state = self.state.lock();
+             state.finished.clear();
++            #[cfg(target_os = "android")]
++            state.hints.clear();
+             state.submitted.clear();
+             state.apart.clear();
+@@ -756,4 +856,6 @@
+         let mut state = self.state.lock();
+         state.finished.retain(|&q, _| !gone(q));
++        #[cfg(target_os = "android")]
++        state.hints.retain(|&q, _| !gone(q));
+         state.submitted.retain(|&q, _| !gone(q));
+         state.apart.retain(|&q, _| !gone(q));
+@@ -817,5 +919,7 @@
+                     reims_vgpu_vulkan::pacing::presented(display);
+                 }
+-                gone.extend(presented.show(shown.shows, shown.color, shown.answer, shown.taken));
++                gone.extend(presented.show(shown.shows, shown.color, shown.answer, shown.taken,
++                    #[cfg(target_os = "android")] shown.source_trace,
++                ));
+             }
+         }
+@@ -876,4 +980,19 @@
+ 
+ impl<P: Platform> State<P> {
++    #[cfg(target_os = "android")]
++    fn writer_observed(&mut self, queue: u64, seqno: u64, at: u64, through: bool) {
++        if at == 0 { return; }
++        for frame in self.waiting.iter_mut().flatten() {
++            if frame.source_trace[4] & 1 == 0 || frame.source_trace[1] != 0 { continue; }
++            if frame.writers.iter().any(|w| w.queue_obj_id == queue &&
++                (w.seqno == seqno || (through && w.seqno <= seqno))) &&
++                frame.writers.iter().all(|w| written(&self.finished, &self.submitted, &self.apart, w)) {
++                frame.source_trace[1] = at;
++                frame.source_trace[2] = reims_vgpu_graphics::clock::monotonic_ns();
++                frame.source_trace[3] = 1 + u64::from(through);
++            }
++        }
++    }
++
+     /// Whether a present of any display waits.
+     fn waits(&self) -> bool {
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/summary.rs b/crates/reims-vgpu-vulkan/src/rt_platform/summary.rs
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/summary.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/summary.rs
+@@ -185,4 +185,21 @@
+     let ms = |nanos: u64| Duration::from_nanos(nanos).as_secs_f64() * 1e3;
+     let (waits, waits_past) = long_waits(&before.commit_to_scheduled, &now.commit_to_scheduled);
++    let backlog = if cfg!(target_os = "android") {
++        let (count, past) = long_waits(&before.scheduled_to_gpu_start, &now.scheduled_to_gpu_start);
++        format!("scheduled to GPU {count} in {:.1} ms, behind {:.1} ms, past 32.8 ms {past}, GPU run {:.1} ms; commit wakes {} in {} ns, slow {}, quiet {}, groups {}, members {}, joins {}; room {} hit {} in {} ns, polls {} hit {} in {} ns, split {} pre {} post {} ns, wake4 {}; returned {} delay {} busy {} ns, past4 {} heads {} in {} ns, held {} clocks {} paired {}; ",
++            ms(rose!(scheduled_to_gpu_start_nanos)),
++            ms(rose!(scheduled_to_gpu_start_behind_nanos)),
++            ms(rose!(gpu_run_nanos)),
++            rose!(commit_wakes), rose!(commit_wake_ns), rose!(slow_commit_wakes),
++            rose!(quiet_commits), rose!(command_groups), rose!(group_members),
++            rose!(group_joins), rose!(room_probes), rose!(room_hits), rose!(room_probe_ns),
++            rose!(submit_polls), rose!(poll_hits), rose!(poll_ns), rose!(split_count),
++            rose!(pre_issue_ns), rose!(post_issue_ns), rose!(wake_over_4ms),
++            rose!(return_count), rose!(return_delay_ns), rose!(return_busy_ns),
++            rose!(return_over_4ms), rose!(return_heads), rose!(head_delay_ns), rose!(pressure_holds),
++            rose!(calibrations), rose!(completion_pairings))
++    } else {
++        String::new()
++    };
+     let (holds, holds_past) = long_waits(&before.event_holds, &now.event_holds);
+     let longest_at = match now.longest_unsubmitted_at {
+@@ -294,5 +311,5 @@
+          was made {:.1} ms; commit to scheduled {waits} in {:.1} ms, past 32.8 ms {waits_past}, \
+          the longest since the device was made {:.1} ms{longest_at}; event holds {holds}, past \
+-         32.8 ms {holds_past}; own command buffers {} in {:.1} ms on the GPU; bytes copied \
++         32.8 ms {holds_past}; {backlog}own command buffers {} in {:.1} ms on the GPU; bytes copied \
+          {copied}: staging {staging}, attachment reads {attachments}, over-copies {over}{}, \
+          resolve copies {resolve}; counted {}; gauges {}",

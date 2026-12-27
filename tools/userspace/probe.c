@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 typedef struct {
@@ -12,6 +13,14 @@ typedef struct {
     uint64_t value;
     mach_msg_trailer_t trailer;
 } Packet;
+
+static int matches(const char *name, const char *expected)
+{
+    char value[64];
+    size_t size = sizeof(value);
+    return sysctlbyname(name, value, &size, NULL, 0) == 0 && size == strlen(expected) + 1 &&
+           memcmp(value, expected, size) == 0;
+}
 
 static void *send_packet(void *arg)
 {
@@ -35,13 +44,26 @@ int main(int argc, char **argv)
     }
     if (!system) return 2;
     puts("dyld + libSystem OK");
+    task_dyld_info_data_t info = {0};
+    mach_msg_type_number_t count = TASK_DYLD_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_DYLD_INFO, (task_info_t)&info, &count) != KERN_SUCCESS ||
+        count != TASK_DYLD_INFO_COUNT || !info.all_image_info_addr || !info.all_image_info_size ||
+        info.all_image_info_format != TASK_DYLD_ALL_IMAGE_INFO_64) return 8;
+    puts("TASK_DYLD_INFO OK");
+    if (!matches("kern.osproductversion", "16.5") || !matches("kern.osversion", "20F66") ||
+        !matches("kern.osrelease", "22.5.0") || !matches("hw.machine", "iPhone10,3")) return 9;
+    puts("iOS 16.5 sysctl OK");
     const char *path = "/private/var/tmp/probe";
     size_t size = strlen(argv[1]) + 1;
     char *buffer = malloc(size);
     int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
     if (fd == -1 || !buffer || write(fd, argv[1], size) != (ssize_t)size ||
-        pread(fd, buffer, size, 0) != (ssize_t)size || memcmp(buffer, argv[1], size) ||
-        close(fd) || unlink(path)) return 3;
+        pread(fd, buffer, size, 0) != (ssize_t)size || memcmp(buffer, argv[1], size)) return 3;
+    struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+    if (fcntl(fd, F_SETLK, &lock) != 0) return 10;
+    lock.l_type = F_UNLCK;
+    if (fcntl(fd, F_SETLK, &lock) != 0 || close(fd) || unlink(path)) return 11;
+    puts("BSD record lock OK");
     free(buffer);
     puts("BSD file roundtrip OK");
     mach_port_t port;

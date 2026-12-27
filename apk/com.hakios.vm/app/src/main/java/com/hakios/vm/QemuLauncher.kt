@@ -345,7 +345,8 @@ class QemuLauncher(private val context: Context, private val onWifiPanel: () -> 
         }
         return listOf(
             "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} · ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
-            "ARM64 运行时  ${if (state.runtimeAvailable) "可执行" else "不可用"}",
+            "QEMU 运行时  ${if (state.runtimeAvailable) "可执行" else "不可用"}",
+            "无 KVM 应用运行时  ${if (BuildConfig.USERSPACE) "已打包" else "未打包"}",
             "KVM  ${state.kvmIssue ?: "已成功创建测试虚拟机"}",
             "TCG  ${if (state.kvmIssue == null) "优先使用 KVM" else if (state.useTcg) "可模拟启动 iOS" else "不可用"}",
             "图形  声明 GLES ${gles ushr 16}.${gles and 0xffff}\n${state.gpu.description()}",

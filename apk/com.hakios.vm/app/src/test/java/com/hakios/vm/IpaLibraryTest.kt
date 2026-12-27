@@ -68,6 +68,40 @@ class IpaLibraryTest {
 
     private fun named(id: String) = ipa(xml.replace("org.hakios.orbit", id).toByteArray())
 
+    @Test fun lowSpaceDuringImportKeepsSavedVersionAndRemovesPartialCopy() {
+        val original = savedCopy(ipa())
+        var checks = 0
+        val limited = IpaLibrary(folder.root) { if (++checks == 1) 16L shl 20 else 0L }
+        val data = ByteArray(2 shl 20).also { java.util.Random(1).nextBytes(it) }
+        val archive = ipa(libraries = mapOf("Assets.bin" to data))
+        val error = assertThrows(IllegalStateException::class.java) {
+            limited.prepare(archive.inputStream(), InstallRequest())
+        }
+        assertTrue(error.message.orEmpty().contains("空间不足"))
+        assertEquals(2, checks)
+        assertFalse(folder.root.listFiles()!!.any { it.extension == "part" })
+        assertEquals(original, store.select(store.items().single()) { false })
+    }
+
+    @Test fun expandedPayloadMustFitAndSpaceIsRecheckedDuringUnpacking() {
+        val root = folder.newFolder("root")
+        val archive = ipa(libraries = mapOf("Assets.bin" to ByteArray(2 shl 20)))
+        for (free in listOf(9L shl 20, 12L shl 20)) {
+            var checks = 0
+            val limited = IpaLibrary(folder.root) {
+                if (it == folder.root) Long.MAX_VALUE else if (++checks == 1) free else 0L
+            }
+            limited.prepare(archive.inputStream(), InstallRequest()).use { pending ->
+                val error = assertThrows(IllegalStateException::class.java) {
+                    pending.unpackForUserspace(root, pending.info.id, pending.sha256)
+                }
+                assertTrue(error.message.orEmpty().contains("空间不足"))
+                assertEquals(if (free == 9L shl 20) 1 else 2, checks)
+                assertFalse(root.resolve("Applications/Orbit.app").exists())
+            }
+        }
+    }
+
     private fun batch(vararg files: ByteArray) =
         store.prepareImport(files.size, InstallRequest(), { files[it].inputStream() })
 

@@ -1,13 +1,21 @@
 Third-party components in or used by HakiOS
-(full table with origins and status: THIRD_PARTY_LICENSES.md; compliance notes: COMPLIANCE.md)
 
 In the repository:
 
 - tools/userspace/ios16.patch adapts iDroid ikernel, Copyright (C) 2026 the iDroid authors.
   The patch and ikernel are GPL-3.0-or-later. See tools/userspace/LICENSE.iDroid.
+- tools/desktop/ adapts iDroid (https://github.com/tiann/iDroid) under GPL-3.0-or-later.
+- Weather forecasts from Open-Meteo (https://open-meteo.com/) use CC BY 4.0
+  (https://creativecommons.org/licenses/by/4.0/). Temperatures are rounded and
+  weather codes are converted to icons and text.
+- Apple Weather data is subject to Apple's WeatherKit terms and attribution requirements.
 - XNU (Apple): the kernel sources are fetched by xnu/apply.sh from github.com/apple-oss-distributions/xnu;
   our patch and files are a derivative work under the Apple Public Source License 2.0 (LICENSE.APSL).
 - libdeflate (Eric Biggers), xnu/files/bsd/miscfs/apfs/libdeflate/: MIT, see its COPYING.
+- libzbitmap (Corellium LLC, based on eafer/libzbitmap) is used under the MIT license.
+- Linux and FreeBSD LinuxKPI compatibility headers under wifi/lx/ retain their respective
+  GPL-2.0 and BSD-2-Clause notices. The Linux/X.Org DRM shim under tools/mesa/ is MIT.
+- Apple cctools and XNU host headers under xnu-deps/hostinc/ are APSL 2.0.
 - mkbootimg.py (Android Open Source Project), devices/poco-x5-pro/prebuilt/mkbootimg.py: Apache License 2.0.
 - Mu-Silicium / Project Mu (Project Silicium, Microsoft and contributors): devices/poco-x5-pro/uefi/ holds a
   patch and files against it; their license applies to the derived parts (BSD-2-Clause-Patent).
@@ -17,7 +25,7 @@ In the repository:
   extracted by each user from their own phone's firmware with UEFIReader.
 
 - the FocalTech touch firmware, xnu/files/bsd/dev/hakios.focaltech_fw.h: the touch vendor's;
-  generated from a device blob, redistribution terms "to verify" (THIRD_PARTY_LICENSES.md).
+  generated from a device blob, redistribution terms to verify.
 
 - the Wi-Fi driver: Linux's ath11k (BSD-3-Clause-Clear) and FreeBSD's LinuxKPI headers (BSD-2-Clause) are
   fetched by tools/mk-ath11k.sh at pinned releases and built on our layer wifi/lx (MIT); only the layer is here.

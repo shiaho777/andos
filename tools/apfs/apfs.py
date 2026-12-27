@@ -209,6 +209,8 @@ class DmgImage:
 
 
 def open_image(path):
+    if hasattr(path, "read"):
+        return DmgImage(path)
     with open(path, "rb") as f:
         f.seek(0, 2)
         size = f.tell()
