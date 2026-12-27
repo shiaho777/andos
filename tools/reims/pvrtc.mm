@@ -21,7 +21,7 @@ static HKPVKernels *hkPVLoad(id<MTLDevice> device) {
         id<MTLFunction> decode = [library newFunctionWithName:@"hkPVDecode"];
         id<MTLFunction> layout = [library newFunctionWithName:@"hkPVLayout"];
         if (!decode || !layout) {
-            NSLog(@"HakiOS PVRTC library unavailable %@", error);
+            NSLog(@"AndOS PVRTC library unavailable %@", error);
             return nil;
         }
         pipelines = [HKPVKernels new];
@@ -29,7 +29,7 @@ static HKPVKernels *hkPVLoad(id<MTLDevice> device) {
         if (pipelines.decode)
             pipelines.layout = [device newComputePipelineStateWithFunction:layout error:&error];
         if (!pipelines.decode || !pipelines.layout) {
-            NSLog(@"HakiOS PVRTC pipeline unavailable %@", error);
+            NSLog(@"AndOS PVRTC pipeline unavailable %@", error);
             return nil;
         }
         [cache setObject:pipelines forKey:device];

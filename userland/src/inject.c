@@ -1,5 +1,5 @@
 /*
- * libhakios.dylib: code of ours inside stock iOS programs.
+ * libandos.dylib: code of ours inside stock iOS programs.
  *
  * launchd starts the jobs named in INJECT (see build.sh / mkjobs.py) with
  * DYLD_INSERT_LIBRARIES pointing here; dyld honours that because the kernel's AMFI stand-in
@@ -11,7 +11,7 @@
  *                entries of their virtual tables.
  *                It is also where input enters the system: backboardd is the HID event server,
  *                and without Apple's multitouch driver it has no touch screen. We give it one:
- *                a "virtual" HID service that turns the samples of /dev/hakios-touch into the
+ *                a "virtual" HID service that turns the samples of /dev/andos-touch into the
  *                events that driver would have sent.
  *
  *                And it does not wait five seconds for an ambient light sensor.
@@ -47,16 +47,16 @@
 #include <sys/ucontext.h>
 #include <unistd.h>
 
-#include "hakios.gl.h"
-#include "hakios.input.h"
+#include "andos.gl.h"
+#include "andos.input.h"
 
 extern const void *_dyld_get_shared_cache_range(size_t *length);
-#ifdef HAKIOS_MCM_TIMING
-void hakios_mcm_trace_start(uintptr_t slide);
+#ifdef ANDOS_MCM_TIMING
+void andos_mcm_trace_start(uintptr_t slide);
 #endif
 
 #define CACHE_BASE 0x180000000UL                /* where the cache was built to be, before the slide */
-#define HAKIOS_GL "/redwood/lib/libhakios.gl.dylib"
+#define ANDOS_GL "/redwood/lib/libandos.gl.dylib"
 
 static uintptr_t slide;
 
@@ -86,13 +86,13 @@ replace_virtual(const char *what, uintptr_t slot, uintptr_t expected, void *repl
 	void *original;
 
 	if (*entry != expected + slide) {
-		say("hakios: %s: found %#lx, expected %#lx; left alone\n", what, *entry - slide, expected);
+		say("andos: %s: found %#lx, expected %#lx; left alone\n", what, *entry - slide, expected);
 		return NULL;
 	}
 	/* the tables are in read-only memory shared by every process: get a private writable copy of the page */
 	kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
 	if (kr != KERN_SUCCESS) {
-		say("hakios: %s: cannot make the table writable (%d)\n", what, kr);
+		say("andos: %s: cannot make the table writable (%d)\n", what, kr);
 		return NULL;
 	}
 	original = (void *)*entry;
@@ -115,7 +115,7 @@ static int (*orig_ignore_update_p)(void *display, void *update);
 static uintptr_t (*orig_begin_update)(void *display, void *update);
 static uintptr_t (*orig_finish_update)(void *display, void *update, unsigned flags);
 static void *(*orig_renderer)(void *server);
-#ifdef HAKIOS_APK
+#ifdef ANDOS_APK
 static int (*apk_prepare_eagl)(void);
 #endif
 static uintptr_t (*orig_render_update)(void *server, void *update, unsigned *flags);
@@ -137,7 +137,7 @@ my_is_ready(void *display)
 	int ready = orig_is_ready(display);
 
 	if (ready != last_ready || calls_ready < 3) {
-		say("hakios: is_ready -> %d (call %u, flags %#llx, b233 %#x)\n", ready, calls_ready,
+		say("andos: is_ready -> %d (call %u, flags %#llx, b233 %#x)\n", ready, calls_ready,
 		    (unsigned long long)DISPLAY_FLAGS(display), DISPLAY_B233(display));
 		last_ready = ready;
 	}
@@ -153,9 +153,9 @@ my_ignore_update_p(void *display, void *update)
 	if (ignore != last_ignore || calls_ignore < 3) {
 		uint64_t *q = (uint64_t *)((char *)display + 0x220);
 
-		say("hakios: ignore_update_p -> %d (call %u, flags %#llx, update flags %#x)\n", ignore, calls_ignore,
+		say("andos: ignore_update_p -> %d (call %u, flags %#llx, update flags %#x)\n", ignore, calls_ignore,
 		    (unsigned long long)DISPLAY_FLAGS(display), *(uint32_t *)((char *)update + 0xf0));
-		say("hakios:   display +0x220: %#llx %#llx %#llx %#llx %#llx %#llx\n", (unsigned long long)q[0],
+		say("andos:   display +0x220: %#llx %#llx %#llx %#llx %#llx %#llx\n", (unsigned long long)q[0],
 		    (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4],
 		    (unsigned long long)q[5]);
 		last_ignore = ignore;
@@ -182,7 +182,7 @@ my_begin_update(void *display, void *update)
 	uintptr_t r = orig_begin_update(display, update);
 
 	if (calls_begin++ < 6) {
-		say("hakios: begin_update -> %#lx (flags %#llx)\n", r, (unsigned long long)DISPLAY_FLAGS(display));
+		say("andos: begin_update -> %#lx (flags %#llx)\n", r, (unsigned long long)DISPLAY_FLAGS(display));
 	}
 	return r;
 }
@@ -195,7 +195,7 @@ my_finish_update(void *display, void *update, unsigned flags)
 	if (render_timing) say("tl: z %llu %llu %#x\n", began, render_time_us(), flags);
 
 	if (calls_finish++ < 6) {
-		say("hakios: finish_update(%#x) -> %#lx\n", flags, r);
+		say("andos: finish_update(%#x) -> %#lx\n", flags, r);
 	}
 	return r;
 }
@@ -214,16 +214,16 @@ my_renderer(void *server)
 	if (failed) {
 		return NULL;
 	}
-#ifdef HAKIOS_APK
+#ifdef ANDOS_APK
 	if (!said && apk_prepare_eagl && !apk_prepare_eagl()) return NULL;
 #endif
 	renderer = orig_renderer(server);
 	if (renderer == NULL) {
 		failed = 1;
-		say("hakios: no accelerated renderer; the software one will draw\n");
+		say("andos: no accelerated renderer; the software one will draw\n");
 	} else if (!said) {
 		said = 1;
-		say("hakios: the server has an accelerated renderer (%p)\n", renderer);
+		say("andos: the server has an accelerated renderer (%p)\n", renderer);
 	}
 	return renderer;
 }
@@ -236,7 +236,7 @@ my_render_update(void *server, void *update, unsigned *flags)
 	if (render_timing) say("tl: r %llu %llu %#x\n", began, render_time_us(), flags ? *flags : 0);
 
 	if (calls_render++ < 6) {
-		say("hakios: render_update -> %#lx (flags %#x)\n", r, flags ? *flags : 0);
+		say("andos: render_update -> %#lx (flags %#x)\n", r, flags ? *flags : 0);
 	}
 	return r;
 }
@@ -308,7 +308,7 @@ say_the_fault(int signal_number, siginfo_t *info, void *context_in)
 		used += (size_t)snprintf(frames + used, sizeof(frames) - used, " %#lx", ret - slide);
 		fp = next > fp ? next : 0;      /* the chain only ever goes up the stack */
 	}
-	say("hakios: signal %d at %p, pc %#lx, lr %#lx, called from%s (unslid)\n", signal_number,
+	say("andos: signal %d at %p, pc %#lx, lr %#lx, called from%s (unslid)\n", signal_number,
 	    info != NULL ? info->si_addr : NULL, pc - slide, lr - slide, frames);
 	signal(signal_number, SIG_DFL);
 	raise(signal_number);
@@ -386,18 +386,18 @@ give_the_renderer_a_shader(unsigned function, const char *source)
 	vm_address_t page = (vm_address_t)entry & ~(vm_address_t)(vm_page_size - 1);
 
 	if (*entry != 0) {
-		say("hakios: CoreAnimation's function %u has a shader of its own; left alone\n", function);
+		say("andos: CoreAnimation's function %u has a shader of its own; left alone\n", function);
 		return;
 	}
 	/* the table is read-only memory shared by every process: a private writable copy of the page */
 	if (vm_protect(mach_task_self(), page, vm_page_size, FALSE,
 	    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
-		say("hakios: CoreAnimation's function %u: cannot make the table of shaders writable\n", function);
+		say("andos: CoreAnimation's function %u: cannot make the table of shaders writable\n", function);
 		return;
 	}
 	*entry = (uintptr_t)source;
 	vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ);
-	say("hakios: CoreAnimation's function %u (\"sb3\") is given a shader of ours\n", function);
+	say("andos: CoreAnimation's function %u (\"sb3\") is given a shader of ours\n", function);
 }
 
 static uint8_t say_yes[90];
@@ -406,7 +406,7 @@ static int compile_shaders_said;                /* boot-arg glcompile=1: write d
 static void
 functions_said_yes(const char *arguments)
 {
-	static const char names[] = HAKIOS_CA_FUNCTIONS;
+	static const char names[] = ANDOS_CA_FUNCTIONS;
 	const char *argument = strstr(arguments, "glno=");
 
 	/* glno=N[,N...]: and the other way about, for seeing what a function of ours stands in for */
@@ -415,7 +415,7 @@ functions_said_yes(const char *arguments)
 
 		if (function < 90) {
 			say_yes[function] = 0;
-			say("hakios: the renderer will not answer that it has CoreAnimation's function %u (\"%.3s\")\n",
+			say("andos: the renderer will not answer that it has CoreAnimation's function %u (\"%.3s\")\n",
 			    function, names + 4 * function);
 		}
 		argument = *argument == ',' ? argument + 1 : NULL;
@@ -426,7 +426,7 @@ functions_said_yes(const char *arguments)
 
 		if (function < 90) {
 			say_yes[function] = 1;
-			say("hakios: the renderer will answer that it has CoreAnimation's function %u (\"%.3s\")\n",
+			say("andos: the renderer will answer that it has CoreAnimation's function %u (\"%.3s\")\n",
 			    function, names + 4 * function);
 		}
 		argument = *argument == ',' ? argument + 1 : NULL;
@@ -453,14 +453,14 @@ my_compile_shader(void *context, const char *source)
 	/* that it is called at all is worth one line, because a renderer that compiles nothing here
 	   would mean the text is assembled and compiled somewhere this table does not reach */
 	if (seen++ == 0) {
-		say("hakios: CoreAnimation compiles its shaders through the table (the first of them, %zu characters)\n",
+		say("andos: CoreAnimation compiles its shaders through the table (the first of them, %zu characters)\n",
 		    source != NULL ? strlen(source) : 0);
 	}
 	if (compile_shaders_said && told < 24) {
 		told++;
-		say("hakios: CoreAnimation compiles a shader, %zu characters:\n", source != NULL ? strlen(source) : 0);
+		say("andos: CoreAnimation compiles a shader, %zu characters:\n", source != NULL ? strlen(source) : 0);
 		for (size_t at = 0, length = source != NULL ? strlen(source) : 0; at < length; at += 700) {
-			say("hakios:  %.700s\n", source + at);
+			say("andos:  %.700s\n", source + at);
 		}
 	}
 	return orig_compile_shader(context, source);
@@ -469,7 +469,7 @@ my_compile_shader(void *context, const char *source)
 static int
 my_function_supported(void *context)
 {
-	static const char names[] = HAKIOS_CA_FUNCTIONS;
+	static const char names[] = ANDOS_CA_FUNCTIONS;
 	static uint8_t said[256];
 	int supported = orig_function_supported(context);
 	uint8_t function = *(*(uint8_t **)((char *)context + 0x10) + 0x10);
@@ -477,7 +477,7 @@ my_function_supported(void *context)
 	if (!supported && function < 90 && say_yes[function] && gl_loaded) {
 		if (!said[function]) {
 			said[function] = 1;
-			say("hakios: CoreAnimation's function %u (\"%.3s\"): the renderer is made to say it has it\n",
+			say("andos: CoreAnimation's function %u (\"%.3s\"): the renderer is made to say it has it\n",
 			    function, names + 4 * function);
 		}
 		return 1;
@@ -487,7 +487,7 @@ my_function_supported(void *context)
 	}
 	if (!supported && !said[function]) {
 		said[function] = 1;
-		say("hakios: CoreAnimation's OpenGL ES renderer has no function %u (\"%.3s\"): what needs it is not drawn\n",
+		say("andos: CoreAnimation's OpenGL ES renderer has no function %u (\"%.3s\"): what needs it is not drawn\n",
 		    function, function < 90 ? names + 4 * function : "?");
 	}
 	return supported;
@@ -523,7 +523,7 @@ my_function_uniform(void *context, unsigned index, size_t components, size_t cou
 
 		if (function < 90 && !told[function]) {
 			told[function] = 1;
-			say("hakios: function %u takes its numbers from %#lx %#lx %#lx\n", function,
+			say("andos: function %u takes its numbers from %#lx %#lx %#lx\n", function,
 			    (uintptr_t)__builtin_return_address(0) - slide,
 			    (uintptr_t)__builtin_return_address(1) - slide,
 			    (uintptr_t)__builtin_return_address(2) - slide);
@@ -559,7 +559,7 @@ window_server_fixes(void)
 		   two is not ours to rely on; the hook writes nothing unless glcompile=1 */
 		orig_compile_shader = (uintptr_t (*)(void *, const char *))replace_virtual("compile_shader",
 		    VSLOT(VT_GLES_CONTEXT, 0x060), 0x1883fc808UL, my_compile_shader);
-		say("hakios: the shader compiler of CoreAnimation is %s\n", orig_compile_shader ? "watched" : "NOT watched");
+		say("andos: the shader compiler of CoreAnimation is %s\n", orig_compile_shader ? "watched" : "NOT watched");
 		watch_for_faults();
 		{
 			char arguments[1024] = "";
@@ -571,7 +571,7 @@ window_server_fixes(void)
 			}
 		}
 	}
-	say("hakios: window server hooks %s\n", orig_is_ready && orig_ignore_update_p && orig_begin_update &&
+	say("andos: window server hooks %s\n", orig_is_ready && orig_ignore_update_p && orig_begin_update &&
 	    orig_finish_update && orig_renderer && orig_render_update ? "installed" : "INCOMPLETE");
 }
 
@@ -594,7 +594,7 @@ wait_for_als_arrival(__unused id self, __unused SEL selector)
 {
 	if (input_services_made != NULL &&
 	    dispatch_semaphore_wait(input_services_made, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) {
-		say("hakios: input: no touch screen service after five seconds; going on without\n");
+		say("andos: input: no touch screen service after five seconds; going on without\n");
 	}
 }
 
@@ -606,7 +606,7 @@ brightness_fixes(void)
 	IMP original = method ? method_getImplementation(method) : NULL;
 
 	if (original == NULL || (uintptr_t)original != 0x1af043734UL + slide) {
-		say("hakios: -[BLControl waitForALSArrival]: found %#lx, not what was expected; left alone\n",
+		say("andos: -[BLControl waitForALSArrival]: found %#lx, not what was expected; left alone\n",
 		    original ? (uintptr_t)original - slide : 0);
 		return;
 	}
@@ -619,7 +619,7 @@ brightness_fixes(void)
 typedef struct __IOHIDEvent *IOHIDEventRef;
 typedef struct __IOHIDEventSystemClient *IOHIDEventSystemClientRef;
 typedef struct __IOHIDServiceClient *IOHIDServiceClientRef;
-#ifdef HAKIOS_APK
+#ifdef ANDOS_APK
 typedef struct __IOHIDService *IOHIDServiceRef;
 extern CFTypeRef IOHIDServiceGetRegistryID(IOHIDServiceRef service);
 extern CFTypeRef IOHIDServiceClientGetRegistryID(IOHIDServiceClientRef service);
@@ -699,12 +699,12 @@ number(int value)
 struct service {
 	CFMutableDictionaryRef properties;
 	_Atomic bool opened;
-#ifdef HAKIOS_APK
+#ifdef ANDOS_APK
 	_Atomic uint64_t registry_id;
 #endif
 };
 
-#ifdef HAKIOS_APK
+#ifdef ANDOS_APK
 static struct service apk_hid_services[2];
 static CFTypeRef (*original_hid_property)(IOHIDServiceRef, void *, CFStringRef);
 
@@ -740,12 +740,12 @@ apk_hid_property_hook(void)
 	uintptr_t *slot = (uintptr_t *)(0x1dd1636a0UL + slide);
 	uintptr_t expected = 0x18e550cb0UL + slide;
 	if (*slot != expected) {
-		say("hakios: input: virtual HID property callback differs from iOS 16.5 layout\n");
+		say("andos: input: virtual HID property callback differs from iOS 16.5 layout\n");
 		return;
 	}
 	original_hid_property = (void *)expected;
 	*slot = (uintptr_t)apk_hid_copy_property;
-	say("hakios: input: local virtual HID property lookup installed\n");
+	say("andos: input: local virtual HID property lookup installed\n");
 }
 #endif
 
@@ -764,7 +764,7 @@ service_copy_property(__unused void *target, void *refcon, __unused IOHIDService
 
 		CFSetAddValue(asked, key);
 		CFStringGetCString(key, name, sizeof(name), kCFStringEncodingUTF8);
-		say("hakios: input: the event server asks for property \"%s\", which we do not have\n", name);
+		say("andos: input: the event server asks for property \"%s\", which we do not have\n", name);
 	}
 	return value ? CFRetain(value) : NULL;
 }
@@ -799,7 +799,7 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
 
 		CFNumberGetValue(value, kCFNumberIntType, &mode);
 		if (mode != touch_mode) {
-			say("hakios: input: touch detection mode %#x\n", mode);
+			say("andos: input: touch detection mode %#x\n", mode);
 		}
 		touch_mode = mode;
 	}
@@ -814,7 +814,7 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
 			CFStringGetCString(description, text, sizeof(text), kCFStringEncodingUTF8);
 			CFRelease(description);
 		}
-		say("hakios: input: the event server sets \"%s\" = %s\n", name, text);
+		say("andos: input: the event server sets \"%s\" = %s\n", name, text);
 	}
 	return true;
 }
@@ -844,7 +844,7 @@ static const struct virtual_service_callbacks service_callbacks = {
 static IOHIDServiceClientRef
 make_service(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display)
 {
-#ifdef HAKIOS_APK
+#ifdef ANDOS_APK
 	struct service *made = &apk_hid_services[display ? 0 : 1];
 #else
 	struct service *made = calloc(1, sizeof(*made));
@@ -883,7 +883,7 @@ make_service(IOHIDEventSystemClientRef client, const char *product, int page, in
 		if (service == NULL) {
 			break;
 		}
-#ifdef HAKIOS_APK
+#ifdef ANDOS_APK
 		uint64_t id = hid_registry_id(IOHIDServiceClientGetRegistryID(service));
 		atomic_store_explicit(&made->registry_id, id, memory_order_release);
 #endif
@@ -893,8 +893,8 @@ make_service(IOHIDEventSystemClientRef client, const char *product, int page, in
 		if (atomic_load_explicit(&made->opened, memory_order_acquire)) {
 			break;
 		}
-		say("hakios: input: the event server has not opened \"%s\" (attempt %d): making it again\n", product, attempt);
-#ifdef HAKIOS_APK
+		say("andos: input: the event server has not opened \"%s\" (attempt %d): making it again\n", product, attempt);
+#ifdef ANDOS_APK
 		atomic_store_explicit(&made->registry_id, 0, memory_order_relaxed);
 #endif
 		IOHIDVirtualServiceClientRemove(service);
@@ -906,20 +906,20 @@ make_service(IOHIDEventSystemClientRef client, const char *product, int page, in
 
 /* One frame of the touch screen: the hand, and under it every finger that is down or has just lifted. */
 static void
-send_touch(IOHIDServiceClientRef screen, const struct hakios_touch *t, uint64_t *dispatch_at)
+send_touch(IOHIDServiceClientRef screen, const struct andos_touch *t, uint64_t *dispatch_at)
 {
-	uint32_t change = t->type == HAKIOS_TOUCH_MOVE ? DIGITIZER_POSITION : DIGITIZER_RANGE | DIGITIZER_TOUCH;
+	uint32_t change = t->type == ANDOS_TOUCH_MOVE ? DIGITIZER_POSITION : DIGITIZER_RANGE | DIGITIZER_TOUCH;
 	IOHIDEventRef hand, finger;
 	bool any = false;
 	unsigned f = t->finger;
 
-	if (f >= MAX_FINGERS || (t->type != HAKIOS_TOUCH_DOWN && !fingers[f].touching)) {
+	if (f >= MAX_FINGERS || (t->type != ANDOS_TOUCH_DOWN && !fingers[f].touching)) {
 		return;
 	}
-	fingers[f].touching = t->type != HAKIOS_TOUCH_UP;
+	fingers[f].touching = t->type != ANDOS_TOUCH_UP;
 	fingers[f].x = t->x / 65535.0;
 	fingers[f].y = t->y / 65535.0;
-	if (t->type == HAKIOS_TOUCH_DOWN) {
+	if (t->type == ANDOS_TOUCH_DOWN) {
 		fingers[f].edge = fingers[f].x < EDGE_SIDE || fingers[f].x > 1 - EDGE_SIDE || fingers[f].y < EDGE_TOP ||
 		    fingers[f].y > 1 - EDGE_BOTTOM;
 	}
@@ -957,7 +957,7 @@ publish_lock_button(bool down)
 {
 	static int token = NOTIFY_TOKEN_INVALID;
 
-	if (token == NOTIFY_TOKEN_INVALID && notify_register_check("com.hakios.button.lock", &token) != NOTIFY_STATUS_OK) {
+	if (token == NOTIFY_TOKEN_INVALID && notify_register_check("com.andos.button.lock", &token) != NOTIFY_STATUS_OK) {
 		token = NOTIFY_TOKEN_INVALID;
 		return;
 	}
@@ -965,20 +965,20 @@ publish_lock_button(bool down)
 }
 
 static void
-send_button(IOHIDServiceClientRef buttons, const struct hakios_touch *t)
+send_button(IOHIDServiceClientRef buttons, const struct andos_touch *t)
 {
-	uint32_t usage = t->finger == HAKIOS_BUTTON_LOCK ? HID_USAGE_POWER : t->finger == HAKIOS_BUTTON_HOME ? HID_USAGE_MENU :
-	    t->finger == HAKIOS_BUTTON_VOLUME_UP ? HID_USAGE_VOLUME_UP : t->finger == HAKIOS_BUTTON_VOLUME_DOWN ?
+	uint32_t usage = t->finger == ANDOS_BUTTON_LOCK ? HID_USAGE_POWER : t->finger == ANDOS_BUTTON_HOME ? HID_USAGE_MENU :
+	    t->finger == ANDOS_BUTTON_VOLUME_UP ? HID_USAGE_VOLUME_UP : t->finger == ANDOS_BUTTON_VOLUME_DOWN ?
 	    HID_USAGE_VOLUME_DOWN : 0;
 	IOHIDEventRef event;
 
 	if (usage == 0) {
 		return;
 	}
-	if (t->finger == HAKIOS_BUTTON_LOCK) {
-		publish_lock_button(t->type == HAKIOS_BUTTON_DOWN);
+	if (t->finger == ANDOS_BUTTON_LOCK) {
+		publish_lock_button(t->type == ANDOS_BUTTON_DOWN);
 	}
-	event = IOHIDEventCreateKeyboardEvent(NULL, t->time, HID_PAGE_CONSUMER, usage, t->type == HAKIOS_BUTTON_DOWN, 0);
+	event = IOHIDEventCreateKeyboardEvent(NULL, t->time, HID_PAGE_CONSUMER, usage, t->type == ANDOS_BUTTON_DOWN, 0);
 	IOHIDEventSetIntegerValue(event, FIELD_IS_BUILT_IN, 1);
 	IOHIDVirtualServiceClientDispatchEvent(buttons, event);
 	CFRelease(event);
@@ -999,13 +999,13 @@ micros(uint64_t absolute)
 }
 
 static size_t
-compact_touch_samples(struct hakios_touch *samples, size_t count)
+compact_touch_samples(struct andos_touch *samples, size_t count)
 {
 	size_t kept = 0;
 	for (size_t first = 0; first < count;) {
 		size_t end = first + 1;
-		if (samples[first].type == HAKIOS_TOUCH_MOVE) {
-			while (end < count && samples[end].type == HAKIOS_TOUCH_MOVE &&
+		if (samples[first].type == ANDOS_TOUCH_MOVE) {
+			while (end < count && samples[end].type == ANDOS_TOUCH_MOVE &&
 			    samples[end].finger == samples[first].finger) end++;
 		}
 		samples[kept++] = samples[first];
@@ -1016,24 +1016,24 @@ compact_touch_samples(struct hakios_touch *samples, size_t count)
 }
 
 static void
-dispatch_touch_sample(IOHIDServiceClientRef screen, IOHIDServiceClientRef buttons, const struct hakios_touch *t,
+dispatch_touch_sample(IOHIDServiceClientRef screen, IOHIDServiceClientRef buttons, const struct andos_touch *t,
     unsigned *waking, uint64_t read_at)
 {
-	if (t->type > HAKIOS_TOUCH_UP) {
+	if (t->type > ANDOS_TOUCH_UP) {
 		if (buttons != NULL) send_button(buttons, t);
-	} else if (t->type == HAKIOS_TOUCH_DOWN && (touch_mode & 0xff) == TOUCH_MODE_WAKE && buttons != NULL) {
+	} else if (t->type == ANDOS_TOUCH_DOWN && (touch_mode & 0xff) == TOUCH_MODE_WAKE && buttons != NULL) {
 		/*
 		 * The display is off and a tap is to wake it. The lock button is what wakes it here:
 		 * press it for the finger, and keep the rest of this touch to ourselves.
 		 */
-		struct hakios_touch press = { .time = t->time, .type = HAKIOS_BUTTON_DOWN, .finger = HAKIOS_BUTTON_LOCK };
+		struct andos_touch press = { .time = t->time, .type = ANDOS_BUTTON_DOWN, .finger = ANDOS_BUTTON_LOCK };
 
 		send_button(buttons, &press);
-		press.type = HAKIOS_BUTTON_UP;
+		press.type = ANDOS_BUTTON_UP;
 		send_button(buttons, &press);
 		*waking |= 1u << (t->finger & 31);
 	} else if (*waking & (1u << (t->finger & 31))) {
-		if (t->type == HAKIOS_TOUCH_UP) *waking &= ~(1u << (t->finger & 31));
+		if (t->type == ANDOS_TOUCH_UP) *waking &= ~(1u << (t->finger & 31));
 	} else {
 		uint64_t began = touch_latency ? mach_absolute_time() : 0;
 		uint64_t dispatch_at = 0;
@@ -1051,17 +1051,17 @@ input_thread(__unused void *arg)
 	static const int types[] = { HID_CLIENT_SIMPLE, HID_CLIENT_RATE_CONTROLLED };
 	IOHIDEventSystemClientRef client = NULL;
 	IOHIDServiceClientRef screen = NULL, buttons = NULL;
-#ifdef HAKIOS_APK
-	struct hakios_touch samples[64];
+#ifdef ANDOS_APK
+	struct andos_touch samples[64];
 #else
-	struct hakios_touch samples[1];
+	struct andos_touch samples[1];
 #endif
 	unsigned count = 0, waking = 0;         /* waking: the fingers whose touch went into waking the display */
 	int device;
 	dispatch_queue_attr_t queue_attributes = DISPATCH_QUEUE_SERIAL;
 
 	pthread_setname_np("redwood input");
-#ifdef HAKIOS_APK
+#ifdef ANDOS_APK
 	int qos_error = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 	queue_attributes = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
@@ -1074,12 +1074,12 @@ input_thread(__unused void *arg)
 		}
 		mach_timebase_info(&timebase);
 	}
-#ifdef HAKIOS_APK
-	if (touch_latency) say("hakios: input: interactive QoS result %d\n", qos_error);
+#ifdef ANDOS_APK
+	if (touch_latency) say("andos: input: interactive QoS result %d\n", qos_error);
 #endif
-	device = open(HAKIOS_TOUCH_DEVICE, O_RDONLY);
+	device = open(ANDOS_TOUCH_DEVICE, O_RDONLY);
 	if (device < 0) {
-		say("hakios: input: %s: %s\n", HAKIOS_TOUCH_DEVICE, strerror(errno));
+		say("andos: input: %s: %s\n", ANDOS_TOUCH_DEVICE, strerror(errno));
 		return NULL;
 	}
 	sleep(3);                       /* let backboardd get as far as starting its event server */
@@ -1087,19 +1087,19 @@ input_thread(__unused void *arg)
 		/* this waits until the server (this very program) answers */
 		client = IOHIDEventSystemClientCreateWithType(NULL, types[i], NULL);
 		if (client == NULL) {
-			say("hakios: input: no HID client of type %d\n", types[i]);
+			say("andos: input: no HID client of type %d\n", types[i]);
 			continue;
 		}
 		IOHIDEventSystemClientScheduleWithDispatchQueue(client, dispatch_queue_create("redwood.input", queue_attributes));
-		screen = make_service(client, "HakiOS touch screen", HID_PAGE_DIGITIZER, HID_USAGE_TOUCH_SCREEN, true);
+		screen = make_service(client, "AndOS touch screen", HID_PAGE_DIGITIZER, HID_USAGE_TOUCH_SCREEN, true);
 		if (screen == NULL) {
-			say("hakios: input: a HID client of type %d may not create services\n", types[i]);
+			say("andos: input: a HID client of type %d may not create services\n", types[i]);
 		}
 	}
 	if (screen != NULL) {
-		buttons = make_service(client, "HakiOS buttons", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false);
+		buttons = make_service(client, "AndOS buttons", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false);
 	}
-	say("hakios: input: touch screen service %p, buttons %p\n", (void *)screen, (void *)buttons);
+	say("andos: input: touch screen service %p, buttons %p\n", (void *)screen, (void *)buttons);
 	dispatch_semaphore_signal(input_services_made); /* see wait_for_als_arrival() */
 	if (screen == NULL) {
 		close(device);
@@ -1117,14 +1117,14 @@ input_thread(__unused void *arg)
 		uint64_t read_at = touch_latency ? mach_absolute_time() : 0;
 		size_t available = compact_touch_samples(samples, (size_t)bytes / sizeof(samples[0]));
 		for (size_t i = 0; i < available; i++) {
-			const struct hakios_touch *t = &samples[i];
+			const struct andos_touch *t = &samples[i];
 			if (count++ < 4) {
-				say("hakios: input: sample type %u finger %u at %u %u\n", t->type, t->finger, t->x, t->y);
+				say("andos: input: sample type %u finger %u at %u %u\n", t->type, t->finger, t->x, t->y);
 			}
 			dispatch_touch_sample(screen, buttons, t, &waking, read_at);
 		}
 	}
-	say("hakios: input: %s: %s\n", HAKIOS_TOUCH_DEVICE, strerror(errno));
+	say("andos: input: %s: %s\n", ANDOS_TOUCH_DEVICE, strerror(errno));
 	close(device);
 	return NULL;
 }
@@ -1156,12 +1156,12 @@ container_manager_fixes(void)
 	IMP original = method ? method_getImplementation(method) : NULL;
 
 	if (original == NULL || (uintptr_t)original != 0x1c3ea6298UL + slide) {
-		say("hakios: +[MCMUserIdentityCache personasAreSupported]: found %#lx, not what was expected; left alone\n",
+		say("andos: +[MCMUserIdentityCache personasAreSupported]: found %#lx, not what was expected; left alone\n",
 		    original ? (uintptr_t)original - slide : 0);
 		return;
 	}
 	method_setImplementation(method, (IMP)personas_are_supported);
-	say("hakios: container manager: no personas\n");
+	say("andos: container manager: no personas\n");
 }
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -1170,7 +1170,7 @@ container_manager_fixes(void)
  * An OpenGL ES implementation for CoreAnimation (src/eagl.c, Mesa behind it): loaded, it puts
  * itself behind EAGLContext, and the renderer the server then gets is the OpenGL ES one. That
  * is worth it where a GPU does the drawing, and only there: on the phone, when the kernel has
- * started the GPU and keeps it (boot-arg gpu=1), which the service HakiosGPU says (it is there
+ * started the GPU and keeps it (boot-arg gpu=1), which the service AndOSGPU says (it is there
  * before the first program runs, or not at all). Everywhere else -- QEMU, a run without the
  * boot-arg, a phone without the GPU's firmware in the image, a GPU that did not start --
  * nothing is loaded, and CoreAnimation draws with its own software renderer as in an image
@@ -1188,7 +1188,7 @@ opengl_es(void)
 	void *library;
 	int wanted = -1, told = 0;
 
-	if (access(HAKIOS_GL, R_OK) != 0) {
+	if (access(ANDOS_GL, R_OK) != 0) {
 		return;                                 /* (an image built without it) */
 	}
 	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0) {
@@ -1202,32 +1202,32 @@ opengl_es(void)
 		}
 	}
 	if (wanted < 0) {
-		gpu = IOServiceGetMatchingService(0, IOServiceMatching("HakiosGPU"));
+		gpu = IOServiceGetMatchingService(0, IOServiceMatching("AndOSGPU"));
 		wanted = gpu != 0;
 		if (gpu != 0) {
 			IOObjectRelease(gpu);
 		}
 	}
 	if (!wanted) {
-		say("hakios: %s: CoreAnimation keeps its software renderer\n", told ? "gl=0" : "no GPU to draw with");
+		say("andos: %s: CoreAnimation keeps its software renderer\n", told ? "gl=0" : "no GPU to draw with");
 		return;
 	}
-	if ((library = dlopen(HAKIOS_GL, RTLD_NOW)) == NULL) {
-		say("hakios: %s: %s\n", HAKIOS_GL, dlerror());
+	if ((library = dlopen(ANDOS_GL, RTLD_NOW)) == NULL) {
+		say("andos: %s: %s\n", ANDOS_GL, dlerror());
 		return;
 	}
-#ifdef HAKIOS_APK
-	apk_prepare_eagl = (int (*)(void))dlsym(library, "hakios_apk_prepare_eagl");
+#ifdef ANDOS_APK
+	apk_prepare_eagl = (int (*)(void))dlsym(library, "andos_apk_prepare_eagl");
 #endif
 	gl_loaded = 1;
 	gl_function_values = (void (*)(void *, unsigned, unsigned, size_t, size_t, const float *))dlsym(library,
-	    "hakios_gl_function_values");
-	gl_function_refused = (void (*)(unsigned))dlsym(library, "hakios_gl_function_refused");
+	    "andos_gl_function_values");
+	gl_function_refused = (void (*)(unsigned))dlsym(library, "andos_gl_function_refused");
 }
 
 __attribute__((constructor))
 static void
-hakios_init(void)
+andos_init(void)
 {
 	const char *name = getprogname();
 	size_t length = 0;
@@ -1254,7 +1254,7 @@ hakios_init(void)
 		}
 		if (strstr(arguments, "ca_vbl=1") != NULL) {
 			setenv("CA_FORCE_TIMER", "1", 1);
-			say("hakios: ca_vbl=1: CoreAnimation is to take the display driver's refresh notifications\n");
+			say("andos: ca_vbl=1: CoreAnimation is to take the display driver's refresh notifications\n");
 		}
 		/*
 		 * Boot-arg caenv=NAME=VALUE (as many as wanted): into the window server's environment, for
@@ -1273,12 +1273,12 @@ hakios_init(void)
 			if ((equals = strchr(setting, '=')) != NULL) {
 				*equals = 0;
 				setenv(setting, equals + 1, 1);
-				say("hakios: caenv: %s=%s for the window server\n", setting, equals + 1);
+				say("andos: caenv: %s=%s for the window server\n", setting, equals + 1);
 			}
 		}
 		opengl_es();
 		window_server_fixes();
-#ifdef HAKIOS_APK
+#ifdef ANDOS_APK
 		apk_hid_property_hook();
 #endif
 		/*
@@ -1291,8 +1291,8 @@ hakios_init(void)
 		input_start();
 	} else if (strncmp(name, "containermanagerd", 17) == 0) {
 		container_manager_fixes();
-#ifdef HAKIOS_MCM_TIMING
-		hakios_mcm_trace_start(slide);
+#ifdef ANDOS_MCM_TIMING
+		andos_mcm_trace_start(slide);
 #endif
 	}
 }

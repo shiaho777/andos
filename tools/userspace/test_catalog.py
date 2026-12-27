@@ -37,7 +37,7 @@ class CatalogTest(unittest.TestCase):
     def test_rejects_reserved_bundle_identifiers(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "test.ipa"
-            for name in ("com.apple.test", "ORG.hakios.atlas", "org.hakios.orbit", "a..b", "a/b"):
+            for name in ("com.apple.test", "ORG.andos.atlas", "org.andos.orbit", "a..b", "a/b"):
                 self.bundle(path, name)
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     describe(path, 390, 844)

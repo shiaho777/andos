@@ -53,7 +53,7 @@ def prepare_probe(work, initial_hz, rates):
         return data[start:end]
 
     if not {b"apk_latency=1", b"apk_gpu_events=1", b"apk_scanout=1"}.issubset(contents(b"cmdline").rstrip(b"\0").split()):
-        raise ValueError("VSync timing requires an APK built with hakiosApkLatency=true and GPU events enabled")
+        raise ValueError("VSync timing requires an APK built with andosApkLatency=true and GPU events enabled")
     disk = work / "bootstrap.apfs"
     disk.write_bytes(contents(b"ramdisk"))
     tree = work / "bootstrap"
@@ -81,7 +81,7 @@ def prepare_probe(work, initial_hz, rates):
                 raise ValueError(f"Unsupported bootstrap inode {path!r}")
             target.chmod(stat.S_IMODE(inode.mode))
     binary = tree / "redwood/bin/vsync_probe"
-    job = tree / "redwood/LaunchDaemons/com.hakios.vsyncprobe.plist"
+    job = tree / "redwood/LaunchDaemons/com.andos.vsyncprobe.plist"
     for path in (binary, job):
         if path.parent.resolve() != path.parent or path.exists() or path.is_symlink():
             raise ValueError(f"Probe destination unavailable: {path}")
@@ -89,7 +89,7 @@ def prepare_probe(work, initial_hz, rates):
                     'source "$1/xnu-env.sh"; xnu-clang -arch arm64 -isysroot "$THEOS/sdks/iPhoneOS16.5.sdk" '
                     '-Wl,-adhoc_codesign -framework IOKit -O2 -I"$1/xnu/files/bsd/sys" '
                     '"$1/tools/android/vsync_probe.c" -o "$2"', "build-vsync-probe", ROOT, binary], check=True)
-    job.write_bytes(plistlib.dumps(dict(Label="com.hakios.vsyncprobe", RunAtLoad=True, ProcessType="Interactive",
+    job.write_bytes(plistlib.dumps(dict(Label="com.andos.vsyncprobe", RunAtLoad=True, ProcessType="Interactive",
         ProgramArguments=["/redwood/bin/vsync_probe", *map(str, (initial_hz, *rates))],
         StandardOutPath="/dev/console", StandardErrorPath="/dev/console")))
     subprocess.run([sys.executable, ROOT / "tools/apfs/mkapfs.py", "-z", "-o", disk, f"Bootstrap={tree}"], check=True)

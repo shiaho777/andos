@@ -12,7 +12,7 @@
 #include <unistd.h>
 #include "RgfxUserClientABI.hpp"
 #include "texture_test.h"
-#include "../../xnu/files/bsd/sys/hakios.panel.h"
+#include "../../xnu/files/bsd/sys/andos.panel.h"
 
 static BOOL finish(id<MTLCommandBuffer> command)
 {
@@ -186,7 +186,7 @@ static id<MTLSharedEvent> receiveEvent(id<ReimsEventDevice> metal, IOSurfaceRef 
     if (!event || event.signaledValue != 7) return nil;
     printf("reims: event survived exporter exit at 7\n");
     static char key;
-    dispatch_queue_t queue = dispatch_queue_create("org.hakios.reims.listener", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_t queue = dispatch_queue_create("org.andos.reims.listener", DISPATCH_QUEUE_SERIAL);
     dispatch_queue_set_specific(queue, &key, &key, NULL);
     MTLSharedEventListener *automatic = [MTLSharedEventListener new];
     MTLSharedEventListener *listener = [[MTLSharedEventListener alloc] initWithDispatchQueue:queue];
@@ -544,11 +544,11 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
             [texture newSharedTextureHandle]) return NO;
         privateDesc.storageMode = MTLStorageModePrivate;
         shared = [metal newSharedTextureWithDescriptor:privateDesc];
-        shared.label = @"HakiOS";
+        shared.label = @"AndOS";
         MTLSharedTextureHandle *first = [shared newSharedTextureHandle];
         shared.label = @"Reims";
         MTLSharedTextureHandle *second = [shared newSharedTextureHandle];
-        if (!first || second == first || first.device != metal || ![first.label isEqual:@"HakiOS"] ||
+        if (!first || second == first || first.device != metal || ![first.label isEqual:@"AndOS"] ||
             ![second.label isEqual:@"Reims"]) return NO;
         first = transferTexture(first);
         if (!first) return NO;
@@ -579,7 +579,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         printf("reims: library failed %s\n", error.description.UTF8String ?: "unknown");
         return NO;
     }
-    id<MTLFunction> function = [library newFunctionWithName:@"hakios_check"];
+    id<MTLFunction> function = [library newFunctionWithName:@"andos_check"];
     if (!function) return NO;
     id<MTLComputePipelineState> kernel = [metal newComputePipelineStateWithFunction:function error:&error];
     if (!kernel) {
@@ -606,8 +606,8 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
     }
     printf("reims: 1024 compute results verified\n");
     MTLRenderPipelineDescriptor *pipeline = [MTLRenderPipelineDescriptor new];
-    pipeline.vertexFunction = [library newFunctionWithName:@"hakios_vertex"];
-    pipeline.fragmentFunction = [library newFunctionWithName:@"hakios_fragment"];
+    pipeline.vertexFunction = [library newFunctionWithName:@"andos_vertex"];
+    pipeline.fragmentFunction = [library newFunctionWithName:@"andos_fragment"];
     pipeline.colorAttachments[0].pixelFormat = texture.pixelFormat;
     id<MTLRenderPipelineState> render = [metal newRenderPipelineStateWithDescriptor:pipeline error:&error];
     if (!render) {
@@ -654,7 +654,7 @@ static BOOL checkQueue(id<MTLDevice> metal, id<MTLTexture> texture, const char *
         CFRelease(layer);
         if (!overlay || overlay.iosurface != layer || IOSurfaceGetID(layer) == IOSurfaceGetID(surface)) return NO;
         pipeline.colorAttachments[0].pixelFormat = overlay.pixelFormat;
-        pipeline.fragmentFunction = [library newFunctionWithName:@"hakios_overlay"];
+        pipeline.fragmentFunction = [library newFunctionWithName:@"andos_overlay"];
         id<MTLRenderPipelineState> bgra = [metal newRenderPipelineStateWithDescriptor:pipeline error:&error];
         if (!bgra) return NO;
         drawFrame(command, overlay, bgra, nil);
@@ -756,7 +756,7 @@ int main(int argc, char **argv)
         }
         id plugin = CFBridgingRelease(IORegistryEntryCreateCFProperty(service, CFSTR("MetalPluginName"), NULL, 0));
         id principal = CFBridgingRelease(IORegistryEntryCreateCFProperty(service, CFSTR("MetalPluginClassName"), NULL, 0));
-        id control = CFBridgingRelease(IORegistryEntryCreateCFProperty(service, CFSTR("HakiOSReimsControl"), NULL, 0));
+        id control = CFBridgingRelease(IORegistryEntryCreateCFProperty(service, CFSTR("AndOSReimsControl"), NULL, 0));
         io_connect_t client = MACH_PORT_NULL;
         kern_return_t result = IOServiceOpen(service, mach_task_self(), 1, &client);
         printf("reims: plugin=%s IOGPU=0x%08x\n", plugin ? "present" : "absent", result);

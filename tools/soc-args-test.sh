@@ -8,7 +8,7 @@ dtb="$root/devices/poco-x5-pro/prebuilt/device-tree.dtb"
 want="$root/devices/poco-x5-pro/soc.args"
 got=$(python3 "$root/tools/soc-args.py" "$dtb")
 
-# the values the kernel carries as defaults (bsd/dev/hakios.mpss.c, hakios.ipa.c): the generator
+# the values the kernel carries as defaults (bsd/dev/andos.mpss.c, andos.ipa.c): the generator
 # must reproduce exactly these for the first phone, or a port built from a real tree is suspect
 expected='soc_ipa_base=0x1e40000
 soc_gsi_base=0x1e04000

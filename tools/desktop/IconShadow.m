@@ -29,7 +29,7 @@ static void report(NSString *message)
 static BOOL prepare(void)
 {
     NSError *error = nil;
-    pipeline = desktopPipeline(@"hakios_icon_shadow", MTLPixelFormatR8Unorm, &error);
+    pipeline = desktopPipeline(@"andos_icon_shadow", MTLPixelFormatR8Unorm, &error);
     id<MTLDevice> device = pipeline.device;
     if (!pipeline) {
         report([NSString stringWithFormat:@"pipeline unavailable %@\n", error]);
@@ -81,7 +81,7 @@ static NSData *drawMask(CGImageRef mask, size_t w, size_t h, uint32_t opacity)
         return nil;
     }
     if (opacity && !legibility) {
-        legibility = desktopPipeline(@"hakios_legibility", MTLPixelFormatR8Unorm, NULL);
+        legibility = desktopPipeline(@"andos_legibility", MTLPixelFormatR8Unorm, NULL);
         if (!legibility) {
             styles[opacity].rejected = YES;
             return nil;
@@ -145,7 +145,7 @@ static UIImage *render(UIImage *image, SEL selector, id settings, double strengt
     size_t w = mask ? CGImageGetWidth(mask) : 0, h = mask ? CGImageGetHeight(mask) : 0;
     SEL shadow = sel_registerName("shadowSettings");
     NSMethodSignature *sig = [settings methodSignatureForSelector:shadow];
-    BOOL interactive = getenv("HAKIOS_INTERACTIVE_METAL") != NULL;
+    BOOL interactive = getenv("ANDOS_INTERACTIVE_METAL") != NULL;
     if (!w || !h || w > (interactive ? 1125 : 512) || h > (interactive ? 512 : 256) ||
         !sig || strcmp(sig.methodReturnType, "{?=dddq}"))
         return strikeImage(image, selector, settings, strength, size, type, pool);
@@ -184,9 +184,9 @@ static UIImage *render(UIImage *image, SEL selector, id settings, double strengt
     if (!result) return reference ?: strikeImage(image, selector, settings, strength, size, type, pool);
     if (!style->verified) {
         style->verified = YES;
-        if (icon) report([NSString stringWithFormat:@"SpringBoard pid=%d hakios_icon_shadow %zux%zu matched=%zu\n",
+        if (icon) report([NSString stringWithFormat:@"SpringBoard pid=%d andos_icon_shadow %zux%zu matched=%zu\n",
                 getpid(), w, h, w * h]);
-        else [[NSString stringWithFormat:@"SpringBoard hakios_legibility %zux%zu opacity=%u matched=%zu\n",
+        else [[NSString stringWithFormat:@"SpringBoard andos_legibility %zux%zu opacity=%u matched=%zu\n",
                 w, h, opacity, w * h] writeToFile:@"/private/var/idroid/legibility.log" atomically:YES
                 encoding:NSUTF8StringEncoding error:nil];
     }

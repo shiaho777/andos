@@ -9,12 +9,12 @@ from probe import prism_rgb, verify_prism, verify_prism_panel
 class PrismTest(unittest.TestCase):
     def setUp(self):
         self.guest = [
-            "reims: prism installed org.hakios.prism",
+            "reims: prism installed org.andos.prism",
             "reims: prism open requested",
-            "UIKitApplication:org.hakios.prism[abc] Successfully spawned Prism[73]",
-            "<sceneID:org.hakios.prism-default> unspecified -> foreground",
-            "hakios: mediaserverd: MediaCodec AVC registration status=0",
-            "hakios: mediaserverd: AVC pid=74 MediaCodec=1",
+            "UIKitApplication:org.andos.prism[abc] Successfully spawned Prism[73]",
+            "<sceneID:org.andos.prism-default> unspecified -> foreground",
+            "andos: mediaserverd: MediaCodec AVC registration status=0",
+            "andos: mediaserverd: AVC pid=74 MediaCodec=1",
             *[f"[ok] Prism frame {i} at scanout {i * 2 + 12}" for i in range(6)],
             "reims: prism playback ended",
         ]

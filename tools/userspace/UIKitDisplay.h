@@ -1,5 +1,5 @@
 #import <Foundation/Foundation.h>
 
-void HakiOSInstallDisplay(void);
-void HakiOSDisplayActive(BOOL active);
-BOOL HakiOSDisplayRunning(void);
+void AndOSInstallDisplay(void);
+void AndOSDisplayActive(BOOL active);
+BOOL AndOSDisplayRunning(void);

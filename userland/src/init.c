@@ -10,7 +10,7 @@
  *   - halts the machine if it is still process 1 after that.
  *
  * Started with a file name by anything else, it is a command runner: that is
- * how a launchd job (LaunchDaemons/com.hakios.demo.plist) runs a list of
+ * how a launchd job (LaunchDaemons/com.andos.demo.plist) runs a list of
  * commands.
  */
 #include "mini.h"
@@ -20,7 +20,7 @@
 
 static int checks, failures;
 
-#ifdef HAKIOS_APK
+#ifdef ANDOS_APK
 extern int apk_network_configure(void);
 extern int apk_network_configure_ipv6(void);
 #endif
@@ -133,7 +133,7 @@ synthetic_dir(const char *path)
  *     entry of the volume -- not a mount, which whatever registers the system's
  *     applications passed over), made before /private/var is covered by a memory
  *     filesystem.
- * Then the volume becomes the root (sysctl kern.hakios_switch_root) and the boot volume
+ * Then the volume becomes the root (sysctl kern.andos_switch_root) and the boot volume
  * goes to its /private/preboot, the cryptexes onto that volume's Cryptexes/OS and App: the iOS
  * volume's /System/Cryptexes/OS and App point to /private/preboot/Cryptexes/OS and App, and the
  * kernel takes a shared cache from the first.  This
@@ -251,7 +251,7 @@ flash_root(const char *dev)
 	printf("  %d applications waiting to be installed, %d of them in /Applications\n", apps, bound);
 	check(apps > 0 && bound == apps, "the first boot's applications in /Applications");
 
-	ok = sysctlbyname("kern.hakios_switch_root", NULL, NULL, "/flash private/preboot", 22) == 0;
+	ok = sysctlbyname("kern.andos_switch_root", NULL, NULL, "/flash private/preboot", 22) == 0;
 	if (!ok) {
 		printf("  switching the root: %s\n", strerror(errno));
 	}
@@ -1347,7 +1347,7 @@ test_time(void)
 
 /*
  * etc/inject.conf is one line, "LIBRARY NAME NAME ...": the kernel starts the programs with
- * these file names with the library inserted (sysctl kern.exec_inject, see libhakios).
+ * these file names with the library inserted (sysctl kern.exec_inject, see libandos).
  */
 static void
 configure_inject(void)
@@ -1412,7 +1412,7 @@ configure_vnodes(void)
 	}
 }
 
-#ifdef HAKIOS_APK
+#ifdef ANDOS_APK
 static void
 initialize_mobile_user(void)
 {
@@ -1500,11 +1500,11 @@ main(int argc, char **argv, char **envp)
 	}
 	mount_writable();
 	restore_var();
-#ifdef HAKIOS_APK
+#ifdef ANDOS_APK
 	if (!diagnostics) {
 		unsigned wifi_status = 0;
 		size_t size = sizeof(wifi_status);
-		if (sysctlbyname("kern.hakios_android_wifi", &wifi_status, &size, NULL, 0) == 0 &&
+		if (sysctlbyname("kern.andos_android_wifi", &wifi_status, &size, NULL, 0) == 0 &&
 		    bind_dir("/redwood/Library/PreferenceBundles/WiFiSettings.bundle", "/System/Library/PreferenceBundles/WiFiSettings.bundle"))
 			printf("apk-net: Android Wi-Fi settings mounted\n");
 		int status = apk_network_configure();
@@ -1529,7 +1529,7 @@ main(int argc, char **argv, char **envp)
 	chmod("/dev/console", 0666);
 	configure_inject();
 	configure_vnodes();
-#ifdef HAKIOS_APK
+#ifdef ANDOS_APK
 	if (!diagnostics) {
 		initialize_mobile_user();
 	}

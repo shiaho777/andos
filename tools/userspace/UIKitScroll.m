@@ -38,7 +38,7 @@ static CGFloat scrollDestination(ScrollRange range, ScrollAxis axis, CGFloat ini
     return scrollLimit(range, destination);
 }
 
-@implementation HakiOSScroll {
+@implementation AndOSScroll {
     __weak UIScrollView *_target;
     unsigned _identifier;
     CGPoint _initialOffset;
@@ -171,7 +171,7 @@ static CGFloat scrollDestination(ScrollRange range, ScrollAxis axis, CGFloat ini
 }
 @end
 
-@implementation HakiOSZoom {
+@implementation AndOSZoom {
     __weak UIScrollView *_target;
     __weak UIView *_content;
     unsigned _identifier;

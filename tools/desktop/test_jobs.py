@@ -43,7 +43,7 @@ class DesktopJobsTest(unittest.TestCase):
         self.assertTrue(services["com.apple.usernotifications.delegate.com.apple.mobilecal"])
 
     def test_telephony_restart_guard_depends_on_staged_services(self):
-        flag = "HAKIOS_NO_COMMCENTER"
+        flag = "ANDOS_NO_COMMCENTER"
         self.assertEqual([label for label, job in self.jobs().items()
                           if job.get("EnvironmentVariables", {}).get(flag) == "1"], ["com.apple.SpringBoard"])
         self.write("SpringBoard", EnvironmentVariables={flag: "0"})
@@ -93,7 +93,7 @@ class DesktopJobsTest(unittest.TestCase):
         events = {"com.apple.xpc.activity": {"refresh": {}}, "com.apple.nsurlsessiond-events": {}}
         self.write("weatherd", LaunchEvents=events, MachServices={"com.apple.weatherd.weatherkit": True})
         self.write("nsurlsessiond", MachServices={"com.apple.nsurlsessiond": True})
-        for name in ("locationd", "idroid-location", "hakios-weather"):
+        for name in ("locationd", "idroid-location", "andos-weather"):
             (self.root / name).write_bytes(name.encode())
         hashes = {p: hashlib.sha256((self.root / Path(p).name).read_bytes()).hexdigest() for p in firmware.FILES}
         with patch.dict(firmware.FILES, hashes):
@@ -105,14 +105,14 @@ class DesktopJobsTest(unittest.TestCase):
             self.assertTrue(location["MachServices"]["com.apple.locationd.simulation"])
             self.assertFalse({"KeepAlive", "LaunchEvents", "StartInterval"}.intersection(location))
             self.assertEqual(plistlib.loads(jobs["com.apple.weatherd.plist"])["LaunchEvents"], events)
-            weather = plistlib.loads(jobs["com.hakios.weatherkit.plist"])
+            weather = plistlib.loads(jobs["com.andos.weatherkit.plist"])
             self.assertFalse(weather.get("RunAtLoad"))
             self.assertFalse(weather.get("KeepAlive"))
             endpoint = weather["Sockets"]["Forecast"]
-            self.assertEqual(endpoint["SockPathName"], "/private/var/run/hakios-weather.sock")
+            self.assertEqual(endpoint["SockPathName"], "/private/var/run/andos-weather.sock")
             self.assertEqual(endpoint["SockPathMode"], 0o600)
             self.assertEqual(endpoint["SockType"], "stream")
-            for label, user in (("dev.idroid.location", "root"), ("com.hakios.weatherkit", "mobile")):
+            for label, user in (("dev.idroid.location", "root"), ("com.andos.weatherkit", "mobile")):
                 job = plistlib.loads(jobs[label + ".plist"])
                 self.assertEqual(job["UserName"], user)
                 self.assertIn(job["ProgramArguments"][0].lstrip("/"), files)

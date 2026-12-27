@@ -1464,13 +1464,13 @@ ufs_survey(void)
  * resident, and this loader already serves the kernel from core 0 while the kernel runs on another
  * (the battery). So the kernel asks for blocks through a page both can see, and core 0 reads them
  * with that driver's ReadBlocks into a buffer both can see. The kernel's side is
- * bsd/dev/hakios.ufs.c; it gets the page's address as ufs_shared_pa= on its command line.
+ * bsd/dev/andos.ufs.c; it gets the page's address as ufs_shared_pa= on its command line.
  *
  * Reads, and -- with ufs_write=1 on the command line -- writes into one partition and nowhere
  * else: the port's own darwin, proved by its GPT entry (name, both GUIDs, first and last LBA, its
  * logical unit), and in it only past everything the build writes from the computer, so that no
  * answer to the kernel can reach Android's partitions, the iOS volume or the cryptexes. The
- * refusals are here, in the kernel (bsd/dev/hakios.ufs.c) and in UEFI's own driver, which gives
+ * refusals are here, in the kernel (bsd/dev/andos.ufs.c) and in UEFI's own driver, which gives
  * out a partition's BlockIo and bounds it: a request has to pass all three.
  *
  * Each side writes its own cache lines only: the kernel the request, core 0 the answer (and the
@@ -2881,9 +2881,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	uint64_t this_mpidr = READ_SYSREG(MPIDR_EL1) & 0xFFFFFF, kernel_mpidr = this_mpidr;
 	/* "cpus=N" or "cpumask=M" there too: the kernel may have more cores than the one it starts on */
 	int more_cores = 0, battery_requested = 0, ufs_requested = 0;
-	/* "torch=N" (not 0) there too: the phone's flashlight is the kernel's (bsd/dev/hakios.torch.c) */
+	/* "torch=N" (not 0) there too: the phone's flashlight is the kernel's (bsd/dev/andos.torch.c) */
 	int torch_requested = 0;
-	/* "cam=5" there too: the phone's wide camera is iOS's (bsd/dev/hakios.camera.c) */
+	/* "cam=5" there too: the phone's wide camera is iOS's (bsd/dev/andos.camera.c) */
 	int camera_requested = 0;
 	/* (the loader stays for run after run: what the last run's arguments said must not hold for this one) */
 	gamut_p3 = 0;
@@ -3136,7 +3136,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop_u32(&w, "#size-cells", 2);
 
 	dt_begin(&w, "chosen");
-	if (apk_draw_ring && !own_refresh) dt_prop_u32(&w, "hakios,host-refresh", 1);
+	if (apk_draw_ring && !own_refresh) dt_prop_u32(&w, "andos,host-refresh", 1);
 	dt_prop(&w, "random-seed", seed, sizeof(seed));
 	dt_prop_u64(&w, "dram-base", phys_base);
 	dt_prop_u64(&w, "dram-size", win_size);
@@ -3933,14 +3933,14 @@ usb_command_loop(void)
  * is simply replaced). In QEMU the display is then exactly what iOS expects; on the real phone
  * the kernel's display driver scales that picture to the panel.
  */
-#ifndef HAKIOS_RAMFB_WIDTH
-#define HAKIOS_RAMFB_WIDTH 1125
+#ifndef ANDOS_RAMFB_WIDTH
+#define ANDOS_RAMFB_WIDTH 1125
 #endif
-#ifndef HAKIOS_RAMFB_HEIGHT
-#define HAKIOS_RAMFB_HEIGHT 2436
+#ifndef ANDOS_RAMFB_HEIGHT
+#define ANDOS_RAMFB_HEIGHT 2436
 #endif
-#ifndef HAKIOS_RAMFB_PADDING
-#define HAKIOS_RAMFB_PADDING 0
+#ifndef ANDOS_RAMFB_PADDING
+#define ANDOS_RAMFB_PADDING 0
 #endif
 #define FW_CFG_BASE     0x09020000ULL   /* QEMU virt: data at +0, selector at +8, DMA address at +16 */
 #define FW_CFG_FILE_DIR 0x19
@@ -3989,13 +3989,13 @@ static void
 read_apk_config(void)
 {
 	uint32_t size;
-	uint16_t file = fw_cfg_file("opt/hakios/system-disk", &size);
+	uint16_t file = fw_cfg_file("opt/andos/system-disk", &size);
 
 	if (file && size == sizeof(apk_system_disk)) {
 		*(volatile uint16_t *)(FW_CFG_BASE + 8) = __builtin_bswap16(file);
 		fw_cfg_read(&apk_system_disk, sizeof(apk_system_disk));
 	}
-	file = fw_cfg_file("opt/hakios/reims", &size);
+	file = fw_cfg_file("opt/andos/reims", &size);
 	if (file && size == 1) {
 		char value;
 		*(volatile uint16_t *)(FW_CFG_BASE + 8) = __builtin_bswap16(file);
@@ -4003,7 +4003,7 @@ read_apk_config(void)
 		apk_reims = value == '2';
 	}
 	if (apk_reims) {
-		file = fw_cfg_file("opt/hakios/tcg-widget-clock", &size);
+		file = fw_cfg_file("opt/andos/tcg-widget-clock", &size);
 		if (file && size == 1) {
 			char value;
 			*(volatile uint16_t *)(FW_CFG_BASE + 8) = __builtin_bswap16(file);
@@ -4012,14 +4012,14 @@ read_apk_config(void)
 			if (value == '3') apk_widget_clock_divisor = 3;
 		}
 	}
-	file = fw_cfg_file("opt/hakios/software-rendering", &size);
+	file = fw_cfg_file("opt/andos/software-rendering", &size);
 	if (file && size == 1) {
 		char value;
 		*(volatile uint16_t *)(FW_CFG_BASE + 8) = __builtin_bswap16(file);
 		fw_cfg_read(&value, size);
 		apk_software = value == '1';
 	}
-	file = fw_cfg_file("opt/hakios/display-hz", &size);
+	file = fw_cfg_file("opt/andos/display-hz", &size);
 	if (!file || !size || size >= sizeof(apk_refresh_hz)) return;
 	char digits[sizeof(apk_refresh_hz)];
 	*(volatile uint16_t *)(FW_CFG_BASE + 8) = __builtin_bswap16(file);
@@ -4045,15 +4045,15 @@ ramfb_phone_screen(void)
 		uint64_t address;
 	} dma;
 	uint32_t select = fw_cfg_file("etc/ramfb", 0);
-	const uint32_t stride = (HAKIOS_RAMFB_WIDTH + HAKIOS_RAMFB_PADDING) * 4;
-	uint64_t fb = 0, bytes = (uint64_t)stride * HAKIOS_RAMFB_HEIGHT;
+	const uint32_t stride = (ANDOS_RAMFB_WIDTH + ANDOS_RAMFB_PADDING) * 4;
+	uint64_t fb = 0, bytes = (uint64_t)stride * ANDOS_RAMFB_HEIGHT;
 
 	if (select == 0) {
 		return;
 	}
 	uint64_t pages = (bytes + 0xFFF) >> 12;
 	int allocated = 0;
-	if (HAKIOS_RAMFB_PADDING) {
+	if (ANDOS_RAMFB_PADDING) {
 		const uint64_t ring_sizes[] = {HKGPU_APK_BULK_SPAN, HKGPU_APK_LEGACY_SPAN};
 		for (unsigned i = 0; i < 2; i++) {
 			fb = 0x47ffffffULL;
@@ -4074,8 +4074,8 @@ ramfb_phone_screen(void)
 	cfg.addr = __builtin_bswap64(fb);
 	cfg.fourcc = be32(0x34325258);          /* 'XR24': blue, green, red, unused */
 	cfg.flags = 0;
-	cfg.width = be32(HAKIOS_RAMFB_WIDTH);
-	cfg.height = be32(HAKIOS_RAMFB_HEIGHT);
+	cfg.width = be32(ANDOS_RAMFB_WIDTH);
+	cfg.height = be32(ANDOS_RAMFB_HEIGHT);
 	cfg.stride = be32(stride);
 	dma.control = be32(select << 16 | FW_CFG_DMA_SELECT | FW_CFG_DMA_WRITE);
 	dma.length = be32(sizeof(cfg));
@@ -4088,12 +4088,12 @@ ramfb_phone_screen(void)
 		return;
 	}
 	SCREEN.base = fb;
-	SCREEN.width = HAKIOS_RAMFB_WIDTH;
-	SCREEN.height = HAKIOS_RAMFB_HEIGHT;
+	SCREEN.width = ANDOS_RAMFB_WIDTH;
+	SCREEN.height = ANDOS_RAMFB_HEIGHT;
 	SCREEN.stride = stride;
-	if (HAKIOS_RAMFB_PADDING) {
-		print("HakiOS draw span: %x\n", apk_draw_size);
-		print("HakiOS scanout: %x %d %d %d %x\n", fb, (uint64_t)SCREEN.width,
+	if (ANDOS_RAMFB_PADDING) {
+		print("AndOS draw span: %x\n", apk_draw_size);
+		print("AndOS scanout: %x %d %d %d %x\n", fb, (uint64_t)SCREEN.width,
 		    (uint64_t)SCREEN.height, (uint64_t)SCREEN.stride, apk_draw_ring);
 	}
 }
@@ -4129,7 +4129,7 @@ efi_main(efi_handle image, efi_system_table *st)
 		}
 		print("display %d x %d at %x\n", (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, SCREEN.base);
 	}
-	if (HAKIOS_RAMFB_PADDING && PLAT == &platform_qemu_virt) read_apk_config();
+	if (ANDOS_RAMFB_PADDING && PLAT == &platform_qemu_virt) read_apk_config();
 	print("platform %s\n", PLAT->name);
 
 	install_exception_hook();

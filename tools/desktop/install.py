@@ -7,7 +7,7 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-PACKAGE = "com.hakios.desktop"
+PACKAGE = "com.andos.desktop"
 
 
 def available_mib(df):
@@ -65,7 +65,7 @@ def install(args):
     if not args.update and not args.registry.is_dir():
         raise FileNotFoundError("Supply the registry root for the first install")
     installed = ('test -f files/setup-by-script; test -f files/disks/disk0s1; '
-                 'test ! -L files/root; test "$(cat files/root/.hakios16)" = 20F66; '
+                 'test ! -L files/root; test "$(cat files/root/.andos16)" = 20F66; '
                  'grep -qx machine=iPhone10,3 files/root/System/Library/Caches/idroid/identity')
     if args.update:
         shell(private(installed))
@@ -77,7 +77,7 @@ def install(args):
     apk = next((line[8:] for line in shell(f"pm path {PACKAGE}", True).splitlines()
                 if line.startswith("package:/") and line.endswith("/base.apk")), None)
     if not apk:
-        raise RuntimeError("Install HakiOS Desktop first or specify --apk")
+        raise RuntimeError("Install AndOS Desktop first or specify --apk")
     if args.reserve_mib:
         check_space(args.image, args.reserve_mib, shell)
     libs = str(Path(apk).parent / "lib/arm64")
@@ -86,7 +86,7 @@ def install(args):
     root = shlex.quote(f"{home}/{incoming}/root")
     empty = 'for f in files/root files/disks files/setup-by-script; do if test -e "$f" || test -L "$f"; then echo "$f already exists" >&2; exit 1; fi; done'
     guard = installed if args.update else empty
-    shell(private(f"{guard}; test -x {shlex.quote(libs)}/libhakios16.so; mkdir -p {incoming}/root"))
+    shell(private(f"{guard}; test -x {shlex.quote(libs)}/libandos16.so; mkdir -p {incoming}/root"))
     try:
         command = [sys.executable, "-B", HERE / "stage.py", args.image, args.registry,
                    "--runtime", args.runtime, "--jobs", args.jobs, "--work", args.work]
@@ -106,7 +106,7 @@ def install(args):
             shell(private(f'{installed}; target=$(cd files/root && pwd -P); cd {root}; '
                           'for dir in usr/libexec System/Library/LaunchDaemons System/Library/xpc; do '
                           'test "$(cd "$target/$dir" && pwd -P)" = "$target/$dir"; done; '
-                          'if test ! -f "$target/usr/libexec/hakios-desktop.dylib"; then '
+                          'if test ! -f "$target/usr/libexec/andos-desktop.dylib"; then '
                           'for cache in "$target"/private/var/mobile/Containers/Data/InternalDaemon/*/Library/Caches/'
                           '*com.apple.LaunchServices-4035-v2.csstore; do '
                           'if test -f "$cache" && test ! -L "$cache"; then '
@@ -116,8 +116,8 @@ def install(args):
                           'test -f "$path"; mv -fT "$path" "$target/$path"; done'))
         else:
             jobs = f"{root}/System/Library/xpc/launchd.plist"
-            shell(private(f"test -f {root}/.hakios16; mv {jobs} {incoming}/launchd.plist; "
-                          f"{shlex.quote(libs)}/libfwprep.so data -root {root} -ikernel {shlex.quote(libs)}/libhakios16.so; "
+            shell(private(f"test -f {root}/.andos16; mv {jobs} {incoming}/launchd.plist; "
+                          f"{shlex.quote(libs)}/libfwprep.so data -root {root} -ikernel {shlex.quote(libs)}/libandos16.so; "
                           f"mv {incoming}/launchd.plist {jobs}; test -f {incoming}/disks/disk0s1"))
             shell(private(f"{empty}; mv -nT {incoming}/disks files/disks; test ! -e {incoming}/disks; "
                           f"if ! mv -nT {incoming}/root files/root || test -e {incoming}/root; then "

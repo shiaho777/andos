@@ -17,10 +17,10 @@ static BOOL checkXRReads(id<MTLCommandQueue> queue, id<MTLLibrary> library, id<M
                          MTLRenderPassDescriptor *pass, unsigned code)
 {
     MTLRenderPipelineDescriptor *pipeline = [MTLRenderPipelineDescriptor new];
-    pipeline.vertexFunction = [library newFunctionWithName:@"hakios_vertex"];
-    pipeline.fragmentFunction = [xr newFunctionWithName:@"hakios_sample_xr"];
+    pipeline.vertexFunction = [library newFunctionWithName:@"andos_vertex"];
+    pipeline.fragmentFunction = [xr newFunctionWithName:@"andos_sample_xr"];
     pipeline.colorAttachments[0].pixelFormat = MTLPixelFormatR32Float;
-    id<MTLFunction> reader = [xr newFunctionWithName:@"hakios_read_xr"];
+    id<MTLFunction> reader = [xr newFunctionWithName:@"andos_read_xr"];
     if (!pipeline.fragmentFunction || !reader) return NO;
     NSError *error = nil;
     id<MTLRenderPipelineState> state = [queue.device newRenderPipelineStateWithDescriptor:pipeline error:&error];
@@ -95,12 +95,12 @@ static BOOL checkXRFormat(id<MTLCommandQueue> queue, id<MTLLibrary> library, id<
         pass.colorAttachments[0].clearColor = MTLClearColorMake(1, 0.5, -0.25, 0.2);
         pass.colorAttachments[1].clearColor = MTLClearColorMake(0.125, 0, 0.75, 0.8);
     }
-    pipeline.vertexFunction = [library newFunctionWithName:@"hakios_vertex"];
+    pipeline.vertexFunction = [library newFunctionWithName:@"andos_vertex"];
     NSError *error = nil;
-    NSString *fetch = code == 550 ? @"hakios_fetch_xr" : @"hakios_fetch_xr_srgb";
+    NSString *fetch = code == 550 ? @"andos_fetch_xr" : @"andos_fetch_xr_srgb";
     id<MTLRenderPipelineState> states[2];
     for (unsigned i = 0; i < 2; ++i) {
-        NSString *name = i ? fetch : @"hakios_paint_xr";
+        NSString *name = i ? fetch : @"andos_paint_xr";
         pipeline.fragmentFunction = [xr newFunctionWithName:name];
         if (!pipeline.fragmentFunction) return NO;
         states[i] = [queue.device newRenderPipelineStateWithDescriptor:pipeline error:&error];

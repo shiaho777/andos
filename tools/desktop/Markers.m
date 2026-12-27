@@ -17,7 +17,7 @@ UIImage *desktopMarker(UIColor *tint, CGSize size, CGFloat scale, CGFloat radius
     NSArray *key = @[@(w), @(h), @(r), @(g), @(b), @(scale), @(radius), @(inset)];
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        pipeline = desktopPipeline(!strcmp(getprogname(), "SpringBoard") ? @"hakios_page_indicator" : @"hakios_calendar", MTLPixelFormatBGRA8Unorm, NULL);
+        pipeline = desktopPipeline(!strcmp(getprogname(), "SpringBoard") ? @"andos_page_indicator" : @"andos_calendar", MTLPixelFormatBGRA8Unorm, NULL);
         queue = [pipeline.device newCommandQueue];
         markers = [NSCache new];
         markers.countLimit = 12;
@@ -53,7 +53,7 @@ static void preparePages(UIPageControl *control, SEL selector)
                 if (!target.window || target.preferredCurrentPageIndicatorImage ||
                     target.preferredIndicatorImage != symbol || target.window.screen.scale != scale) return;
                 target.preferredCurrentPageIndicatorImage = [dot imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-                [[NSString stringWithFormat:@"SpringBoard hakios_page_indicator %zux%zu\n",
+                [[NSString stringWithFormat:@"SpringBoard andos_page_indicator %zux%zu\n",
                     CGImageGetWidth(dot.CGImage), CGImageGetHeight(dot.CGImage)]
                     writeToFile:@"/private/var/idroid/pages.log" atomically:YES encoding:NSUTF8StringEncoding error:nil];
             });
@@ -63,7 +63,7 @@ static void preparePages(UIPageControl *control, SEL selector)
 
 __attribute__((constructor)) static void installPageTransition(void)
 {
-    if (strcmp(getprogname(), "SpringBoard") || !getenv("HAKIOS_INTERACTIVE_METAL")) return;
+    if (strcmp(getprogname(), "SpringBoard") || !getenv("ANDOS_INTERACTIVE_METAL")) return;
     Class pages = objc_getClass("SBIconListPageControl");
     if (![pages isSubclassOfClass:UIPageControl.class]) return;
     SEL selector = @selector(didMoveToWindow);

@@ -33,20 +33,20 @@
 !/apk/
 
 /apk/*
-!/apk/com.hakios.vm/
-/apk/com.hakios.vm/*
-!/apk/com.hakios.vm/*.gradle.kts
-!/apk/com.hakios.vm/gradle.properties
-!/apk/com.hakios.vm/gradlew
-!/apk/com.hakios.vm/gradlew.bat
-!/apk/com.hakios.vm/gradle/
-!/apk/com.hakios.vm/*.py
-!/apk/com.hakios.vm/app/
-/apk/com.hakios.vm/app/*
-!/apk/com.hakios.vm/app/build.gradle.kts
-!/apk/com.hakios.vm/app/src/
-/apk/com.hakios.vm/app/src/main/assets/bootstub.bin
-/apk/com.hakios.vm/app/src/main/jniLibs/**/*.so
+!/apk/com.andos.vm/
+/apk/com.andos.vm/*
+!/apk/com.andos.vm/*.gradle.kts
+!/apk/com.andos.vm/gradle.properties
+!/apk/com.andos.vm/gradlew
+!/apk/com.andos.vm/gradlew.bat
+!/apk/com.andos.vm/gradle/
+!/apk/com.andos.vm/*.py
+!/apk/com.andos.vm/app/
+/apk/com.andos.vm/app/*
+!/apk/com.andos.vm/app/build.gradle.kts
+!/apk/com.andos.vm/app/src/
+/apk/com.andos.vm/app/src/main/assets/bootstub.bin
+/apk/com.andos.vm/app/src/main/jniLibs/**/*.so
 
 .DS_Store
 
@@ -71,7 +71,7 @@ __pycache__/
 !/userland/build-disk-boot.sh
 !/userland/*.py
 !/userland/rc.*
-!/userland/com.hakios.*.plist
+!/userland/com.andos.*.plist
 !/userland/src/
 !/userland/libmini/
 !/userland/var/

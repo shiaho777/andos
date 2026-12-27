@@ -122,7 +122,7 @@ bootstub_main(uintptr_t fdt)
 		return;
 	}
 
-	const char *message = "HAKIOS_AVF_BOOTSTUB_READY\r\n";
+	const char *message = "ANDOS_AVF_BOOTSTUB_READY\r\n";
 	while (*message != '\0') {
 		unsigned attempts = 0;
 		while ((uart[5] & UART_TX_READY) == 0) {

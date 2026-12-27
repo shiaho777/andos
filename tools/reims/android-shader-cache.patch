@@ -3,7 +3,7 @@
 @@ -1590,2 +1590,6 @@
 -    options.pipeline_cache_dir = crate::os::user_cache_directory().map(|dir| dir.join(CACHE));
 -    options.pipeline_cache_cap = Some(SHADER_CACHE_CAPACITY);
-+    options.pipeline_cache_dir = std::env::var_os("HAKIOS_REIMS_CACHE")
++    options.pipeline_cache_dir = std::env::var_os("ANDOS_REIMS_CACHE")
 +        .map(std::path::PathBuf::from)
 +        .filter(|dir| dir.is_absolute())
 +        .or_else(crate::os::user_cache_directory)

@@ -45,7 +45,7 @@ def observe(serial, duration, interval):
                 print("ADB timeout, retrying the same sample", file=sys.stderr, flush=True)
 
     def private(command):
-        return shell("run-as", "com.hakios.desktop", "sh", "-ec", "cd files; " + command)
+        return shell("run-as", "com.andos.desktop", "sh", "-ec", "cd files; " + command)
 
     marker = "root/private/var/idroid/home-ready"
     if private("cat " + marker) != "1":
@@ -55,14 +55,14 @@ def observe(serial, duration, interval):
     pid = int(maps.split("/")[2])
     parent = int(private(f"awk '/^PPid:/ {{print $2}}' /proc/{pid}/status"))
     services = {}
-    socket = "root/private/var/run/hakios-weather.sock"
-    job = "root/System/Library/LaunchDaemons/com.hakios.weatherkit.plist"
-    activated = private(f'if grep -aq "hakios-weather.sock" {job} 2>/dev/null; then echo yes; fi') == "yes"
+    socket = "root/private/var/run/andos-weather.sock"
+    job = "root/System/Library/LaunchDaemons/com.andos.weatherkit.plist"
+    activated = private(f'if grep -aq "andos-weather.sock" {job} 2>/dev/null; then echo yes; fi') == "yes"
     names = ["backboardd"]
     if private("if test -x root/usr/libexec/idroid-location; then echo native; fi") == "native":
         names.extend(["locationd", "idroid-location"])
         if not activated:
-            names.append("hakios-weather")
+            names.append("andos-weather")
     for name in names:
         mapped = private(f"grep -lm1 '/usr/libexec/{name}$' /proc/[0-9]*/maps 2>/dev/null | head -1")
         if not re.fullmatch(r"/proc/[0-9]+/maps", mapped):
@@ -106,8 +106,8 @@ def observe(serial, duration, interval):
             grep -c 'ikernel: jetsam:' ikernel.log || true
             log=root/private/var/log/com.apple.xpc.launchd/launchd.log
             grep -c 'Successfully spawned maild' "$log" || true
-            grep -c 'Successfully spawned hakios-weather' "$log" || true
-            grep -c 'com.hakios.weatherkit .*exited due to exit(0)' "$log" || true
+            grep -c 'Successfully spawned andos-weather' "$log" || true
+            grep -c 'com.andos.weatherkit .*exited due to exit(0)' "$log" || true
             grep -c 'Successfully spawned authservice' "$log" || true
         """).splitlines()
         if sample.pop(0) != boot:

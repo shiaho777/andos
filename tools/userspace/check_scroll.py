@@ -20,9 +20,9 @@ def check(condition, message):
 def swatch_bounds():
     data = adb("exec-out", "uiautomator", "dump", "/dev/tty")
     root = ElementTree.fromstring(data.split(b"</hierarchy>")[0] + b"</hierarchy>")
-    views = [node for node in root.iter("node") if node.get("package") == "com.hakios.vm"
+    views = [node for node in root.iter("node") if node.get("package") == "com.andos.vm"
              and node.get("content-desc") == "Swatch 应用窗口"]
-    check(len(views) == 1, "Open a fresh Swatch window in HakiOS first")
+    check(len(views) == 1, "Open a fresh Swatch window in AndOS first")
     bounds = tuple(map(int, re.findall(r"-?\d+", views[0].get("bounds"))))
     x, y, right, bottom = bounds
     check(abs((right - x) / (bottom - y) - 360 / 580) < .005, "Expected a 360x580 Swatch viewport")
@@ -48,7 +48,7 @@ def main():
         state = adb("shell", "dumpsys", "window", "windows")
         if b"mCurrentFocus=" not in state:
             state = adb("shell", "dumpsys", "window")
-        check(re.search(rb"mCurrentFocus=[^\n]*com\.hakios\.vm/", state), "HakiOS lost focus")
+        check(re.search(rb"mCurrentFocus=[^\n]*com\.andos\.vm/", state), "AndOS lost focus")
 
     def drag(start, end, capture=False, bounce=False):
         focus()

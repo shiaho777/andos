@@ -7,7 +7,7 @@ import sys
 import time
 
 
-PACKAGE = "com.hakios.desktop"
+PACKAGE = "com.andos.desktop"
 PROGRAM = "/CoreServices/SpringBoard.app/SpringBoard"
 MARKER = "root/private/var/idroid/home-ready"
 
@@ -27,9 +27,9 @@ def measure(serial, settle, unlock):
         path = private(f"grep -lFm1 {PROGRAM} /proc/[0-9]*/maps 2>/dev/null | head -1")
         return int(path.split("/")[2]) if re.fullmatch(r"/proc/[0-9]+/maps", path) else None
 
-    private('test "$(cat root/.hakios16)" = 20F66')
+    private('test "$(cat root/.andos16)" = 20F66')
     if shell("sh", "-c", f"pidof {PACKAGE} || true") or springboard():
-        raise RuntimeError("Stop HakiOS Desktop before measuring a cold launch")
+        raise RuntimeError("Stop AndOS Desktop before measuring a cold launch")
     if unlock:
         width, height = map(int, re.findall(r"(\d+)x(\d+)", shell("wm", "size"))[-1])
     old = marker()

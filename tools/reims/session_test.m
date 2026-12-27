@@ -11,7 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "RgfxUserClientABI.hpp"
-#include "../../xnu/files/bsd/sys/hakios.reims.h"
+#include "../../xnu/files/bsd/sys/andos.reims.h"
 
 static BOOL note(io_connect_t client, uint64_t offset, IOSurfaceRef surface, uint64_t queue, uint64_t seq)
 {

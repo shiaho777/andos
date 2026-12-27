@@ -3,30 +3,30 @@
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
 
-@interface HakiOSSession : UISceneSession
+@interface AndOSSession : UISceneSession
 @property(nonatomic, strong) UISceneConfiguration *selected;
 @property(nonatomic, weak) UIScene *attached;
 @end
 
-@implementation HakiOSSession
+@implementation AndOSSession
 - (UISceneSessionRole)role { return UIWindowSceneSessionRoleApplication; }
 - (NSString *)persistentIdentifier { return NSBundle.mainBundle.bundleIdentifier; }
 - (UISceneConfiguration *)configuration { return self.selected; }
 - (UIScene *)scene { return self.attached; }
 @end
 
-@interface HakiOSOptions : UISceneConnectionOptions
+@interface AndOSOptions : UISceneConnectionOptions
 @end
 
-@implementation HakiOSOptions
+@implementation AndOSOptions
 - (NSSet *)URLContexts { return [NSSet set]; }
 - (NSSet *)userActivities { return [NSSet set]; }
 @end
 
 static __weak UIWindow *activeWindow;
 
-@interface HakiOSScene : UIWindowScene
-@property(nonatomic, strong) HakiOSSession *connection;
+@interface AndOSScene : UIWindowScene
+@property(nonatomic, strong) AndOSSession *connection;
 @property(nonatomic, strong) id<UIWindowSceneDelegate> handler;
 @property(nonatomic, strong) NSPointerArray *members;
 @property(nonatomic) UISceneActivationState state;
@@ -34,7 +34,7 @@ static __weak UIWindow *activeWindow;
 - (void)detach:(UIWindow *)window;
 @end
 
-@implementation HakiOSScene
+@implementation AndOSScene
 - (UISceneSession *)session { return self.connection; }
 - (id<UISceneDelegate>)delegate { return self.handler; }
 - (void)setDelegate:(id<UISceneDelegate>)value { self.handler = (id<UIWindowSceneDelegate>)value; }
@@ -76,36 +76,36 @@ static __weak UIWindow *activeWindow;
 }
 @end
 
-static HakiOSScene *scene;
+static AndOSScene *scene;
 static UIApplicationState state = UIApplicationStateInactive;
 
-@implementation UIApplication (HakiOSLifecycle)
-- (UIApplicationState)hakiosApplicationState { return state; }
-- (NSSet *)hakiosConnectedScenes { return scene ? [NSSet setWithObject:scene] : [self hakiosConnectedScenes]; }
-- (NSSet *)hakiosOpenSessions { return scene ? [NSSet setWithObject:scene.session] : [self hakiosOpenSessions]; }
+@implementation UIApplication (AndOSLifecycle)
+- (UIApplicationState)andosApplicationState { return state; }
+- (NSSet *)andosConnectedScenes { return scene ? [NSSet setWithObject:scene] : [self andosConnectedScenes]; }
+- (NSSet *)andosOpenSessions { return scene ? [NSSet setWithObject:scene.session] : [self andosOpenSessions]; }
 @end
 
-@implementation UIWindow (HakiOSLifecycle)
-- (instancetype)initHakiOSWithWindowScene:(UIWindowScene *)value
+@implementation UIWindow (AndOSLifecycle)
+- (instancetype)initAndOSWithWindowScene:(UIWindowScene *)value
 {
-    if (!scene || value != scene) return [self initHakiOSWithWindowScene:value];
+    if (!scene || value != scene) return [self initAndOSWithWindowScene:value];
     self = [self initWithFrame:scene.screen.bounds];
     [scene attach:self];
     return self;
 }
-- (UIWindowScene *)hakiosWindowScene
+- (UIWindowScene *)andosWindowScene
 {
     if (scene && [scene.windows containsObject:self]) return scene;
-    return [self hakiosWindowScene];
+    return [self andosWindowScene];
 }
-- (void)hakiosSetWindowScene:(UIWindowScene *)value
+- (void)andosSetWindowScene:(UIWindowScene *)value
 {
     if (scene && value == scene) {
         [scene attach:self];
         return;
     }
     [scene detach:self];
-    [self hakiosSetWindowScene:value];
+    [self andosSetWindowScene:value];
 }
 @end
 
@@ -116,11 +116,11 @@ static void exchange(Class cls, SEL original, SEL replacement)
 
 static void sceneHooks(void)
 {
-    exchange(UIApplication.class, @selector(connectedScenes), @selector(hakiosConnectedScenes));
-    exchange(UIApplication.class, @selector(openSessions), @selector(hakiosOpenSessions));
-    exchange(UIWindow.class, @selector(initWithWindowScene:), @selector(initHakiOSWithWindowScene:));
-    exchange(UIWindow.class, @selector(windowScene), @selector(hakiosWindowScene));
-    exchange(UIWindow.class, @selector(setWindowScene:), @selector(hakiosSetWindowScene:));
+    exchange(UIApplication.class, @selector(connectedScenes), @selector(andosConnectedScenes));
+    exchange(UIApplication.class, @selector(openSessions), @selector(andosOpenSessions));
+    exchange(UIWindow.class, @selector(initWithWindowScene:), @selector(initAndOSWithWindowScene:));
+    exchange(UIWindow.class, @selector(windowScene), @selector(andosWindowScene));
+    exchange(UIWindow.class, @selector(setWindowScene:), @selector(andosSetWindowScene:));
 }
 
 static void notify(NSNotificationName name, id sender)
@@ -147,7 +147,7 @@ static UIWindow *initialWindow(UIStoryboard *board, id<UIWindowSceneDelegate> ow
     return window;
 }
 
-@implementation HakiOSLifecycle {
+@implementation AndOSLifecycle {
     UIApplication *_app;
     id<UIApplicationDelegate> _delegate;
     UIWindow *_initial;
@@ -246,8 +246,8 @@ static CGAffineTransform windowTransform(UIWindow *window)
 
 - (BOOL)connect:(NSDictionary *)manifest
 {
-    HakiOSSession *session = class_createInstance(HakiOSSession.class, 0);
-    HakiOSOptions *options = class_createInstance(HakiOSOptions.class, 0);
+    AndOSSession *session = class_createInstance(AndOSSession.class, 0);
+    AndOSOptions *options = class_createInstance(AndOSOptions.class, 0);
     NSDictionary *configurations = manifest[@"UISceneConfigurations"];
     if (configurations && ![configurations isKindOfClass:NSDictionary.class]) return NO;
     NSArray *entries = configurations[session.role] ?: @[];
@@ -282,7 +282,7 @@ static CGAffineTransform windowTransform(UIWindow *window)
     if (session.selected.sceneClass && session.selected.sceneClass != UIWindowScene.class) return NO;
     session.selected.delegateClass = handler;
     session.selected.sceneClass = UIWindowScene.class;
-    scene = class_createInstance(HakiOSScene.class, 0);
+    scene = class_createInstance(AndOSScene.class, 0);
     scene.connection = session;
     session.attached = scene;
     scene.members = NSPointerArray.weakObjectsPointerArray;
@@ -309,7 +309,7 @@ static CGAffineTransform windowTransform(UIWindow *window)
     _delegate = delegate;
     _app.delegate = delegate;
     if (!_app || !delegate || _app.delegate != delegate) return 26;
-    exchange(UIApplication.class, @selector(applicationState), @selector(hakiosApplicationState));
+    exchange(UIApplication.class, @selector(applicationState), @selector(andosApplicationState));
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
     NSDictionary *manifest = info[@"UIApplicationSceneManifest"];
     if (manifest && ![manifest isKindOfClass:NSDictionary.class]) return 35;
@@ -398,7 +398,7 @@ static CGAffineTransform windowTransform(UIWindow *window)
         notify(UISceneWillEnterForegroundNotification, scene);
     }
     state = UIApplicationStateActive;
-    HakiOSDisplayActive(YES);
+    AndOSDisplayActive(YES);
     if (scene) {
         scene.state = UISceneActivationStateForegroundActive;
         if ([scene.handler respondsToSelector:@selector(sceneDidBecomeActive:)])
@@ -413,7 +413,7 @@ static CGAffineTransform windowTransform(UIWindow *window)
 - (void)suspend
 {
     if (!self.active) return;
-    HakiOSDisplayActive(NO);
+    AndOSDisplayActive(NO);
     state = UIApplicationStateInactive;
     if (scene) {
         scene.state = UISceneActivationStateForegroundInactive;
@@ -454,6 +454,6 @@ static CGAffineTransform windowTransform(UIWindow *window)
     [NSNotificationCenter.defaultCenter removeObserver:self];
     activeWindow = nil;
     _app.delegate = nil;
-    exchange(UIApplication.class, @selector(applicationState), @selector(hakiosApplicationState));
+    exchange(UIApplication.class, @selector(applicationState), @selector(andosApplicationState));
 }
 @end

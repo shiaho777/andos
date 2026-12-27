@@ -6,7 +6,7 @@
 +static PENDING_PROGRESS: AtomicU64 = AtomicU64::new(0);
 +
 +#[unsafe(no_mangle)]
-+pub extern "C" fn hakios_pending_progress() -> u64 {
++pub extern "C" fn andos_pending_progress() -> u64 {
 +    PENDING_PROGRESS.load(Ordering::Relaxed)
 +}
 
@@ -35,12 +35,12 @@
 +++ b/iDroid/gpu/host/gpu-host.cpp
 @@ -97,2 +97,4 @@
 
-+extern "C" uint64_t hakios_pending_progress();
++extern "C" uint64_t andos_pending_progress();
 +
  #include "display_out.hpp"
 @@ -1604,3 +1606,4 @@
        case kRgfxAccelMethodFeatures:
 -        if (n_in != 0 || n_out != 3) return kIOReturnBadArgument;
 +        if (n_in != 0 || (n_out != 3 && n_out != 4)) return kIOReturnBadArgument;
-+        if (n_out == 4) out[3] = hakios_pending_progress();
++        if (n_out == 4) out[3] = andos_pending_progress();
          out[0] = word;

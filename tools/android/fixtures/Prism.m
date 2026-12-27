@@ -154,7 +154,7 @@ static UIColor *ink(unsigned rgb)
     _ended = YES;
     [self update];
     if (_video.readyForDisplay && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
-        notify_post("org.hakios.prism.ended");
+        notify_post("org.andos.prism.ended");
 }
 
 - (void)seek:(double)t

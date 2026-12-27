@@ -16,5 +16,5 @@ pull fw-audio /vendor/firmware_mnt/image/adsp.mdt $(for i in $(seq -w 2 36); do 
 pull fw-haptic /vendor/firmware/aw8697_haptic.bin
 pull fw-modem /vendor/firmware_mnt/image/modem.mdt $(for i in $(seq -w 0 28); do echo /vendor/firmware_mnt/image/modem.b$i; done)
 mkdir -p fw-modem/image && adb pull /vendor/firmware_mnt/image fw-modem/ >/dev/null 2>&1 && echo "pull-firmware.sh: fw-modem/image: the modem's own files (TFTP)"
-pull fw-camera $(adb shell ls /vendor/lib64/camera/com.qti.sensormodule.hakios_*.bin /vendor/lib64/camera/com.qti.tuned.hakios_*.bin 2>/dev/null | tr -d '\r')
+pull fw-camera $(adb shell 'ls /vendor/lib64/camera/com.qti.sensormodule.*_*_*_*.bin /vendor/lib64/camera/com.qti.tuned.*_*_*_*.bin' 2>/dev/null | tr -d '\r')
 echo "pull-firmware.sh: done; Wi-Fi also wants fw-wifi/mac (the radio's address) and fw-wifi/network (the network's name and passphrase)"

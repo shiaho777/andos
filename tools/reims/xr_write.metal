@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-kernel void hakios_write_xr(texture2d<float, access::write> target [[texture(0)]],
+kernel void andos_write_xr(texture2d<float, access::write> target [[texture(0)]],
                             uint i [[thread_position_in_grid]])
 {
     uint2 p = uint2(i % 64, i / 64);
@@ -10,7 +10,7 @@ kernel void hakios_write_xr(texture2d<float, access::write> target [[texture(0)]
     target.write(color, p);
 }
 
-kernel void hakios_update_xr(texture2d<float, access::read_write> image [[texture(0)]],
+kernel void andos_update_xr(texture2d<float, access::read_write> image [[texture(0)]],
                              uint i [[thread_position_in_grid]])
 {
     uint2 p = uint2(i % 64, i / 64);
@@ -18,7 +18,7 @@ kernel void hakios_update_xr(texture2d<float, access::read_write> image [[textur
     image.write(color.brga, p);
 }
 
-fragment float hakios_copy_xr(float4 position [[position]], texture2d<float> source [[texture(0)]],
+fragment float andos_copy_xr(float4 position [[position]], texture2d<float> source [[texture(0)]],
                               texture2d<float, access::write> target [[texture(1)]])
 {
     constexpr sampler point(coord::normalized, address::clamp_to_edge, filter::nearest);
@@ -27,7 +27,7 @@ fragment float hakios_copy_xr(float4 position [[position]], texture2d<float> sou
     return color.g;
 }
 
-kernel void hakios_verify_xr(texture2d<float, access::read> image [[texture(0)]],
+kernel void andos_verify_xr(texture2d<float, access::read> image [[texture(0)]],
                              device float4 *values [[buffer(0)]], uint i [[thread_position_in_grid]])
 {
     values[i] = image.read(uint2(i % 64, i / 64));

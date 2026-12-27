@@ -18,7 +18,7 @@ static BOOL checkXRWrites(id<MTLCommandQueue> queue, id<MTLLibrary> library, id<
         return NO;
     }
     NSError *error = nil;
-    NSString *names[] = {@"hakios_write_xr", @"hakios_update_xr", @"hakios_verify_xr"};
+    NSString *names[] = {@"andos_write_xr", @"andos_update_xr", @"andos_verify_xr"};
     id<MTLComputePipelineState> states[3];
     for (unsigned i = 0; i < 3; ++i) {
         id<MTLFunction> function = [shaders newFunctionWithName:names[i]];
@@ -30,8 +30,8 @@ static BOOL checkXRWrites(id<MTLCommandQueue> queue, id<MTLLibrary> library, id<
         }
     }
     MTLRenderPipelineDescriptor *pipeline = [MTLRenderPipelineDescriptor new];
-    pipeline.vertexFunction = [library newFunctionWithName:@"hakios_vertex"];
-    pipeline.fragmentFunction = [shaders newFunctionWithName:@"hakios_copy_xr"];
+    pipeline.vertexFunction = [library newFunctionWithName:@"andos_vertex"];
+    pipeline.fragmentFunction = [shaders newFunctionWithName:@"andos_copy_xr"];
     if (!pipeline.fragmentFunction) return NO;
     pipeline.colorAttachments[0].pixelFormat = frame.pixelFormat;
     id<MTLRenderPipelineState> state = [queue.device newRenderPipelineStateWithDescriptor:pipeline error:&error];

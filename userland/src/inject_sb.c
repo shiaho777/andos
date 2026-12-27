@@ -1,5 +1,5 @@
 /*
- * libhakios.sb.dylib: code of ours inside SpringBoard (see inject.c for how it gets there).
+ * libandos.sb.dylib: code of ours inside SpringBoard (see inject.c for how it gets there).
  *
  *   - The phone is "activated". SpringBoard asks mobileactivationd, which is not running (and
  *     could not talk to Apple anyway); without an answer it treats the device as bricked and
@@ -25,9 +25,9 @@
  *   - A long press on the lock screen's wallpaper does not open the poster switcher, which the
  *     window server here shows as a black screen: see poster_switcher_allowed().
  *   - Darwin notifications as a remote control, for scripts (rwtouch notify NAME):
- *       com.hakios.unlock      what the lock screen does after "swipe up to open"
- *       com.hakios.layers      write down the layers SpringBoard has on the screen: see layers()
- *       com.hakios.switcher    open the switcher of running applications: see switcher()
+ *       com.andos.unlock      what the lock screen does after "swipe up to open"
+ *       com.andos.layers      write down the layers SpringBoard has on the screen: see layers()
+ *       com.andos.switcher    open the switcher of running applications: see switcher()
  *     In any other program given this library (INJECT in build.sh) only the last of them is
  *     answered, with that program's layers.
  */
@@ -106,7 +106,7 @@ static void
 apk_loop_sample(struct apk_loop_sample *sample)
 {
 	size_t length = sizeof(sample->times);
-	sample->times_valid = sysctlbyname("kern.hakios_apk_thread_times", sample->times, &length, NULL, 0) == 0 &&
+	sample->times_valid = sysctlbyname("kern.andos_apk_thread_times", sample->times, &length, NULL, 0) == 0 &&
 	    length == sizeof(sample->times);
 	mach_msg_type_number_t count = TASK_EVENTS_INFO_COUNT;
 	sample->events_valid = task_info(mach_task_self(), TASK_EVENTS_INFO,
@@ -207,7 +207,7 @@ watch_slow_main_thread(void)
 	if (port == MACH_PORT_NULL || top < size || size < 16) return;
 	uintptr_t bottom = top - size;
 	uintptr_t cache = (uintptr_t)_dyld_get_shared_cache_range(&cache_size);
-	dispatch_queue_t queue = dispatch_queue_create("com.hakios.springboard-sample",
+	dispatch_queue_t queue = dispatch_queue_create("com.andos.springboard-sample",
 	    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
 	dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
 	if (timer == NULL) {
@@ -229,7 +229,7 @@ watch_slow_main_thread(void)
 			sample_main_thread(port, bottom, top, woke);
 		}
 	});
-	say("hakios: SpringBoard main thread sampling started, cache %#lx\n", (unsigned long)cache);
+	say("andos: SpringBoard main thread sampling started, cache %#lx\n", (unsigned long)cache);
 	dispatch_resume(timer);
 	dispatch_release(queue);
 }
@@ -283,7 +283,7 @@ replace_method_of_kind(char kind, const char *class_name, const char *selector, 
 	IMP original = method ? method_getImplementation(method) : NULL;
 
 	if (original == NULL || (uintptr_t)original != expected + slide) {
-		say("hakios: %c[%s %s]: found %#lx, expected %#lx; left alone\n", kind, class_name, selector,
+		say("andos: %c[%s %s]: found %#lx, expected %#lx; left alone\n", kind, class_name, selector,
 		    original ? (uintptr_t)original - slide : 0, expected);
 		return NULL;
 	}
@@ -415,7 +415,7 @@ watch_home_render(void)
 		if (original_render_label_shadow != NULL) {
 			original_update_label_shadow = (void *)replace_method("SBUILegibilityView", "_updateShadow",
 			    0x1a33eb060UL, (IMP)update_label_shadow);
-			if (original_update_label_shadow != NULL) say("hakios: timing SpringBoard icon shadow drawing\n");
+			if (original_update_label_shadow != NULL) say("andos: timing SpringBoard icon shadow drawing\n");
 		}
 	}
 }
@@ -440,7 +440,7 @@ static void
 set_setup_required_reason(id self, SEL selector, long reason)
 {
 	if (reason != 0) {
-		say("hakios: SpringBoard wants the setup assistant (reason %ld); not here\n", reason);
+		say("andos: SpringBoard wants the setup assistant (reason %ld); not here\n", reason);
 	}
 	original_set_setup_required_reason(self, selector, 0);
 }
@@ -477,13 +477,13 @@ snapshot_output_format(__unused id self, __unused SEL selector, id snapshot)
  * iOS reads battery level through UIDevice.batteryLevel and UIDevice.batteryState; SpringBoard's
  * status bar reads it the same way via SBBatteryController. Where the battery has no power source
  * of its own in the kernel (battery=1, the loader's way through Qualcomm's UEFI charger protocols),
- * we hook the UIDevice accessors to return what XNU publishes as kern.hakios.battery_soc (0..100)
- * and kern.hakios.battery_charging.
+ * we hook the UIDevice accessors to return what XNU publishes as kern.andos.battery_soc (0..100)
+ * and kern.andos.battery_charging.
  * When the sysctl is missing (battery=1 not in boot-args, or the driver never started) we hand
  * back the value the real implementation computed; the status bar then shows whatever iOS last
  * knew, which is better than crashing.
- * With adsp=1 the battery is a power source (the service HakiosBattery, an IOPMPowerSource:
- * iokit/Kernel/hakios.battery.cpp), which powerd reads like an iPhone's own, and from it iOS knows
+ * With adsp=1 the battery is a power source (the service AndOSBattery, an IOPMPowerSource:
+ * iokit/Kernel/andos.battery.cpp), which powerd reads like an iPhone's own, and from it iOS knows
  * everything by itself; once that service is there, the hooks hand everything to iOS's own code.
  */
 static float  (*original_battery_level)(id self, SEL sel);
@@ -512,7 +512,7 @@ battery_power_source(void)
 	static bool found;
 	io_service_t service;
 
-	if (!found && (service = IOServiceGetMatchingService(0, IOServiceMatching("HakiosBattery"))) != 0) {
+	if (!found && (service = IOServiceGetMatchingService(0, IOServiceMatching("AndOSBattery"))) != 0) {
 		IOObjectRelease(service);
 		found = true;
 	}
@@ -526,7 +526,7 @@ battery_power_source(void)
  * has no baseband here. Its item updaters take the data and a getter and setter for the field
  * (iOS 16.5: -[SBStatusBarStateAggregator _updateSignalStrengthItem:withData:SIMInfo:barsGetter:
  * barsSetter:], and the like for the service string): the signal one is replaced so that, when the
- * kernel's modem is registered (sysctl kern.hakios.cellular_registered, _bars: hakios.mpss.c),
+ * kernel's modem is registered (sysctl kern.andos.cellular_registered, _bars: andos.mpss.c),
  * the bars are set and the item switched on (-[... _setItem:enabled:]). The aggregator's whole
  * method list is said once in the log, for the posting to be found; and the signal item is asked
  * to update itself every few seconds while the kernel's state changes.
@@ -546,8 +546,8 @@ struct block_layout {
 static void
 update_signal_item(id self, SEL sel, long item, void *data, id sim, void *getter, void *setter)
 {
-	int up = sysctl_int("kern.hakios.cellular_up"), registered = sysctl_int("kern.hakios.cellular_registered");
-	int bars = sysctl_int("kern.hakios.cellular_bars"), dbm = sysctl_int("kern.hakios.cellular_dbm");
+	int up = sysctl_int("kern.andos.cellular_up"), registered = sysctl_int("kern.andos.cellular_registered");
+	int bars = sysctl_int("kern.andos.cellular_bars"), dbm = sysctl_int("kern.andos.cellular_dbm");
 	int shown;
 
 	cellular_aggregator = self;
@@ -555,7 +555,7 @@ update_signal_item(id self, SEL sel, long item, void *data, id sim, void *getter
 		original_update_signal_item(self, sel, item, data, sim, getter, setter);
 	}
 	if (cellular_said++ < 8) {
-		say("hakios: cellular: signal item %ld: data %p, SIM info %p, getter %p, setter %p; the kernel says up %d registered %d bars %d dbm %d\n",
+		say("andos: cellular: signal item %ld: data %p, SIM info %p, getter %p, setter %p; the kernel says up %d registered %d bars %d dbm %d\n",
 		    item, data, (void *)sim, getter, setter, up, registered, bars, dbm);
 	}
 	/*
@@ -564,7 +564,7 @@ update_signal_item(id self, SEL sel, long item, void *data, id sim, void *getter
 	 * the modem's state, so once it is up the item is shown here with the kernel's bars; when the
 	 * kernel has a reading but zero bars (a brief "no signal" sample, or a reading just after
 	 * registration) at least one bar is forced so the icon is visibly present rather than empty.
-	 * modem_bars_off=1 (as a sysctl) is not honoured; set kern.hakios.cellular_up=0 to hide it.
+	 * modem_bars_off=1 (as a sysctl) is not honoured; set kern.andos.cellular_up=0 to hide it.
 	 */
 	/*
 	 * The kernel's NAS state alternates between two reports -- "registered, signal not read" and
@@ -597,7 +597,7 @@ update_signal_item(id self, SEL sel, long item, void *data, id sim, void *getter
 		BLOCK_CALL(setter, void (*)(void *, void *, int), data, shown);
 		((void (*)(id, SEL, long, BOOL))objc_msgSend)(self, sel_registerName("_setItem:enabled:"), item, YES);
 		if (shown != cellular_last_bars) {
-			say("hakios: cellular: %d bars shown (item %ld; kernel bars %d, %d dBm, registered %d)\n", shown, item, bars, dbm, registered);
+			say("andos: cellular: %d bars shown (item %ld; kernel bars %d, %d dBm, registered %d)\n", shown, item, bars, dbm, registered);
 		}
 	}
 	cellular_last_bars = shown;
@@ -608,7 +608,7 @@ static void (*original_update_service_item)(id self, SEL sel, long item, void *d
 
 /*
  * The service item ("No SIM", the network's name): once the kernel's modem is registered, the
- * network's name (sysctl kern.hakios.cellular_operator) goes in through the item's string setter
+ * network's name (sysctl kern.andos.cellular_operator) goes in through the item's string setter
  * and the item is switched on.
  */
 static void
@@ -619,14 +619,14 @@ update_service_item(id self, SEL sel, long item, void *data, id sim, id other, v
 	static char shown[64];
 	char name[64] = "";
 	size_t size = sizeof(name) - 1;
-	int registered = sysctl_int("kern.hakios.cellular_registered");
+	int registered = sysctl_int("kern.andos.cellular_registered");
 
 	if (original_update_service_item) {
 		original_update_service_item(self, sel, item, data, sim, other, g1, s1, g2, s2, g3, s3, g4, s4);
 	}
-	sysctlbyname("kern.hakios.cellular_operator", name, &size, NULL, 0);
+	sysctlbyname("kern.andos.cellular_operator", name, &size, NULL, 0);
 	if (said++ < 4) {
-		say("hakios: cellular: service item %ld: data %p, SIM info %p, other %p; string getter %p setter %p, content type getter %p "
+		say("andos: cellular: service item %ld: data %p, SIM info %p, other %p; string getter %p setter %p, content type getter %p "
 		    "setter %p; the kernel's network \"%s\"\n", item, data, (void *)sim, (void *)other, g1, s1, g3, s3, name);
 	}
 	if (registered > 0 && name[0] != 0 && s1 != NULL && data != NULL) {
@@ -637,7 +637,7 @@ update_service_item(id self, SEL sel, long item, void *data, id sim, id other, v
 			((void (*)(id, SEL, long, BOOL))objc_msgSend)(self, sel_registerName("_setItem:enabled:"), item, YES);
 			if (strcmp(shown, name) != 0) {
 				snprintf(shown, sizeof(shown), "%s", name);
-				say("hakios: cellular: service \"%s\" shown (item %ld)\n", name, item);
+				say("andos: cellular: service \"%s\" shown (item %ld)\n", name, item);
 			}
 			CFRelease(string);
 		}
@@ -664,9 +664,9 @@ set_signal_mode(id self, SEL sel, long mode)
 
 	if (cellular && mode < 8 && !(said_modes & (1u << mode))) {
 		said_modes |= 1u << mode;
-		say("hakios: cellular: %s asked for signal mode %ld\n", name, mode);
+		say("andos: cellular: %s asked for signal mode %ld\n", name, mode);
 	}
-	if (cellular && sysctl_int("kern.hakios.cellular_registered") > 0 && mode != cellular_active_mode) {
+	if (cellular && sysctl_int("kern.andos.cellular_registered") > 0 && mode != cellular_active_mode) {
 		wanted = cellular_active_mode;
 	}
 	original_set_signal_mode(self, sel, wanted);
@@ -682,12 +682,12 @@ signal_view_hook(void)
 		Method method = cls ? class_getInstanceMethod(cls, sel_registerName("setSignalMode:")) : NULL;
 
 		if (method == NULL) {
-			say("hakios: cellular: no -[%s setSignalMode:]\n", classes[c]);
+			say("andos: cellular: no -[%s setSignalMode:]\n", classes[c]);
 			continue;
 		}
 		original_set_signal_mode = (void (*)(id, SEL, long))method_getImplementation(method);
 		method_setImplementation(method, (IMP)set_signal_mode);
-		say("hakios: cellular: -[%s setSignalMode:] replaced (types \"%s\"): active while the kernel says registered\n",
+		say("andos: cellular: -[%s setSignalMode:] replaced (types \"%s\"): active while the kernel says registered\n",
 		    classes[c], method_getTypeEncoding(method));
 		return;         /* the base class's method serves the subclasses */
 	}
@@ -705,7 +705,7 @@ cellular_hook(void)
 		Method method = cls ? class_getInstanceMethod(cls, sel_registerName(service_selector)) : NULL;
 
 		if (method) {
-			say("hakios: cellular: -[SBStatusBarStateAggregator %s] at %#lx, types \"%s\": looked at\n", service_selector,
+			say("andos: cellular: -[SBStatusBarStateAggregator %s] at %#lx, types \"%s\": looked at\n", service_selector,
 			    (uintptr_t)method_getImplementation(method) - slide, method_getTypeEncoding(method));
 			original_update_service_item = (void (*)(id, SEL, long, void *, id, id, void *, void *, void *, void *, void *, void *, void *,
 			    void *))method_getImplementation(method);
@@ -717,10 +717,10 @@ cellular_hook(void)
 	Method method = cls ? class_getInstanceMethod(cls, sel_registerName(selector)) : NULL;
 
 	if (method == NULL) {
-		say("hakios: cellular: no -[SBStatusBarStateAggregator %s]\n", selector);
+		say("andos: cellular: no -[SBStatusBarStateAggregator %s]\n", selector);
 		return;
 	}
-	say("hakios: cellular: -[SBStatusBarStateAggregator %s] at %#lx, types \"%s\": replaced\n", selector,
+	say("andos: cellular: -[SBStatusBarStateAggregator %s] at %#lx, types \"%s\": replaced\n", selector,
 	    (uintptr_t)method_getImplementation(method) - slide, method_getTypeEncoding(method));
 	original_update_signal_item = (void (*)(id, SEL, long, void *, id, void *, void *))method_getImplementation(method);
 	method_setImplementation(method, (IMP)update_signal_item);
@@ -736,7 +736,7 @@ cellular_hook(void)
 			size_t n = strlen(name);
 
 			if (at + n + 2 > sizeof(line)) {
-				say("hakios: cellular: aggregator methods: %s\n", line);
+				say("andos: cellular: aggregator methods: %s\n", line);
 				line[0] = 0;
 				at = 0;
 			}
@@ -746,7 +746,7 @@ cellular_hook(void)
 			line[at] = 0;
 		}
 		if (at) {
-			say("hakios: cellular: aggregator methods: %s\n", line);
+			say("andos: cellular: aggregator methods: %s\n", line);
 		}
 		free(list);
 	}
@@ -756,7 +756,7 @@ cellular_hook(void)
 	dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), 3 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
 	dispatch_source_set_event_handler(timer, ^{
 		static int last_registered = -2, last_bars = -2;
-		int registered = sysctl_int("kern.hakios.cellular_registered"), bars = sysctl_int("kern.hakios.cellular_bars");
+		int registered = sysctl_int("kern.andos.cellular_registered"), bars = sysctl_int("kern.andos.cellular_bars");
 
 		if ((registered != last_registered || bars != last_bars) && cellular_aggregator != nil) {
 			SEL update = sel_registerName("_updateSignalStrengthItem");
@@ -765,7 +765,7 @@ cellular_hook(void)
 			last_bars = bars;
 			if (class_getInstanceMethod(object_getClass(cellular_aggregator), update)) {
 				((void (*)(id, SEL))objc_msgSend)(cellular_aggregator, update);
-				say("hakios: cellular: the signal item asked to update (registered %d, bars %d)\n", registered, bars);
+				say("andos: cellular: the signal item asked to update (registered %d, bars %d)\n", registered, bars);
 			}
 		}
 	});
@@ -776,7 +776,7 @@ cellular_hook(void)
 static float
 battery_level(id self, SEL sel)
 {
-	int soc = sysctl_int("kern.hakios.battery_soc");
+	int soc = sysctl_int("kern.andos.battery_soc");
 
 	if (soc < 0 || soc > 100 || battery_power_source()) {
 		return original_battery_level ? original_battery_level(self, sel) : -1.0f;
@@ -788,10 +788,10 @@ battery_level(id self, SEL sel)
 static long
 battery_state(id self, SEL sel)
 {
-	int charging = sysctl_int("kern.hakios.battery_charging");
-	int present = sysctl_int("kern.hakios.battery_present");
-	int plugged = sysctl_int("kern.hakios.battery_charger_present");
-	int soc = sysctl_int("kern.hakios.battery_soc");
+	int charging = sysctl_int("kern.andos.battery_charging");
+	int present = sysctl_int("kern.andos.battery_present");
+	int plugged = sysctl_int("kern.andos.battery_charger_present");
+	int soc = sysctl_int("kern.andos.battery_soc");
 
 	if (charging == -1 || present == -1 || plugged == -1 || soc < 0 || soc > 100 || battery_power_source()) {
 		return original_battery_state ? original_battery_state(self, sel) : 0;
@@ -809,7 +809,7 @@ battery_state(id self, SEL sel)
 static BOOL
 battery_view_shows_percentage(id self, SEL sel)
 {
-	int soc = sysctl_int("kern.hakios.battery_soc");
+	int soc = sysctl_int("kern.andos.battery_soc");
 
 	if (soc >= 0 && soc <= 100 && !battery_power_source()) return YES;
 	return original_battery_view_shows_percentage ? original_battery_view_shows_percentage(self, sel) : NO;
@@ -818,7 +818,7 @@ battery_view_shows_percentage(id self, SEL sel)
 static void
 battery_view_set_shows_percentage(id self, SEL sel, BOOL shows)
 {
-	int soc = sysctl_int("kern.hakios.battery_soc");
+	int soc = sysctl_int("kern.andos.battery_soc");
 
 	original_battery_view_set_shows_percentage(self, sel, (soc >= 0 && soc <= 100 && !battery_power_source()) ? YES : shows);
 }
@@ -826,9 +826,9 @@ battery_view_set_shows_percentage(id self, SEL sel, BOOL shows)
 static BOOL
 battery_view_should_show_bolt(id self, SEL sel)
 {
-	int charging = sysctl_int("kern.hakios.battery_charging");
-	int present = sysctl_int("kern.hakios.battery_present");
-	int plugged = sysctl_int("kern.hakios.battery_charger_present");
+	int charging = sysctl_int("kern.andos.battery_charging");
+	int present = sysctl_int("kern.andos.battery_present");
+	int plugged = sysctl_int("kern.andos.battery_charger_present");
 
 	if (charging != -1 && present != -1 && plugged != -1 && !battery_power_source()) return charging && present && plugged;
 	return original_battery_view_should_show_bolt ? original_battery_view_should_show_bolt(self, sel) : NO;
@@ -844,7 +844,7 @@ battery_view_should_show_bolt(id self, SEL sel)
 static double
 battery_view_charge_percent(id self, SEL sel)
 {
-	int soc = sysctl_int("kern.hakios.battery_soc");
+	int soc = sysctl_int("kern.andos.battery_soc");
 
 	if (soc >= 0 && soc <= 100 && !battery_power_source()) return (double)soc / 100.0;
 	return original_battery_view_charge_percent ? original_battery_view_charge_percent(self, sel) : 0.0;
@@ -853,7 +853,7 @@ battery_view_charge_percent(id self, SEL sel)
 static void
 battery_view_set_charge_percent(id self, SEL sel, double p)
 {
-	int soc = sysctl_int("kern.hakios.battery_soc");
+	int soc = sysctl_int("kern.andos.battery_soc");
 
 	original_battery_view_set_charge_percent(self, sel, (soc >= 0 && soc <= 100 && !battery_power_source()) ? (double)soc / 100.0 : p);
 }
@@ -862,7 +862,7 @@ battery_view_set_charge_percent(id self, SEL sel, double p)
 static double
 ring_charging_level(id self, SEL sel)
 {
-	int soc = sysctl_int("kern.hakios.battery_soc");
+	int soc = sysctl_int("kern.andos.battery_soc");
 
 	if (soc >= 0 && soc <= 100 && !battery_power_source()) return (double)soc / 100.0;
 	return original_ring_charging_level ? original_ring_charging_level(self, sel) : 0.0;
@@ -892,7 +892,7 @@ battery_post_notifications(void)
 
 /* ---- the lock screen's clock without a GPU ------------------------------------------------------- */
 
-#define HAKIOS_GL "/redwood/lib/libhakios.gl.dylib"
+#define ANDOS_GL "/redwood/lib/libandos.gl.dylib"
 
 /* Does the window server draw with OpenGL ES? The same question, asked the same way, as opengl_es() in inject.c. */
 static bool
@@ -903,7 +903,7 @@ gpu_draws(void)
 	const char *argument;
 	io_service_t gpu;
 
-	if (access(HAKIOS_GL, R_OK) != 0) {
+	if (access(ANDOS_GL, R_OK) != 0) {
 		return false;
 	}
 	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0) {
@@ -913,7 +913,7 @@ gpu_draws(void)
 			}
 		}
 	}
-	gpu = IOServiceGetMatchingService(0, IOServiceMatching("HakiosGPU"));
+	gpu = IOServiceGetMatchingService(0, IOServiceMatching("AndOSGPU"));
 	if (gpu != 0) {
 		IOObjectRelease(gpu);
 	}
@@ -939,7 +939,7 @@ plain_vibrancy(void)
 		return;
 	}
 	CFPreferencesSetAppValue(CFSTR("BSUIVibrancyEffectViewDisabled"), kCFBooleanTrue, kCFPreferencesCurrentApplication);
-	say("hakios: SpringBoard: no GPU draws, vibrant views are plain (the lock screen's clock is white)\n");
+	say("andos: SpringBoard: no GPU draws, vibrant views are plain (the lock screen's clock is white)\n");
 }
 
 /* ---- the side button's long press ---------------------------------------------------------------- */
@@ -968,7 +968,7 @@ lock_button_held(void)
 	static int token = NOTIFY_TOKEN_INVALID;
 	uint64_t state = 0;
 
-	if (token == NOTIFY_TOKEN_INVALID && notify_register_check("com.hakios.button.lock", &token) != NOTIFY_STATUS_OK) {
+	if (token == NOTIFY_TOKEN_INVALID && notify_register_check("com.andos.button.lock", &token) != NOTIFY_STATUS_OK) {
 		token = NOTIFY_TOKEN_INVALID;
 		return true;
 	}
@@ -987,7 +987,7 @@ lock_long_press(id self, SEL selector, id recognizer)
 	if (state == GESTURE_BEGAN) {
 		dropping = !lock_button_held();
 		if (dropping) {
-			say("hakios: SpringBoard: a long press of the side button, which was released long ago: dropped\n");
+			say("andos: SpringBoard: a long press of the side button, which was released long ago: dropped\n");
 		}
 	}
 	if (dropping) {
@@ -1013,18 +1013,18 @@ unlock(void)
 
 	if (cls == NULL || class_getClassMethod(cls, shared) == NULL || class_getInstanceMethod(cls, locked) == NULL ||
 	    class_getInstanceMethod(cls, unlock_ui) == NULL) {
-		say("hakios: unlock: SBLockScreenManager is not what it was\n");
+		say("andos: unlock: SBLockScreenManager is not what it was\n");
 		return;
 	}
 	manager = ((id (*)(Class, SEL))objc_msgSend)(cls, shared);
 	if (manager == NULL) {
-		say("hakios: unlock: no lock screen manager yet\n");
+		say("andos: unlock: no lock screen manager yet\n");
 	} else if (!((BOOL (*)(id, SEL))objc_msgSend)(manager, locked)) {
-		say("hakios: unlock: not locked\n");
+		say("andos: unlock: not locked\n");
 	} else {
 		BOOL done = ((BOOL (*)(id, SEL, long, id))objc_msgSend)(manager, unlock_ui, UNLOCK_SOURCE_COVER_SHEET, NULL);
 
-		say("hakios: unlock: asked, answer %d\n", done);
+		say("andos: unlock: asked, answer %d\n", done);
 	}
 }
 
@@ -1136,7 +1136,7 @@ update_retained_home_pages(id view)
 		if (already_retained || free_slot == sizeof(retained_home_pages) / sizeof(retained_home_pages[0])) continue;
 
 		uint64_t began = trace_retained_home_pages ? now_us() : 0;
-		id assertion = ((id (*)(id, SEL, id))objc_msgSend)(list, acquire, (id)CFSTR("HakiOS nearby pages"));
+		id assertion = ((id (*)(id, SEL, id))objc_msgSend)(list, acquire, (id)CFSTR("AndOS nearby pages"));
 		if (assertion != nil) {
 			retained_home_pages[free_slot].assertion = SEND(id, assertion, "retain");
 			retained_home_pages[free_slot].list = SEND(id, list, "retain");
@@ -1254,7 +1254,7 @@ filter_control_center_modules(id repository, SEL selector, id metadata)
 			SEND(void, record, "release");
 			objc_setAssociatedObject(repository, &module_lookup_state, (id)kCFBooleanTrue, OBJC_ASSOCIATION_RETAIN);
 			SEND(void, repository, "_updateAvailableModuleMetadata");
-			say("hakios: Control Center module availability refresh scheduled\n");
+			say("andos: Control Center module availability refresh scheduled\n");
 			CFRelease(repository);
 			SEND(void, pool, "drain");
 		});
@@ -1282,7 +1282,7 @@ defer_control_center_app_lookup(void)
 	original_filter_control_center_modules = (id (*)(id, SEL, id))replace_method("CCSModuleRepository",
 	    "_queue_filterModuleMetadataByAssociatedBundleAvailability:", 0x1f000fbc4UL,
 	    (IMP)filter_control_center_modules);
-	if (original_filter_control_center_modules) say("hakios: Control Center application lookup runs asynchronously during startup\n");
+	if (original_filter_control_center_modules) say("andos: Control Center application lookup runs asynchronously during startup\n");
 }
 
 static const char *layers_of = "";               /* in another program than SpringBoard: " of" and its name */
@@ -1334,7 +1334,7 @@ switcher_wallpaper_overlay(id self, SEL selector)
 		    (at = strstr(args, "switcher_wallpaper=1")) != NULL && (at == args || at[-1] == ' ');
 	}
 	if (told++ == 0) {
-		say("hakios: the switcher's wash of wallpaper is %s\n", wanted ?
+		say("andos: the switcher's wash of wallpaper is %s\n", wanted ?
 		    "drawn as iOS asks (switcher_wallpaper=1)" : "left out: there is no picture of the wallpaper for it");
 	}
 	if (wanted) {
@@ -1351,7 +1351,7 @@ layer_filter(id filter, const char *what, int depth)
 	size_t n;
 
 	if (!class_respondsToSelector(object_getClass(filter), sel_registerName("type"))) {
-		say("hakios: layers%s: %*s  %s %s\n", layers_of, 2 * depth, "", what, text_of(filter));     /* a name alone */
+		say("andos: layers%s: %*s  %s %s\n", layers_of, 2 * depth, "", what, text_of(filter));     /* a name alone */
 		return;
 	}
 	n = (size_t)snprintf(line, sizeof(line), "%s %s \"%s\"%s", what, text_of(SEND(id, filter, "type")),
@@ -1373,7 +1373,7 @@ layer_filter(id filter, const char *what, int depth)
 			n += (size_t)snprintf(line + n, sizeof(line) - n, " %s %s", inputs[i], text_of(value));
 		}
 	}
-	say("hakios: layers%s: %*s  %s\n", layers_of, 2 * depth, "", line);
+	say("andos: layers%s: %*s  %s\n", layers_of, 2 * depth, "", line);
 }
 
 static void
@@ -1489,7 +1489,7 @@ layer_line(id layer, const char *role, int depth)
 			    text_of(SEND1(id, keys, "objectAtIndex:", long, i)));
 		}
 	}
-	say("hakios: layers%s: %*s%s%s %p \"%s\" %g,%g %gx%g opacity %g%s\n", layers_of, 2 * depth, "", role, class_name, (void *)layer,
+	say("andos: layers%s: %*s%s%s %p \"%s\" %g,%g %gx%g opacity %g%s\n", layers_of, 2 * depth, "", role, class_name, (void *)layer,
 	    text_of(SEND(id, layer, "name")), frame.x, frame.y, frame.w, frame.h, (double)SEND(float, layer, "opacity"), more);
 	for (long i = 0; filters != NULL && i < SEND(long, filters, "count"); i++) {
 		layer_filter(SEND1(id, filters, "objectAtIndex:", long, i), "filter", depth);
@@ -1527,7 +1527,7 @@ web_views(id view, int depth)
 		SEL background = sel_registerName("_isBackground"), pid = sel_registerName("_webProcessIdentifier");
 		SEL responsive = sel_registerName("_webProcessIsResponsive");
 
-		say("hakios: layers%s: a WKWebView %p: in the background %s, web process %d, responsive %s, in a window %s, hidden %s\n",
+		say("andos: layers%s: a WKWebView %p: in the background %s, web process %d, responsive %s, in a window %s, hidden %s\n",
 		    layers_of, (void *)view, class_respondsToSelector(object_getClass(view), background) ?
 		    (SEND(BOOL, view, "_isBackground") ? "YES" : "no") : "?", class_respondsToSelector(object_getClass(view), pid) ?
 		    SEND(int, view, "_webProcessIdentifier") : -1, class_respondsToSelector(object_getClass(view), responsive) ?
@@ -1550,9 +1550,9 @@ layers(void)
 	id authentication = application && class_respondsToSelector(object_getClass(application),
 	    sel_registerName("authenticationController")) ? SEND(id, application, "authenticationController") : NULL;
 
-	say("hakios: layers%s: %ld windows\n", layers_of, windows ? SEND(long, windows, "count") : 0L);
+	say("andos: layers%s: %ld windows\n", layers_of, windows ? SEND(long, windows, "count") : 0L);
 	if (authentication != NULL) {
-		say("hakios: layers: the user is %sauthenticated, %s passcode, the display %sin secure mode\n",
+		say("andos: layers: the user is %sauthenticated, %s passcode, the display %sin secure mode\n",
 		    SEND(BOOL, authentication, "isAuthenticated") ? "" : "NOT ", SEND(BOOL, authentication, "hasPasscodeSet") ? "a" : "no",
 		    SEND(BOOL, authentication, "inSecureDisplayMode") ? "" : "not ");
 	}
@@ -1561,24 +1561,24 @@ layers(void)
 		id scene = class_respondsToSelector(object_getClass(w), sel_registerName("windowScene")) ? SEND(id, w, "windowScene") : NULL;
 		id context = class_respondsToSelector(object_getClass(w), sel_registerName("_boundContext")) ? SEND(id, w, "_boundContext") : NULL;
 
-		say("hakios: layers%s: window %s level %g, context %#x (%ssecure, %u commits), scene %s (activation state %ld)\n",
+		say("andos: layers%s: window %s level %g, context %#x (%ssecure, %u commits), scene %s (activation state %ld)\n",
 		    layers_of, object_getClassName(w), SEND(double, w, "windowLevel"), context ? SEND(unsigned, context, "contextId") : 0,
 		    context && SEND(BOOL, context, "isSecure") ? "" : "not ", context ? (unsigned)SEND(unsigned long long, context, "commitId") : 0,
 		    scene ? text_of(SEND(id, scene, "_persistenceIdentifier")) : "none", scene ? SEND(long, scene, "activationState") : -1L);
 		layer_line(SEND(id, w, "layer"), "", 1);
 	}
 	if (application != NULL) {
-		say("hakios: layers%s: the application's state %ld (0 active, 1 inactive, 2 in the background)\n", layers_of,
+		say("andos: layers%s: the application's state %ld (0 active, 1 inactive, 2 in the background)\n", layers_of,
 		    SEND(long, application, "applicationState"));
 	}
 	for (long i = 0; windows != NULL && i < SEND(long, windows, "count"); i++) {
 		web_views(SEND1(id, windows, "objectAtIndex:", long, i), 0);
 	}
-	say("hakios: layers%s: end\n", layers_of);
+	say("andos: layers%s: end\n", layers_of);
 }
 
 /*
- * The switcher of running applications, on the notification com.hakios.switcher (rwtouch notify).
+ * The switcher of running applications, on the notification com.andos.switcher (rwtouch notify).
  * A drag up from the bottom edge is the way to it on a phone, but the touches a script puts in do
  * not reach iOS's system gestures -- nothing comes of such a drag, not even going home -- and two
  * presses of the home button only go home (there is no home button on a phone of this shape, and
@@ -1603,11 +1603,11 @@ switcher(void)
 	Method method = shared != NULL ? class_getInstanceMethod(object_getClass(shared), activate) : NULL;
 
 	if (method == NULL) {
-		say("hakios: the switcher: %s has no %s\n",
+		say("andos: the switcher: %s has no %s\n",
 		    coordinator != NULL ? "SBMainSwitcherControllerCoordinator" : "nothing", sel_getName(activate));
 		return;
 	}
-	say("hakios: the switcher: opening it (%s, %s)\n", object_getClassName(shared),
+	say("andos: the switcher: opening it (%s, %s)\n", object_getClassName(shared),
 	    method_getTypeEncoding(method) != NULL ? method_getTypeEncoding(method) : "?");
 	/*
 	 * It answers whether it took the request. The source is an analytics label and not every one
@@ -1620,7 +1620,7 @@ switcher(void)
 	for (long source = 0; source < 10; source++) {
 		BOOL taken = ((BOOL (*)(id, SEL, long, BOOL))objc_msgSend)(shared, activate, source, NO);
 
-		say("hakios: the switcher: from source %ld: %s\n", source, taken ? "taken" : "refused");
+		say("andos: the switcher: from source %ld: %s\n", source, taken ? "taken" : "refused");
 		if (taken) {
 			return;
 		}
@@ -1682,7 +1682,7 @@ add_animation_cc(id self, SEL selector, id animation, id key)
 		SEND1(void, fade, "setDuration:", double, cc_fade_s);
 		SEND1(void, fade, "setTimingFunction:", id, ease);
 		if (cc_fades++ < 3) {
-			say("hakios: Control Center: an opacity animation of %.3f s (%s) made a fade of %.3f s\n",
+			say("andos: Control Center: an opacity animation of %.3f s (%s) made a fade of %.3f s\n",
 			    SEND(double, animation, "duration"), object_getClassName(animation), cc_fade_s);
 		}
 		animation = fade;
@@ -1710,7 +1710,7 @@ control_center_fades(const char *arguments)
  * Open the tweak loader of the package manager's prefix, when there is one. Nothing here depends on
  * it: without a prefix (or without ElleKit in it) the file is not there and this does nothing.
  */
-#define HAKIOS_TWEAK_LOADER    "/redwood/lib/libhakios.tweaks.dylib"
+#define ANDOS_TWEAK_LOADER    "/redwood/lib/libandos.tweaks.dylib"
 
 static void
 load_tweaks(void)
@@ -1720,16 +1720,16 @@ load_tweaks(void)
 	if (stat("/var/jb/usr/lib/TweakInject", &st) != 0) {
 		return;                 /* no package manager's prefix here, so no tweaks */
 	}
-	if (dlopen(HAKIOS_TWEAK_LOADER, RTLD_NOW | RTLD_GLOBAL) == NULL) {
-		say("hakios: the tweak loader %s: %s\n", HAKIOS_TWEAK_LOADER, dlerror());
+	if (dlopen(ANDOS_TWEAK_LOADER, RTLD_NOW | RTLD_GLOBAL) == NULL) {
+		say("andos: the tweak loader %s: %s\n", ANDOS_TWEAK_LOADER, dlerror());
 	} else {
-		say("hakios: tweaks: %s opened\n", HAKIOS_TWEAK_LOADER);
+		say("andos: tweaks: %s opened\n", ANDOS_TWEAK_LOADER);
 	}
 }
 
 __attribute__((constructor))
 static void
-hakios_springboard_init(void)
+andos_springboard_init(void)
 {
 	const char *name = getprogname();
 	size_t length = 0;
@@ -1747,8 +1747,8 @@ hakios_springboard_init(void)
 		if ((say_fd = open("/dev/console", O_WRONLY | O_NOCTTY)) < 0) {
 			say_fd = 2;
 		}
-		say("hakios: in %s[%d]: its layers are said on the notification com.hakios.layers\n", name, getpid());
-		notify_register_dispatch("com.hakios.layers", &token, dispatch_get_main_queue(), ^(__unused int t) {
+		say("andos: in %s[%d]: its layers are said on the notification com.andos.layers\n", name, getpid());
+		notify_register_dispatch("com.andos.layers", &token, dispatch_get_main_queue(), ^(__unused int t) {
 			layers();
 		});
 		return;
@@ -1797,15 +1797,15 @@ hakios_springboard_init(void)
 	    0x1c48c2cf4UL, (IMP)ring_charging_level);
 	battery_lvl = (IMP)original_battery_level;
 	battery_st  = (IMP)original_battery_state;
-	say("hakios: SpringBoard: activation %s, setup assistant %s, application snapshots %s, the side button's long press %s, "
+	say("andos: SpringBoard: activation %s, setup assistant %s, application snapshots %s, the side button's long press %s, "
 	    "battery level %s, battery state %s, poster switcher %s\n",
 	    activation ? "answered here" : "NOT replaced", original_set_setup_required_reason ? "refused" : "NOT replaced",
 	    snapshot_format ? "as JPEG" : "NOT changed", original_lock_long_press ? "checked" : "NOT checked",
 	    battery_lvl ? "from QG" : "NOT replaced", battery_st ? "from QG" : "NOT replaced",
 	    poster_switcher ? "not offered" : "NOT withheld");
 	/*
-	 * Cellular, a survey first (the modem's bars come from the kernel: sysctl kern.hakios.cellular_*,
-	 * bsd/dev/hakios.mpss.c): where UIKit makes the status bar's cellular entry from the raw data,
+	 * Cellular, a survey first (the modem's bars come from the kernel: sysctl kern.andos.cellular_*,
+	 * bsd/dev/andos.mpss.c): where UIKit makes the status bar's cellular entry from the raw data,
 	 * and with which signature -- said in the log with the unslid address, for the hook to come.
 	 */
 	{
@@ -1820,23 +1820,23 @@ hakios_springboard_init(void)
 			Method minus = cls ? class_getInstanceMethod(cls, sel_registerName(selector)) : NULL;
 
 			if (plus) {
-				say("hakios: cellular: +[%s %s] at %#lx, types \"%s\"\n", classes[c], selector,
+				say("andos: cellular: +[%s %s] at %#lx, types \"%s\"\n", classes[c], selector,
 				    (uintptr_t)method_getImplementation(plus) - slide, method_getTypeEncoding(plus));
 			}
 			if (minus) {
-				say("hakios: cellular: -[%s %s] at %#lx, types \"%s\"\n", classes[c], selector,
+				say("andos: cellular: -[%s %s] at %#lx, types \"%s\"\n", classes[c], selector,
 				    (uintptr_t)method_getImplementation(minus) - slide, method_getTypeEncoding(minus));
 			}
 			if (cls && !plus && !minus) {
-				say("hakios: cellular: %s has no such method\n", classes[c]);
+				say("andos: cellular: %s has no such method\n", classes[c]);
 			}
 		}
-		say("hakios: cellular: the kernel says up=%d registered=%d bars=%d dbm=%d radio=%d\n", sysctl_int("kern.hakios.cellular_up"),
-		    sysctl_int("kern.hakios.cellular_registered"), sysctl_int("kern.hakios.cellular_bars"),
-		    sysctl_int("kern.hakios.cellular_dbm"), sysctl_int("kern.hakios.cellular_radio"));
+		say("andos: cellular: the kernel says up=%d registered=%d bars=%d dbm=%d radio=%d\n", sysctl_int("kern.andos.cellular_up"),
+		    sysctl_int("kern.andos.cellular_registered"), sysctl_int("kern.andos.cellular_bars"),
+		    sysctl_int("kern.andos.cellular_dbm"), sysctl_int("kern.andos.cellular_radio"));
 	}
 	cellular_hook();
-	say("hakios: battery UI: shows%% %s, set-shows%% %s, bolt %s, chargePercent %s, setChargePercent %s, lockscreen ring %s\n",
+	say("andos: battery UI: shows%% %s, set-shows%% %s, bolt %s, chargePercent %s, setChargePercent %s, lockscreen ring %s\n",
 	    original_battery_view_shows_percentage ? "ok" : "NO",
 	    original_battery_view_set_shows_percentage ? "ok" : "NO",
 	    original_battery_view_should_show_bolt ? "ok" : "NO",
@@ -1879,18 +1879,18 @@ hakios_springboard_init(void)
 				watch_retained_home_pages(arguments);
 			}
 		}
-		say("hakios: battery: SOC=%d%% battery=%d charger=%d charging=%d\n",
-		    sysctl_int("kern.hakios.battery_soc"), sysctl_int("kern.hakios.battery_present"),
-		    sysctl_int("kern.hakios.battery_charger_present"), sysctl_int("kern.hakios.battery_charging"));
+		say("andos: battery: SOC=%d%% battery=%d charger=%d charging=%d\n",
+		    sysctl_int("kern.andos.battery_soc"), sysctl_int("kern.andos.battery_present"),
+		    sysctl_int("kern.andos.battery_charger_present"), sysctl_int("kern.andos.battery_charging"));
 		battery_post_notifications();
 	});
-	notify_register_dispatch("com.hakios.unlock", &token, dispatch_get_main_queue(), ^(__unused int t) {
+	notify_register_dispatch("com.andos.unlock", &token, dispatch_get_main_queue(), ^(__unused int t) {
 		unlock();
 	});
-	notify_register_dispatch("com.hakios.layers", &token, dispatch_get_main_queue(), ^(__unused int t) {
+	notify_register_dispatch("com.andos.layers", &token, dispatch_get_main_queue(), ^(__unused int t) {
 		layers();
 	});
-	notify_register_dispatch("com.hakios.switcher", &token, dispatch_get_main_queue(), ^(__unused int t) {
+	notify_register_dispatch("com.andos.switcher", &token, dispatch_get_main_queue(), ^(__unused int t) {
 		switcher();
 	});
 	/*
@@ -1911,7 +1911,7 @@ hakios_springboard_init(void)
 
 		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (arg = strstr(args, "autounlock=0")) != NULL &&
 		    (arg == args || arg[-1] == ' ')) {
-			say("hakios: the lock screen stays until it is swiped away (autounlock=0)\n");
+			say("andos: the lock screen stays until it is swiped away (autounlock=0)\n");
 			return;
 		}
 	}

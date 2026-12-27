@@ -138,7 +138,7 @@ static int target(struct Scanout *s) {
 }
 
 static void report(struct Scanout *s) {
-    __android_log_print(ANDROID_LOG_INFO, "HakiScanout",
+    __android_log_print(ANDROID_LOG_INFO, "AndOSScanout",
         "submitted=%llu displayed=%llu shared_bytes=%llu copy_us=%llu ready_to_present_us=%llu timed=%llu",
         (unsigned long long)s->submitted, (unsigned long long)s->shown, (unsigned long long)s->bytes,
         (unsigned long long)(s->submitted ? s->copy_ns / s->submitted / 1000 : 0),

@@ -20,7 +20,7 @@ def check(condition, message):
 def state(expected, keyboard):
     data = adb("exec-out", "uiautomator", "dump", "/dev/tty")
     root = ElementTree.fromstring(data.split(b"</hierarchy>")[0] + b"</hierarchy>")
-    nodes = [node for node in root.iter("node") if node.get("package") == "com.hakios.vm"]
+    nodes = [node for node in root.iter("node") if node.get("package") == "com.andos.vm"]
     images = [node for node in nodes if node.get("content-desc") == "Postcard 应用窗口"]
     fields = [node.get("text") for node in nodes if node.get("class") == "android.widget.EditText"]
     check(len(images) == 1, "Open a fresh Postcard window first")

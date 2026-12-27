@@ -50,7 +50,7 @@ VARYING = {
     "result": 20,
 }
 BLOCK = """precision highp float;
-layout(set=0, binding=0) uniform HakiosBlock {
+layout(set=0, binding=0) uniform AndOSBlock {
   mat4 vertex_matrix;
   vec4 texmat0;
   vec4 texmat1;
@@ -68,18 +68,18 @@ layout(set=0, binding=0) uniform HakiosBlock {
   vec3 color_matrix_4[4];
   float divide;
   float noise_scale;
-} hakios_block;
-#define vertex_matrix hakios_block.vertex_matrix
-#define texmat0 hakios_block.texmat0
-#define texmat1 hakios_block.texmat1
-#define texmat2 hakios_block.texmat2
-#define texmatD hakios_block.texmatD
-#define texmatW hakios_block.texmatW
-#define coord_arg hakios_block.coord_arg
-#define function_arg hakios_block.function_arg
-#define divide hakios_block.divide
-#define noise_scale hakios_block.noise_scale
-#define colours hakios_block.colours
+} andos_block;
+#define vertex_matrix andos_block.vertex_matrix
+#define texmat0 andos_block.texmat0
+#define texmat1 andos_block.texmat1
+#define texmat2 andos_block.texmat2
+#define texmatD andos_block.texmatD
+#define texmatW andos_block.texmatW
+#define coord_arg andos_block.coord_arg
+#define function_arg andos_block.function_arg
+#define divide andos_block.divide
+#define noise_scale andos_block.noise_scale
+#define colours andos_block.colours
 """
 
 # Declaration "weight[2]" is a different member from plain "weight".
@@ -159,7 +159,7 @@ def to_vulkan(text):
                 if base in known:
                     continue
                 continue
-            block += f"#define {base} hakios_block.{member}\n"
+            block += f"#define {base} andos_block.{member}\n"
     for index, (typ, names) in enumerate(opaque):
         for name in names_of(names):
             binding = sampler_binding(name, index)

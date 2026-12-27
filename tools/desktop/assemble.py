@@ -18,7 +18,7 @@ GPU_HASHES = {
     "reims-vgpu": "d60a75fbc8e8dca98552b6a7ebb3b3bfe4fe19d685aaddbf58038e48c2967122",
     "metal2vulkan": "e78717ec816bacbb653333baee81697a397ce55466a22d1fa40fce534affb326",
 }
-LIBS = ("ikernel", "hakios16", "fwprep", "idroidpanel", "idroidrelay", "gpuhost", "reims_vgpu", "reims_vgpu_compile")
+LIBS = ("ikernel", "andos16", "fwprep", "idroidpanel", "idroidrelay", "gpuhost", "reims_vgpu", "reims_vgpu_compile")
 REQUIRED = {"assets/gpu16/reims-graphics.bundle/reims-graphics", "assets/LICENSE", "assets/NOTICES.txt", "assets/gpu/reims-graphics.bundle/reims-graphics",
             "assets/audio/iDroidAudio.driver/iDroidAudio", "assets/camera/ISP.mediacapture",
             "assets/gamepad/GamepadOutput.plugin/GamepadOutput", "assets/daemons/idroid-dns",
@@ -51,7 +51,7 @@ def gpu_sources(src, archives):
     for name, digest in GPU_HASHES.items():
         url, rev = lock[name]
         dest = src / "work/src" / name
-        if (dest / ".hakios-patched").is_file() and (dest / ".hakios-patched").read_text() == rev:
+        if (dest / ".andos-patched").is_file() and (dest / ".andos-patched").read_text() == rev:
             continue
         extract(archives, dest, url.removeprefix("https://github.com/"), rev, digest)
         patches = src / "gpu/patches" / name
@@ -60,7 +60,7 @@ def gpu_sources(src, archives):
         for patch in (patches / "series").read_text().splitlines():
             if patch and not patch.startswith("#"):
                 run(dest, "git", "apply", "--whitespace=nowarn", patches / patch)
-        (dest / ".hakios-patched").write_text(rev)
+        (dest / ".andos-patched").write_text(rev)
 
 
 def gpu_signature(library):
@@ -206,14 +206,14 @@ def panel(tmp):
     for path in app.rglob("*"):
         if path.suffix not in {".c", ".java", ".xml"}:
             continue
-        data = path.read_text().replace("dev.idroid.panel", "com.hakios.desktop")
-        data = data.replace("dev/idroid/panel", "com/hakios/desktop").replace("Java_dev_idroid_panel_", "Java_com_hakios_desktop_")
+        data = path.read_text().replace("dev.idroid.panel", "com.andos.desktop")
+        data = data.replace("dev/idroid/panel", "com/andos/desktop").replace("Java_dev_idroid_panel_", "Java_com_andos_desktop_")
         if path.suffix == ".xml":
-            data = "".join(line if 'name="about_trademark"' in line else line.replace("iDroid", "HakiOS Desktop")
+            data = "".join(line if 'name="about_trademark"' in line else line.replace("iDroid", "AndOS Desktop")
                            for line in data.splitlines(keepends=True))
         if path.suffix == ".java":
             data = re.sub(r"(?m)^ +UpdateCheck\.onLaunch\(this\);.*\n", "", data)
-            data = data.replace('"iDroid"', '"HakiOS Desktop"')
+            data = data.replace('"iDroid"', '"AndOS Desktop"')
         if path.name == "SettingsActivity.java":
             start = data.index("        updateDetail = row(g,")
             end = data.index("        row(g, getString(R.string.settings_licenses)", start)
@@ -224,7 +224,7 @@ def panel(tmp):
 
 def package(src, work, output, key):
     if not key.is_file():
-        raise FileNotFoundError(f"Build the HakiOS debug app first or specify --keystore: {key}")
+        raise FileNotFoundError(f"Build the AndOS debug app first or specify --keystore: {key}")
     with tempfile.TemporaryDirectory(dir=work) as path:
         tmp = Path(path)
         for name in ("app", "guest", "scripts"):
@@ -237,19 +237,19 @@ def package(src, work, output, key):
         (tmp / "site").mkdir()
         shutil.copyfile(HERE / "share.svg", tmp / "site/idroid-logo.svg")
         for plist in (tmp / "guest/share").glob("*.plist"):
-            plist.write_text(plist.read_text().replace(">iDroid<", ">HakiOS Desktop<"))
+            plist.write_text(plist.read_text().replace(">iDroid<", ">AndOS Desktop<"))
         panel(tmp)
         run(tmp, "bash", "scripts/build-installer.sh")
         script = tmp / "scripts/build-apk.sh"
         replace(script, "app/jni/display.c app/jni/video.c", "app/jni/display.c app/jni/video.c app/jni/scanout.c")
-        replace(script, "KS=build/debug.keystore", 'KS="$HAKIOS_KEYSTORE"')
+        replace(script, "KS=build/debug.keystore", 'KS="$ANDOS_KEYSTORE"')
         replace(script, "  scripts/build-fwprep.sh android", "  test -s build/android/fwprep")
-        replace(script, '"$BT/zipalign" -f 4', '''cp ../ikernel16 "$O/lib/arm64-v8a/libhakios16.so"
+        replace(script, '"$BT/zipalign" -f 4', '''cp ../ikernel16 "$O/lib/arm64-v8a/libandos16.so"
 mkdir -p "$O/assets/gpu16"
 cp -R ../metal16/bundle/reims-graphics.bundle "$O/assets/gpu16/"
-(cd "$O" && zip -qr base.apk lib/arm64-v8a/libhakios16.so assets/gpu16)
+(cd "$O" && zip -qr base.apk lib/arm64-v8a/libandos16.so assets/gpu16)
 "$BT/zipalign" -f 4''')
-        os.environ["HAKIOS_KEYSTORE"] = str(key)
+        os.environ["ANDOS_KEYSTORE"] = str(key)
         run(tmp, "bash", script)
         apk = tmp / "build/apk/idroid.apk"
         with ZipFile(apk) as package:
@@ -274,8 +274,8 @@ def bridges(src, work):
         location / "entitlements.plist", "idroid-location")
     run(folder, "xcrun", "-sdk", "iphoneos", "swiftc", "-swift-version", "5", "-target", "arm64-apple-ios16.5",
         "-O", "-parse-as-library", "-import-objc-header", HERE / "WeatherSocket.h",
-        "-framework", "Security", HERE / "AppleWeather.swift", "-o", "hakios-weather")
-    run(folder, "codesign", "--force", "--sign", "-", "--timestamp=none", "hakios-weather")
+        "-framework", "Security", HERE / "AppleWeather.swift", "-o", "andos-weather")
+    run(folder, "codesign", "--force", "--sign", "-", "--timestamp=none", "andos-weather")
 
 
 def main():
@@ -283,7 +283,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--work", type=Path, default=base / "desktop")
     parser.add_argument("--archives", type=Path)
-    parser.add_argument("--output", type=Path, default=base / "hakios-desktop-debug.apk")
+    parser.add_argument("--output", type=Path, default=base / "andos-desktop-debug.apk")
     parser.add_argument("--keystore", type=Path, default=Path.home() / ".android/debug.keystore")
     parser.add_argument("--package-only", action="store_true")
     args = parser.parse_args()
@@ -300,8 +300,8 @@ def main():
     if not src.exists() and not args.package_only:
         archives.mkdir(parents=True, exist_ok=True)
         extract(archives, src, "tiann/iDroid", build.REV, build.DIGEST)
-        (src / ".hakios-source").write_text(build.REV)
-    if not (src / ".hakios-source").is_file() or (src / ".hakios-source").read_text() != build.REV:
+        (src / ".andos-source").write_text(build.REV)
+    if not (src / ".andos-source").is_file() or (src / ".andos-source").read_text() != build.REV:
         parser.error("Choose a clean --work directory for the current revision")
     gpu = src / "build/gpu"
     library = gpu / "dist/lib/libreims_vgpu.so"

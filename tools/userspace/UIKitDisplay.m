@@ -6,7 +6,7 @@ static char clockKey;
 static _Atomic(BOOL) enabled;
 static NSHashTable *clocks;
 
-@interface HakiOSClock : NSObject
+@interface AndOSClock : NSObject
 @property(nonatomic, weak) CADisplayLink *link;
 @property(nonatomic, weak) id receiver;
 @property(nonatomic) SEL callback;
@@ -19,7 +19,7 @@ static NSHashTable *clocks;
 - (void)schedule;
 @end
 
-@implementation HakiOSClock
+@implementation AndOSClock
 - (void)schedule
 {
     [self.timer invalidate];
@@ -29,7 +29,7 @@ static NSHashTable *clocks;
     if (!link) return;
     self.next = 0;
     NSTimer *timer = [NSTimer timerWithTimeInterval:1.0 / 60 repeats:YES block:^(__unused NSTimer *source) {
-        HakiOSClock *clock = objc_getAssociatedObject(link, &clockKey);
+        AndOSClock *clock = objc_getAssociatedObject(link, &clockKey);
         id receiver = clock.receiver;
         if (!enabled || !receiver || clock.invalid || link.paused) return;
         CFTimeInterval now = CACurrentMediaTime();
@@ -50,15 +50,15 @@ static NSHashTable *clocks;
 }
 @end
 
-@implementation CADisplayLink (HakiOSDisplay)
-+ (CADisplayLink *)hakiosDisplayLinkWithTarget:(id)target selector:(SEL)selector
+@implementation CADisplayLink (AndOSDisplay)
++ (CADisplayLink *)andosDisplayLinkWithTarget:(id)target selector:(SEL)selector
 {
-    CADisplayLink *link = [self hakiosDisplayLinkWithTarget:target selector:selector];
+    CADisplayLink *link = [self andosDisplayLinkWithTarget:target selector:selector];
     if (!link || !target) return link;
     NSString *path = [NSBundle bundleForClass:[target class]].bundlePath;
     NSString *root = NSBundle.mainBundle.bundlePath;
     if (![path isEqual:root] && ![path hasPrefix:[root stringByAppendingString:@"/"]]) return link;
-    HakiOSClock *clock = [HakiOSClock new];
+    AndOSClock *clock = [AndOSClock new];
     clock.link = link;
     clock.receiver = target;
     clock.callback = selector;
@@ -67,11 +67,11 @@ static NSHashTable *clocks;
     @synchronized (clocks) { [clocks addObject:clock]; }
     return link;
 }
-- (void)hakiosAddToRunLoop:(NSRunLoop *)loop forMode:(NSRunLoopMode)mode
+- (void)andosAddToRunLoop:(NSRunLoop *)loop forMode:(NSRunLoopMode)mode
 {
-    HakiOSClock *clock = objc_getAssociatedObject(self, &clockKey);
+    AndOSClock *clock = objc_getAssociatedObject(self, &clockKey);
     if (!clock) {
-        [self hakiosAddToRunLoop:loop forMode:mode];
+        [self andosAddToRunLoop:loop forMode:mode];
         return;
     }
     if (clock.invalid || (clock.loop && clock.loop != loop) || [clock.modes containsObject:mode]) return;
@@ -79,11 +79,11 @@ static NSHashTable *clocks;
     [clock.modes addObject:mode];
     [clock schedule];
 }
-- (void)hakiosRemoveFromRunLoop:(NSRunLoop *)loop forMode:(NSRunLoopMode)mode
+- (void)andosRemoveFromRunLoop:(NSRunLoop *)loop forMode:(NSRunLoopMode)mode
 {
-    HakiOSClock *clock = objc_getAssociatedObject(self, &clockKey);
+    AndOSClock *clock = objc_getAssociatedObject(self, &clockKey);
     if (!clock) {
-        [self hakiosRemoveFromRunLoop:loop forMode:mode];
+        [self andosRemoveFromRunLoop:loop forMode:mode];
         return;
     }
     if (clock.loop != loop || ![clock.modes containsObject:mode]) return;
@@ -91,9 +91,9 @@ static NSHashTable *clocks;
     if (!clock.modes.count) clock.loop = nil;
     [clock schedule];
 }
-- (void)hakiosInvalidate
+- (void)andosInvalidate
 {
-    HakiOSClock *clock = objc_getAssociatedObject(self, &clockKey);
+    AndOSClock *clock = objc_getAssociatedObject(self, &clockKey);
     if (clock) {
         clock.invalid = YES;
         [clock.timer invalidate];
@@ -102,21 +102,21 @@ static NSHashTable *clocks;
         [clock.modes removeAllObjects];
         clock.receiver = nil;
     }
-    [self hakiosInvalidate];
+    [self andosInvalidate];
 }
-- (CFTimeInterval)hakiosTimestamp
+- (CFTimeInterval)andosTimestamp
 {
-    HakiOSClock *clock = objc_getAssociatedObject(self, &clockKey);
-    return clock ? clock.last : [self hakiosTimestamp];
+    AndOSClock *clock = objc_getAssociatedObject(self, &clockKey);
+    return clock ? clock.last : [self andosTimestamp];
 }
-- (CFTimeInterval)hakiosTargetTimestamp
+- (CFTimeInterval)andosTargetTimestamp
 {
-    HakiOSClock *clock = objc_getAssociatedObject(self, &clockKey);
-    return clock ? clock.next : [self hakiosTargetTimestamp];
+    AndOSClock *clock = objc_getAssociatedObject(self, &clockKey);
+    return clock ? clock.next : [self andosTargetTimestamp];
 }
-- (CFTimeInterval)hakiosDuration
+- (CFTimeInterval)andosDuration
 {
-    return objc_getAssociatedObject(self, &clockKey) ? 1.0 / 60 : [self hakiosDuration];
+    return objc_getAssociatedObject(self, &clockKey) ? 1.0 / 60 : [self andosDuration];
 }
 @end
 
@@ -126,30 +126,30 @@ static void exchange(SEL original, SEL replacement)
     method_exchangeImplementations(class_getInstanceMethod(cls, original), class_getInstanceMethod(cls, replacement));
 }
 
-void HakiOSInstallDisplay(void)
+void AndOSInstallDisplay(void)
 {
     clocks = [NSHashTable weakObjectsHashTable];
     Class cls = CADisplayLink.class;
     method_exchangeImplementations(class_getClassMethod(cls, @selector(displayLinkWithTarget:selector:)),
-                                   class_getClassMethod(cls, @selector(hakiosDisplayLinkWithTarget:selector:)));
-    exchange(@selector(addToRunLoop:forMode:), @selector(hakiosAddToRunLoop:forMode:));
-    exchange(@selector(removeFromRunLoop:forMode:), @selector(hakiosRemoveFromRunLoop:forMode:));
-    exchange(@selector(invalidate), @selector(hakiosInvalidate));
-    exchange(@selector(timestamp), @selector(hakiosTimestamp));
-    exchange(@selector(targetTimestamp), @selector(hakiosTargetTimestamp));
-    exchange(@selector(duration), @selector(hakiosDuration));
+                                   class_getClassMethod(cls, @selector(andosDisplayLinkWithTarget:selector:)));
+    exchange(@selector(addToRunLoop:forMode:), @selector(andosAddToRunLoop:forMode:));
+    exchange(@selector(removeFromRunLoop:forMode:), @selector(andosRemoveFromRunLoop:forMode:));
+    exchange(@selector(invalidate), @selector(andosInvalidate));
+    exchange(@selector(timestamp), @selector(andosTimestamp));
+    exchange(@selector(targetTimestamp), @selector(andosTargetTimestamp));
+    exchange(@selector(duration), @selector(andosDuration));
 }
 
-void HakiOSDisplayActive(BOOL active)
+void AndOSDisplayActive(BOOL active)
 {
     enabled = active;
 }
 
-BOOL HakiOSDisplayRunning(void)
+BOOL AndOSDisplayRunning(void)
 {
     if (!enabled) return NO;
     @synchronized (clocks) {
-        for (HakiOSClock *clock in clocks.allObjects) {
+        for (AndOSClock *clock in clocks.allObjects) {
             if (clock.timer.valid && !clock.link.paused) return YES;
         }
     }

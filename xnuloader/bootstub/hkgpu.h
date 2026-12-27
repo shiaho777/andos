@@ -1,15 +1,15 @@
-/* virtio-hakios, the first frame (docs/native-apk.md, step 3).
+/* virtio-andos, the first frame (docs/native-apk.md, step 3).
  * Addresses sit in the HVF guest RAM, under the 64 MB window and clear of
  * the mailbox (0x80004000) and the image (0x80080000). The production ring
  * is 1 MB; this proof uses 64 KB, which is all the layout has room for. */
-#ifndef HAKIOS_HKGPU_H
-#define HAKIOS_HKGPU_H
+#ifndef ANDOS_HKGPU_H
+#define ANDOS_HKGPU_H
 
 #define HKGPU_CTRL_PA     0x80028000ULL
 #define HKGPU_RING_PA     0x80100000ULL
 #define HKGPU_RING_SIZE   65536u
 
-/* The running kernel (boot-arg virtio_hakios=1) keeps its own window outside RAM.
+/* The running kernel (boot-arg virtio_andos=1) keeps its own window outside RAM.
  * The doorbell page is not mapped in stage-2: one store there is one VM exit.
  * MiniIOMobileFramebuffer.cpp duplicates these numbers. */
 #define HKGPU_XNU_CTRL_PA 0x4f000000ULL

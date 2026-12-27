@@ -41,13 +41,13 @@ index 3757289..f13b44a 100644
 +	MTLRegion area = {sourceOrigin, sourceSize};
 +	if (!hkPVCopy(_enc, sourceTexture, sourceLevel, sourceSlice, destinationTexture,
 +	              destinationLevel, destinationSlice, 1, 1, &area, destinationOrigin)) {
-+		NSLog(@"HakiOS incompatible PVRTC texture copy");
++		NSLog(@"AndOS incompatible PVRTC texture copy");
 +		return;
 +	}
 @@ -6596,0 +6629,5 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
 +	if (!hkPVCopy(_enc, sourceTexture, sourceLevel, sourceSlice, destinationTexture,
 +	              destinationLevel, destinationSlice, levelCount, sliceCount, nullptr, MTLOrigin{})) {
-+		NSLog(@"HakiOS incompatible PVRTC texture copy");
++		NSLog(@"AndOS incompatible PVRTC texture copy");
 +		return;
 +	}
 diff --git a/guest/bundle/src/RgfxHeap.mm b/guest/bundle/src/RgfxHeap.mm
@@ -122,7 +122,7 @@ index 00961d2..68ae02d 100644
 +			return;
 +		HKPVGrid grid = [_hkPV gridForLevel:level slice:slice];
 +		if (!grid.matches(region) || (bytesPerImage && bytesPerImage < grid.bytes())) {
-+			NSLog(@"HakiOS PVRTC CPU copies require a complete mip level");
++			NSLog(@"AndOS PVRTC CPU copies require a complete mip level");
 +			return;
 +		}
 +		shape = {grid.bytes(), 1, 1};

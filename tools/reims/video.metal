@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-kernel void hakios_video(texture2d<float> image [[texture(0)]],
+kernel void andos_video(texture2d<float> image [[texture(0)]],
                          sampler border [[sampler(0)]],
                          sampler magnifyLinear [[sampler(1)]],
                          sampler magnifyNearest [[sampler(2)]],
@@ -52,7 +52,7 @@ kernel void hakios_video(texture2d<float> image [[texture(0)]],
     pixels[index + 17] = image.gather(border, at, int2(-1, -1), component::w);
 }
 
-kernel void hakios_avc(texture2d<float> image [[texture(0)]],
+kernel void andos_avc(texture2d<float> image [[texture(0)]],
                        device float4 *pixels [[buffer(0)]],
                        uint2 position [[thread_position_in_grid]])
 {
@@ -65,7 +65,7 @@ struct HkVideoArguments {
     texture2d<float> third [[id(2)]];
 };
 
-kernel void hakios_indirect(constant HkVideoArguments &args [[buffer(1)]],
+kernel void andos_indirect(constant HkVideoArguments &args [[buffer(1)]],
                             device float4 *pixels [[buffer(0)]],
                             uint2 position [[thread_position_in_grid]])
 {
@@ -115,14 +115,14 @@ static inline void mirrorGather(texture2d<float> image, device float4 *pixels, u
     pixels[index + 2] = image.gather(reflectY, across, int2(-1, 1), component::z);
 }
 
-kernel void hakios_mirror(texture2d<float> image [[texture(0)]],
+kernel void andos_mirror(texture2d<float> image [[texture(0)]],
                           device float4 *pixels [[buffer(0)]],
                           uint2 position [[thread_position_in_grid]])
 {
     mirrorGather(image, pixels, position);
 }
 
-kernel void hakios_mirror_indirect(constant HkVideoArguments &args [[buffer(1)]],
+kernel void andos_mirror_indirect(constant HkVideoArguments &args [[buffer(1)]],
                                    device float4 *pixels [[buffer(0)]],
                                    uint2 position [[thread_position_in_grid]])
 {

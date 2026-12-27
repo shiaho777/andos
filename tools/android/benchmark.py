@@ -10,8 +10,8 @@ from pathlib import Path
 from bench_metrics import cadence, cold_start, composition, gesture_frames, latency, presentation, require, resources
 
 
-PACKAGE = "com.hakios.vm"
-RUNNER = PACKAGE + ".test/com.hakios.vm.LayerReplayTest"
+PACKAGE = "com.andos.vm"
+RUNNER = PACKAGE + ".test/com.andos.vm.LayerReplayTest"
 GESTURES = {
     "home": (.78, .56, .22, .56),
     "settings": (.52, .72, .52, .32),
@@ -42,7 +42,7 @@ class Device:
         require(dimensions, f"Could not read display dimensions: {size}")
         package = self.shell(f"dumpsys package {PACKAGE} | grep -m1 versionCode")
         apk = self.shell(f"pm path {PACKAGE}").splitlines()[0].partition("package:")[2]
-        require(apk.endswith("/base.apk"), "HakiOS APK is not installed")
+        require(apk.endswith("/base.apk"), "AndOS APK is not installed")
         digest = self.shell(f"sha256sum {shlex.quote(apk)}").split()[0]
         require(re.fullmatch("[0-9a-f]{64}", digest), "Invalid APK digest")
         return {"model": self.shell("getprop ro.product.model"), "build": self.shell("getprop ro.build.fingerprint"),
@@ -55,7 +55,7 @@ dumpsys thermalservice | grep 'Thermal Status:'
 for field in scaling_cur_freq scaling_max_freq; do
     echo "$field $(cat /sys/devices/system/cpu/cpufreq/policy*/$field 2>/dev/null | sort -nr | head -1)"
 done
-for proc in com.hakios.vm libhakios_qemu.so; do
+for proc in com.andos.vm libandos_qemu.so; do
     for pid in $(pidof "$proc"); do
         echo "$proc $(dumpsys meminfo "$pid" | grep -m1 'TOTAL PSS:')"
     done
@@ -70,8 +70,8 @@ done""")
                   "battery_c": temp / 10 if temp is not None else None,
                   "charge_uah": value(r"Charge counter: (\d+)"), "voltage_mv": value(r"^\s*voltage: (\d+)"),
                   "discharging": value(r"^\s*status: (\d+)") == 3, "thermal_status": value(r"Thermal Status: (\d+)"),
-                  "app_pss_kib": value(r"com\.hakios\.vm\s+TOTAL PSS:\s+(\d+)"),
-                  "qemu_pss_kib": value(r"libhakios_qemu\.so\s+TOTAL PSS:\s+(\d+)")}
+                  "app_pss_kib": value(r"com\.andos\.vm\s+TOTAL PSS:\s+(\d+)"),
+                  "qemu_pss_kib": value(r"libandos_qemu\.so\s+TOTAL PSS:\s+(\d+)")}
         for field, key in [("cur", "max_cpu_khz"), ("max", "max_cpu_limit_khz")]:
             freq = value(rf"^scaling_{field}_freq +(\d+)")
             result[key] = freq if freq and freq >= 1000 else None
@@ -83,16 +83,16 @@ done""")
 
     def idle(self):
         require(not self.shell(f"pidof {PACKAGE} || true"),
-                "HakiOS is running. Save and close the session before starting an isolated benchmark.")
+                "AndOS is running. Save and close the session before starting an isolated benchmark.")
 
     def layer(self):
         focus = self.shell("dumpsys window | grep -m1 mCurrentFocus || true")
-        require(f" {PACKAGE}/" in focus, "HakiOS is not in the foreground")
+        require(f" {PACKAGE}/" in focus, "AndOS is not in the foreground")
         layers = self.shell("dumpsys SurfaceFlinger --list")
-        direct = set(re.findall(r"HakiOS GPU#\d+", layers))
-        egl = set(re.findall(r"SurfaceView\[[^\n]*?com\.hakios\.vm/[^\n]*?\](?:\(BLAST\))?#\d+", layers))
+        direct = set(re.findall(r"AndOS GPU#\d+", layers))
+        egl = set(re.findall(r"SurfaceView\[[^\n]*?com\.andos\.vm/[^\n]*?\](?:\(BLAST\))?#\d+", layers))
         candidates = direct or egl
-        require(len(candidates) == 1, "Expected one active HakiOS GPU or SurfaceView layer")
+        require(len(candidates) == 1, "Expected one active AndOS GPU or SurfaceView layer")
         return candidates.pop()
 
 
@@ -131,7 +131,7 @@ def live(device, destination, config, start, samples):
             "Provide --viewport LEFT TOP RIGHT BOTTOM inside the display")
     layer = device.layer()
     boots = device.shell(f"run-as {PACKAGE} grep -c systemShellDidFinishLaunching: cache/qemu/guest.log || true")
-    pid = device.shell("pidof libhakios_qemu.so || true")
+    pid = device.shell("pidof libandos_qemu.so || true")
     require(boots.isdigit() and int(boots) > 0 and pid.isdigit(), "No running debug guest found")
     query = f"dumpsys SurfaceFlinger --latency {shlex.quote(layer)}"
     since = device.shell("date +%s.%N")
@@ -145,7 +145,7 @@ def live(device, destination, config, start, samples):
         collect_gestures(device, destination, config, start, samples, layer, pid, query)
     require(device.layer() == layer, "Output layer changed during measurement")
     if scenario in ("touch", "guest-launch"):
-        log = device.shell(f"logcat -d -T {shlex.quote(since)} -v brief -s HakiOSLatency:I")
+        log = device.shell(f"logcat -d -T {shlex.quote(since)} -v brief -s AndOSLatency:I")
         (destination / "android.log").write_text(log)
         guest = device.shell(f"run-as {PACKAGE} grep 'tl: ' cache/qemu/guest.log || true", timeout=60)
         (destination / "xnu.log").write_text(guest)
@@ -157,7 +157,7 @@ def collect_gestures(device, destination, config, start, samples, layer, pid, qu
     count = 0
     with (destination / "gestures.jsonl").open("w") as stream:
         while (time.monotonic() - begin < config["seconds"] if scenario == "soak" else count < config["gestures"]):
-            require(device.layer() == layer and device.shell("pidof libhakios_qemu.so || true") == pid,
+            require(device.layer() == layer and device.shell("pidof libandos_qemu.so || true") == pid,
                     "Output layer or guest changed during measurement")
             before = device.shell(query)
             args = swipe(config["viewport"], scenario, count)

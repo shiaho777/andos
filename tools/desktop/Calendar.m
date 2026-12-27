@@ -29,7 +29,7 @@ static void drawDay(UIView<HKCalendarDay> *view, SEL selector, CGRect rect)
             [image drawInRect:view.bounds];
             static dispatch_once_t logged;
             dispatch_once(&logged, ^{
-                [[NSString stringWithFormat:@"MobileCal hakios_calendar %zux%zu\n",
+                [[NSString stringWithFormat:@"MobileCal andos_calendar %zux%zu\n",
                     CGImageGetWidth(image.CGImage), CGImageGetHeight(image.CGImage)]
                     writeToFile:@"/private/var/idroid/calendar.log" atomically:YES encoding:NSUTF8StringEncoding error:nil];
             });
@@ -41,7 +41,7 @@ static void drawDay(UIView<HKCalendarDay> *view, SEL selector, CGRect rect)
 
 __attribute__((constructor)) static void installCalendar(void)
 {
-    if (strcmp(getprogname(), "MobileCal") || !getenv("HAKIOS_INTERACTIVE_METAL")) return;
+    if (strcmp(getprogname(), "MobileCal") || !getenv("ANDOS_INTERACTIVE_METAL")) return;
     cornerRadius = dlsym(RTLD_DEFAULT, "EKUILargeTextRoundedRectCornerRadius");
     Class selection = objc_getClass("DayCircleView");
     Method method = class_getInstanceMethod(selection, @selector(drawRect:));

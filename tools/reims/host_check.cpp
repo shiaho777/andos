@@ -15,7 +15,7 @@
 #include <unistd.h>
 #include <vector>
 #include "gpu_link.h"
-#include "../../xnu/files/bsd/sys/hakios.reims.h"
+#include "../../xnu/files/bsd/sys/andos.reims.h"
 #include "wire_bytes.hpp"
 #include "avc_host.hpp"
 #include "RgfxUserClientABI.hpp"
@@ -32,7 +32,7 @@ constexpr uint32_t rgbaSwizzle = 0x05040302;
 static void require(bool ok, const char *reason)
 {
     if (!ok) {
-        fprintf(stderr, "HakiOS Metal check failed: %s\n", reason);
+        fprintf(stderr, "AndOS Metal check failed: %s\n", reason);
         exit(1);
     }
 }
@@ -249,7 +249,7 @@ static void loadPipelines(Link &link, uint64_t library, uint64_t pipeline, uint6
     require(link.answer.size() >= sizeof(RgfxComplete), "library reply");
     auto result = readValue<RgfxComplete>(link.answer.data());
     require(result.header.type == RGFX_EVT_COMPLETE && result.status == RGFX_STATUS_OK, "metallib rejected");
-    const char name[] = "hakios_check";
+    const char name[] = "andos_check";
     RgfxComputePipelineCreate create{};
     create.obj_id = pipeline;
     create.function_library_obj_id = library;
@@ -264,9 +264,9 @@ static void loadPipelines(Link &link, uint64_t library, uint64_t pipeline, uint6
     require(reflection.header.type == RGFX_EVT_PIPELINE_REFLECTION && reflection.obj_id == pipeline &&
             reflection.kind == RGFX_PIPELINE_KIND_COMPUTE && reflection.status == RGFX_PIPELINE_OK &&
             reflection.max_total_threads_per_threadgroup >= 32, "compute pipeline rejected");
-    printf("compiled hakios_check, execution width=%u\n", reflection.thread_execution_width);
+    printf("compiled andos_check, execution width=%u\n", reflection.thread_execution_width);
 
-    const char vertex[] = "hakios_vertex", fragment[] = "hakios_fragment";
+    const char vertex[] = "andos_vertex", fragment[] = "andos_fragment";
     Bytes names(vertex, vertex + sizeof(vertex) - 1);
     names.insert(names.end(), fragment, fragment + sizeof(fragment) - 1);
     RgfxRenderPipelineCreate draw{};
@@ -290,7 +290,7 @@ static void loadPipelines(Link &link, uint64_t library, uint64_t pipeline, uint6
     require(reflection.header.type == RGFX_EVT_PIPELINE_REFLECTION && reflection.obj_id == render &&
             reflection.kind == RGFX_PIPELINE_KIND_RENDER && reflection.status == RGFX_PIPELINE_OK,
             "render pipeline rejected");
-    puts("compiled hakios_vertex and hakios_fragment");
+    puts("compiled andos_vertex and andos_fragment");
 }
 
 static uint64_t postCommands(Link &link, Block &submit, Block &complete, uint64_t queue, uint64_t cb, const Bytes &ops)
@@ -665,6 +665,6 @@ int main(int argc, char **argv)
     link.method(kRgfxAccelMethodQueueDestroy, {queue});
     for (uint64_t object : {texture, render, pipeline, library, buffer})
         link.submit(RGFX_CMD_OBJECT_DESTROY, RgfxObjectDestroy{{}, object});
-    puts("HakiOS Metal: 1024 compute results, 1024 pixels and 2048 guard words verified");
+    puts("AndOS Metal: 1024 compute results, 1024 pixels and 2048 guard words verified");
     return 0;
 }

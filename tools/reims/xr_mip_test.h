@@ -23,15 +23,15 @@ static BOOL checkXRMips(id<MTLCommandQueue> queue, id<MTLLibrary> library, id<MT
         return NO;
     }
     MTLRenderPipelineDescriptor *pipeline = [MTLRenderPipelineDescriptor new];
-    pipeline.vertexFunction = [library newFunctionWithName:@"hakios_vertex"];
-    pipeline.fragmentFunction = [xr newFunctionWithName:@"hakios_paint_mip"];
+    pipeline.vertexFunction = [library newFunctionWithName:@"andos_vertex"];
+    pipeline.fragmentFunction = [xr newFunctionWithName:@"andos_paint_mip"];
     pipeline.colorAttachments[0].pixelFormat = image.pixelFormat;
-    id<MTLFunction> reader = [xr newFunctionWithName:@"hakios_sample_mip"];
+    id<MTLFunction> reader = [xr newFunctionWithName:@"andos_sample_mip"];
     if (!pipeline.fragmentFunction || !reader) return NO;
     NSError *error = nil;
     id<MTLRenderPipelineState> state = [queue.device newRenderPipelineStateWithDescriptor:pipeline error:&error];
     id<MTLComputePipelineState> kernel = [queue.device newComputePipelineStateWithFunction:reader error:&error];
-    pipeline.fragmentFunction = [xr newFunctionWithName:@"hakios_draw_mip"];
+    pipeline.fragmentFunction = [xr newFunctionWithName:@"andos_draw_mip"];
     pipeline.colorAttachments[0].pixelFormat = MTLPixelFormatR32Float;
     if (!pipeline.fragmentFunction) return NO;
     id<MTLRenderPipelineState> sample = [queue.device newRenderPipelineStateWithDescriptor:pipeline error:&error];

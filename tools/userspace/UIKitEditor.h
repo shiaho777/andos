@@ -1,8 +1,8 @@
 #import <UIKit/UIKit.h>
 
-enum { HakiOSEditCapacity = 3072 };
+enum { AndOSEditCapacity = 3072 };
 
-@interface HakiOSEditor : NSObject
+@interface AndOSEditor : NSObject
 + (instancetype)sharedEditor;
 - (void)resign;
 - (BOOL)focus:(UIView *)field;

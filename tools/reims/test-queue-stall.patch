@@ -12,7 +12,7 @@
 -            Ok(()) => {}
 +            Ok(()) => {
 +                if std::path::Path::new("hold-queue").is_file() {
-+                    eprintln!("HakiOS withheld Vulkan progress {value}");
++                    eprintln!("AndOS withheld Vulkan progress {value}");
 +                }
 +            }
              Err((_, result)) if !short_of_memory(result) => ok = Err(lost(result)),

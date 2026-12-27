@@ -22,8 +22,8 @@ from desktop_jobs import widget_jobs
 JOBS = "System/Library/LaunchDaemons"
 REGISTRY = "System/Library/Caches/idroid"
 SPRINGBOARD = "System/Library/CoreServices/SpringBoard.app/SpringBoard"
-READY = "usr/libexec/hakios-home"
-DESKTOP = "usr/libexec/hakios-desktop.dylib"
+READY = "usr/libexec/andos-home"
+DESKTOP = "usr/libexec/andos-desktop.dylib"
 LAUNCH_CONFIG = "System/Library/xpc/launchd.plist"
 DISPLAY_PREFS = "private/var/Managed Preferences/mobile/com.apple.backboardd.plist"
 REQUIRED = ("sbin/launchd.ios", SPRINGBOARD, "usr/libexec/backboardd", "usr/libexec/xpcproxy")
@@ -67,8 +67,8 @@ def jobs_from(directory, volume):
     for label in ("SpringBoard", "runningboardd", "backboardd", "notifyd", "lsd"):
         if f"com.apple.{label}.plist" not in jobs:
             raise ValueError(f"Missing launch job: {label}")
-    jobs["com.hakios.home.plist"] = plistlib.dumps({
-        "Label": "com.hakios.home", "ProgramArguments": ["/" + READY],
+    jobs["com.andos.home.plist"] = plistlib.dumps({
+        "Label": "com.andos.home", "ProgramArguments": ["/" + READY],
         "RunAtLoad": True, "UserName": "mobile", "StandardErrorPath": "/dev/console",
     }, fmt=plistlib.FMT_BINARY)
     extras = widget_jobs()
@@ -140,7 +140,7 @@ def jobs_from(directory, volume):
     if not any(name.lower() == "com.apple.commcenter.plist" or
                any(service.lower().startswith("com.apple.commcenter") for service in plistlib.loads(data).get("MachServices", {}))
                for name, data in jobs.items()):
-        env.setdefault("HAKIOS_NO_COMMCENTER", "1")
+        env.setdefault("ANDOS_NO_COMMCENTER", "1")
     services = springboard.setdefault("MachServices", {})
     if services.get("com.apple.usernotifications.usernotificationservice"):
         services.setdefault("com.apple.usernotificationsserver.DefaultDataProviderFactory", True)
@@ -239,7 +239,7 @@ def native_services(jobs, services, bridges):
                 job.pop(key, None)
         jobs[name] = plistlib.dumps(job, fmt=plistlib.FMT_BINARY)
     for label, program, user in (("dev.idroid.location", "idroid-location", "root"),
-                                 ("com.hakios.weatherkit", "hakios-weather", "mobile")):
+                                 ("com.andos.weatherkit", "andos-weather", "mobile")):
         path = f"usr/libexec/{program}"
         files[path] = (bridges / program).read_bytes()
         job = {"Label": label, "ProgramArguments": ["/" + path], "UserName": user, "RunAtLoad": True,
@@ -250,7 +250,7 @@ def native_services(jobs, services, bridges):
         else:
             job.pop("RunAtLoad")
             job["Sockets"] = {"Forecast": {"SockType": "stream", "SockPathMode": 0o600,
-                                           "SockPathName": "/private/var/run/hakios-weather.sock"}}
+                                           "SockPathName": "/private/var/run/andos-weather.sock"}}
             job["ThrottleInterval"] = 2
         jobs[label + ".plist"] = plistlib.dumps(job, fmt=plistlib.FMT_BINARY)
     return files
@@ -339,12 +339,12 @@ def stage(volume, index, jobs, registry, output, services):
         write_jobs(archive, jobs, service_cache(volume), services)
         display["BKHideAppleLogoOnLaunch"] = True
         write_file(archive, DISPLAY_PREFS, plistlib.dumps(display, fmt=plistlib.FMT_BINARY))
-        write_file(archive, ".hakios16", b"20F66\n")
+        write_file(archive, ".andos16", b"20F66\n")
         archive.addfile(member(REGISTRY, tarfile.DIRTYPE, 0o755))
         for name in ("registry.bin", "registry.version", "DeviceTree"):
             write_file(archive, f"{REGISTRY}/{name}", (registry / name).read_bytes())
         identity = ("machine=iPhone10,3\nboard=D22AP\ntarget_type=D22\nos_version=16.5\nos_build=20F66\n"
-                    "kern_version=Darwin Kernel Version 22.5.0: HakiOS xnu-8796.121.2/RELEASE_ARM64_T8015\n"
+                    "kern_version=Darwin Kernel Version 22.5.0: AndOS xnu-8796.121.2/RELEASE_ARM64_T8015\n"
                     "panel_width=1125\npanel_height=2436\npanel_ppi=458\n")
         write_file(archive, f"{REGISTRY}/identity", identity.encode())
         for path, target in links.items():

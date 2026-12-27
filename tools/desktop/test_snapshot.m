@@ -125,7 +125,7 @@ int main(int argc, char **argv)
         if ((!cacheEnabled && argc != 4) || atoi(argv[3]) < (cacheEnabled ? 2 : 1) || atoi(argv[3]) > 3600) return 1;
         slots = atoi(argv[3]) * 60;
         NSError *error = nil;
-        pipeline = desktopPipeline(@"hakios_card_content", MTLPixelFormatBGRA8Unorm, &error);
+        pipeline = desktopPipeline(@"andos_card_content", MTLPixelFormatBGRA8Unorm, &error);
         queue = [pipeline.device newCommandQueue];
         images[0] = load(argv[1]);
         images[1] = load(argv[2]);

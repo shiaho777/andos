@@ -49,8 +49,8 @@ int main() {
   perf.policies = [] { return std::vector<GpuPolicy>{}; };
   perf.allowed = [] { return cores; };
   perf.set_nice = [](int32_t, int value) { priorities.push_back(value); return 0; };
-  setenv("HAKIOS_BALANCE_WORKERS", "compact", 1);
-  setenv("HAKIOS_SUBMIT_PRIORITY", "frame", 1);
+  setenv("ANDOS_BALANCE_WORKERS", "compact", 1);
+  setenv("ANDOS_SUBMIT_PRIORITY", "frame", 1);
   GpuPerf placement(quiet, perf);
   assert(placement.place_thread(1, "m2v-submit"));
   assert(placement.place_thread(2, "rvg-lane-0x1000"));
@@ -63,8 +63,8 @@ int main() {
   assert((priorities == std::vector<int>{-9, -6, -8, -6, -8, -6, -8}));
   cores.pop_back();
   priorities.clear();
-  setenv("HAKIOS_BALANCE_WORKERS", "switch", 1);
-  setenv("HAKIOS_SUBMIT_PRIORITY", "1", 1);
+  setenv("ANDOS_BALANCE_WORKERS", "switch", 1);
+  setenv("ANDOS_SUBMIT_PRIORITY", "1", 1);
   GpuPerf switching(quiet, perf);
   assert(switching.place_thread(1, "m2v-submit"));
   assert(switching.place_thread(2, "rvg-refresh"));
@@ -73,7 +73,7 @@ int main() {
   assert(switching.place_thread(5, "gpu-client-1"));
   assert((priorities == std::vector<int>{-10, -6, -8, -6, -4}));
   priorities.clear();
-  setenv("HAKIOS_BALANCE_WORKERS", "display", 1);
+  setenv("ANDOS_BALANCE_WORKERS", "display", 1);
   GpuPerf display(quiet, perf);
   assert(display.place_thread(1, "m2v-submit"));
   assert(display.place_thread(2, "rvg-lane-2"));
@@ -86,8 +86,8 @@ int main() {
   assert(display.place_thread(2, "rvg-lane-2"));
   assert((priorities == std::vector<int>{-10, -7, -7, -8, -7, -8, -4, -8}));
   cores.pop_back();
-  unsetenv("HAKIOS_BALANCE_WORKERS");
-  unsetenv("HAKIOS_SUBMIT_PRIORITY");
+  unsetenv("ANDOS_BALANCE_WORKERS");
+  unsetenv("ANDOS_SUBMIT_PRIORITY");
   constexpr int64_t period = 16666667;
   constexpr int64_t start = 1000000000;
   assert(display_defer_copy(start, start - 980000000, start, period));

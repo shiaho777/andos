@@ -14,7 +14,7 @@ static void record(NSString *message)
 static void prepareForecast(void)
 {
     NSError *error = nil;
-    pipeline = desktopPipeline(@"hakios_forecast", MTLPixelFormatBGRA8Unorm, &error);
+    pipeline = desktopPipeline(@"andos_forecast", MTLPixelFormatBGRA8Unorm, &error);
     id<MTLDevice> device = pipeline.device;
     if (pipeline) queue = [device newCommandQueue];
     if (!queue) record([NSString stringWithFormat:@"forecast pipeline unavailable %@\n", error]);
@@ -37,7 +37,7 @@ static void render(CGSize size, CGFloat scale, vector_float4 top, vector_float4 
     if (!desktopSurface(queue, pipeline, w, h, uniforms, sizeof(uniforms), ^(id contents, uint32_t identifier, NSError *error) {
         if (!contents) record([NSString stringWithFormat:@"forecast command failed %@\n", error]);
         else if (publish(contents))
-            record([NSString stringWithFormat:@"%s hakios_forecast %zux%zu surface=%u\n",
+            record([NSString stringWithFormat:@"%s andos_forecast %zux%zu surface=%u\n",
                     getprogname(), w, h, identifier]);
     })) record(@"forecast texture unavailable\n");
 }
@@ -50,7 +50,7 @@ void drawForecast(CGSize size, CGFloat scale, UIColor *top, UIColor *bottom, CGF
     static dispatch_once_t once;
     static dispatch_queue_t worker;
     dispatch_once(&once, ^{
-        worker = dispatch_queue_create("com.hakios.forecast", DISPATCH_QUEUE_SERIAL);
+        worker = dispatch_queue_create("com.andos.forecast", DISPATCH_QUEUE_SERIAL);
         dispatch_async(worker, ^{ @autoreleasepool { prepareForecast(); } });
     });
     vector_float4 start = color(top), end = color(bottom);

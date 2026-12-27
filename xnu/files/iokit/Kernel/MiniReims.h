@@ -1,5 +1,5 @@
 #pragma once
-#include "../../bsd/sys/hakios.reims.h"
+#include "../../bsd/sys/andos.reims.h"
 #include <mach/mach_vm.h>
 #include <kern/task.h>
 #include <vm/vm_map.h>
@@ -127,7 +127,7 @@ IOAcceleratorES::connectReims()
 	control = box;
 	setProperty("MetalPluginName", "reims-graphics");
 	setProperty("MetalPluginClassName", "RgfxMetalDevice");
-	setProperty("HakiOSReimsControl", kOSBooleanTrue);
+	setProperty("AndOSReimsControl", kOSBooleanTrue);
 }
 
 void

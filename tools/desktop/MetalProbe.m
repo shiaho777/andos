@@ -21,7 +21,7 @@ static BOOL finish(id<MTLCommandBuffer> command)
 static BOOL compute(id<MTLDevice> device, id<MTLCommandQueue> queue, id<MTLLibrary> library)
 {
     NSError *error = nil;
-    id<MTLFunction> function = [library newFunctionWithName:@"hakios_check"];
+    id<MTLFunction> function = [library newFunctionWithName:@"andos_check"];
     if (!function) return NO;
     id<MTLComputePipelineState> state = [device newComputePipelineStateWithFunction:function error:&error];
     if (!state) {
@@ -89,8 +89,8 @@ static BOOL draw(id<MTLDevice> device, id<MTLCommandQueue> queue, id<MTLLibrary>
 {
     if (!target) return NO;
     MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-    desc.vertexFunction = [library newFunctionWithName:@"hakios_vertex"];
-    desc.fragmentFunction = [library newFunctionWithName:@"hakios_fragment"];
+    desc.vertexFunction = [library newFunctionWithName:@"andos_vertex"];
+    desc.fragmentFunction = [library newFunctionWithName:@"andos_fragment"];
     desc.colorAttachments[0].pixelFormat = target.pixelFormat;
     NSError *error = nil;
     id<MTLRenderPipelineState> state = [device newRenderPipelineStateWithDescriptor:desc error:&error];
@@ -187,7 +187,7 @@ int main(int argc, char **argv, char **env)
         puts("metal16 PASS 1 discovery");
         if (level == 1) return 0;
         NSError *error = nil;
-        NSURL *url = [NSURL fileURLWithPath:@"/usr/libexec/hakios-check.metallib"];
+        NSURL *url = [NSURL fileURLWithPath:@"/usr/libexec/andos-check.metallib"];
         id<MTLLibrary> library = [device newLibraryWithURL:url error:&error];
         id<MTLCommandQueue> queue = [device newCommandQueue];
         if (!library || !queue) {

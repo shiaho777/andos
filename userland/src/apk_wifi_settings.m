@@ -1,6 +1,6 @@
 #import <UIKit/UIKit.h>
 #include <sys/sysctl.h>
-#include "hakios.apkgpu.h"
+#include "andos.apkgpu.h"
 
 @interface PSViewController : UIViewController
 @end
@@ -36,8 +36,8 @@
 {
     uint32_t state = 0;
     size_t size = sizeof(state);
-    if (sysctlbyname("kern.hakios_android_wifi", &state, &size, NULL, 0) ||
-        size != sizeof(state) || (state & HAKIOS_APK_WIFI_TAG_MASK) != HAKIOS_APK_WIFI_TAG) state = 0;
+    if (sysctlbyname("kern.andos_android_wifi", &state, &size, NULL, 0) ||
+        size != sizeof(state) || (state & ANDOS_APK_WIFI_TAG_MASK) != ANDOS_APK_WIFI_TAG) state = 0;
     if (_state != state) {
         _state = state;
         [_table reloadData];
@@ -108,7 +108,7 @@
 {
     [table deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.row != 2 || !_state) return;
-    uint32_t action = HAKIOS_APK_WIFI_MANAGE;
-    if (sysctlbyname("kern.hakios_android_wifi", NULL, NULL, &action, sizeof(action))) [self refresh];
+    uint32_t action = ANDOS_APK_WIFI_MANAGE;
+    if (sysctlbyname("kern.andos_android_wifi", NULL, NULL, &action, sizeof(action))) [self refresh];
 }
 @end

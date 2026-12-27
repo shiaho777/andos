@@ -67,7 +67,7 @@ diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.
 +fn android_writer_hints() -> bool {
 +    enum Mode { Off, Startup, Always }
 +    static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
-+    match MODE.get_or_init(|| match std::env::var("HAKIOS_WRITER_HINTS").as_deref() {
++    match MODE.get_or_init(|| match std::env::var("ANDOS_WRITER_HINTS").as_deref() {
 +        Ok("1") => Mode::Always,
 +        Ok("startup") => Mode::Startup,
 +        _ => Mode::Off,
@@ -81,7 +81,7 @@ diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.
 +#[cfg(target_os = "android")]
 +fn android_window_trace() -> bool {
 +    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *TRACE.get_or_init(|| std::env::var("HAKIOS_TRACE_WINDOW").as_deref() == Ok("1"))
++    *TRACE.get_or_init(|| std::env::var("ANDOS_TRACE_WINDOW").as_deref() == Ok("1"))
  }
  
  #[cfg(target_os = "android")]
@@ -260,7 +260,7 @@ diff --git a/crates/reims-vgpu/src/graphics/rt_window.rs b/crates/reims-vgpu/src
 -                presents.on_window_submission(command_buffer.rt()).ok()?;
 +                let flush_window = presents.hold.as_ref().is_some_and(|hold| hold.queued) && {
 +                    static SEND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+                    *SEND.get_or_init(|| std::env::var("HAKIOS_WINDOW_SEND").as_deref() == Ok("1"))
++                    *SEND.get_or_init(|| std::env::var("ANDOS_WINDOW_SEND").as_deref() == Ok("1"))
 +                };
 +                #[cfg(target_os = "android")]
 +                presents.on_window_submission(command_buffer.rt(), [begin, acquired, stamp()]).ok()?;
@@ -370,7 +370,7 @@ diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs b/crates/reim
 +                    #[cfg(target_os = "android")]
 +                    {
 +                        static PREPARE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-+                        if let Some(timeout) = *PREPARE.get_or_init(|| match std::env::var("HAKIOS_PREPARE_DRAWABLE").as_deref() {
++                        if let Some(timeout) = *PREPARE.get_or_init(|| match std::env::var("ANDOS_PREPARE_DRAWABLE").as_deref() {
 +                            Ok("poll") => Some(0),
 +                            Ok("1") => Some(1_000_000),
 +                            _ => None,
@@ -429,7 +429,7 @@ diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs b/crates/reim
 +        #[cfg(target_os = "android")]
 +        if !self.stale && !self.device_lost() && self.held.is_none() && self.pending.is_none() {
 +            static AHEAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+            if *AHEAD.get_or_init(|| std::env::var("HAKIOS_ACQUIRE_AHEAD").as_deref() == Ok("1")) {
++            if *AHEAD.get_or_init(|| std::env::var("ANDOS_ACQUIRE_AHEAD").as_deref() == Ok("1")) {
 +                match self.take_next(true) {
 +                    Acquired::Lost => return false,
 +                    Acquired::Failed => self.stale = true,

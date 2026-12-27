@@ -2,7 +2,7 @@
 #import <Metal/Metal.h>
 #import "luma_frames.h"
 
-#define LUMA_SERVICE @"com.hakios.luma-renderer"
+#define LUMA_SERVICE @"com.andos.luma-renderer"
 
 @protocol LumaRenderer
 - (void)prepare:(void (^)(MTLSharedTextureHandle *, MTLSharedEventHandle *))reply;

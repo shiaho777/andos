@@ -9,7 +9,7 @@ def sample(start, end, pixels):
 
 
 def replay(*messages):
-    return "\n".join("12-02 12:00:00.000  12  15 I HakiOSReplay: " + message for message in messages)
+    return "\n".join("12-02 12:00:00.000  12  15 I AndOSReplay: " + message for message in messages)
 
 
 class ReconnectPixelsTest(unittest.TestCase):
@@ -34,7 +34,7 @@ class ReconnectPixelsTest(unittest.TestCase):
 
     def test_query_belongs_to_frame(self):
         for events in (self.events.replace("isolated_frame 9002", "isolated_frame 9004"),
-                       self.events.replace("15 I HakiOSReplay: surface_query", "17 I HakiOSReplay: surface_query"),
+                       self.events.replace("15 I AndOSReplay: surface_query", "17 I AndOSReplay: surface_query"),
                        self.events + "\n" + self.events, self.events.replace("150 160", "150 120")):
             with self.subTest(events=events), self.assertRaises(ValueError):
                 measure([sample(80, 90, OLD), sample(115, 124, NEW)], events)

@@ -8,7 +8,7 @@ struct Forecast {
     float4 rows;
 };
 
-fragment float4 hakios_forecast(float4 position [[position]], constant Forecast &f [[buffer(0)]])
+fragment float4 andos_forecast(float4 position [[position]], constant Forecast &f [[buffer(0)]])
 {
     float2 p = position.xy * f.layout.xy;
     float3 sky = mix(f.top.rgb, f.bottom.rgb, p.y / f.layout.w);
@@ -40,17 +40,17 @@ static float4 marker(float4 position, constant float4 *values)
     return values[0] * coverage;
 }
 
-fragment float4 hakios_calendar(float4 position [[position]], constant float4 *values [[buffer(0)]])
+fragment float4 andos_calendar(float4 position [[position]], constant float4 *values [[buffer(0)]])
 {
     return marker(position, values);
 }
 
-fragment float4 hakios_page_indicator(float4 position [[position]], constant float4 *values [[buffer(0)]])
+fragment float4 andos_page_indicator(float4 position [[position]], constant float4 *values [[buffer(0)]])
 {
     return marker(position, values);
 }
 
-fragment float4 hakios_stopwatch(float4 position [[position]], constant float4 *params [[buffer(0)]])
+fragment float4 andos_stopwatch(float4 position [[position]], constant float4 *params [[buffer(0)]])
 {
     float2 p = position.xy - params[1].xy;
     float edge = max(abs(p.x) - params[1].z * 0.5f, p.y - params[1].w);
@@ -87,17 +87,17 @@ static float4 cardShadow(float2 position, float4 params)
     return float4(0.0f, 0.0f, 0.0f, saturate(sum * step * 0.39894228f));
 }
 
-fragment float4 hakios_card_shadow(float4 position [[position]], constant float4 &params [[buffer(0)]])
+fragment float4 andos_card_shadow(float4 position [[position]], constant float4 &params [[buffer(0)]])
 {
     return cardShadow(position.xy, params);
 }
 
-fragment float4 hakios_card_motion(float4 position [[position]], constant float4 *params [[buffer(0)]])
+fragment float4 andos_card_motion(float4 position [[position]], constant float4 *params [[buffer(0)]])
 {
     return cardShadow(position.xy - params[1].xy, params[0]);
 }
 
-fragment float4 hakios_card_content(float4 position [[position]], texture2d<float> card [[texture(0)]],
+fragment float4 andos_card_content(float4 position [[position]], texture2d<float> card [[texture(0)]],
                                     constant float4 &transform [[buffer(0)]])
 {
     constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);

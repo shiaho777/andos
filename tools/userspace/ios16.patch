@@ -14,7 +14,7 @@ index 4b0dd42..7bc3bdf 100644
 @@ -1382,3 +1382,3 @@ void load() {
    if (fd < 0) {
 -    logf("ikernel: no IOKit registry at %s", hp);
-+    logf("ikernel: using the HakiOS IOSurface registry");
++    logf("ikernel: using the AndOS IOSurface registry");
      g_nodes.emplace_back();
 @@ -1387,2 +1387,12 @@ void load() {
      g_nodes[0].planes = 3;

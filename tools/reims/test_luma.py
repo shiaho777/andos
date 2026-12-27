@@ -11,10 +11,10 @@ class LumaTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.out = Path(directory.name)
         self.panel = self.out / "springboard.ppm"
-        self.guest = """reims: luma installed org.hakios.luma
+        self.guest = """reims: luma installed org.andos.luma
 reims: luma open requested
-UIKitApplication:org.hakios.luma[0] Successfully spawned Luma[76]
-<sceneID:org.hakios.luma-default> background -> foreground
+UIKitApplication:org.andos.luma[0] Successfully spawned Luma[76]
+<sceneID:org.andos.luma-default> background -> foreground
 MiniIOSurface: Luma[76] created surface 49: 670x730 'BGRA'
 MiniIOMobileFramebuffer: swap #13: surfaces in layers 0x3 now visible: 49 50 0 0
 reims: luma rendered
@@ -40,7 +40,7 @@ reims: luma rendered
         with self.assertRaises(RuntimeError):
             verify_luma(self.out, self.guest + "userabort: Luma[76]")
         with self.assertRaises(RuntimeError):
-            verify_luma(self.out, self.guest + "<sceneID:org.hakios.luma-default> foreground -> background")
+            verify_luma(self.out, self.guest + "<sceneID:org.andos.luma-default> foreground -> background")
         with self.assertRaises(RuntimeError):
             verify_luma(self.out, self.guest.replace("49 50", "49 49"))
         lines = self.guest.splitlines()
@@ -91,7 +91,7 @@ reims: luma rendered
                          for i, scene in enumerate((0, 2, 1, 0, 2, 1)))
         guest = self.guest.replace("reims: luma rendered", f"""reims: renderer pid=77 client=76
 Successfully spawned luma-service[77] because ipc (mach)
-{frames}(user/501/com.hakios.luma-renderer [77]) <Notice>: exited due to exit(0)
+{frames}(user/501/com.andos.luma-renderer [77]) <Notice>: exited due to exit(0)
 reims: luma rendered""")
         commands = []
         for seq in range(1, 7):

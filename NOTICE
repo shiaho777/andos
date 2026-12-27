@@ -1,4 +1,4 @@
-Third-party components in or used by HakiOS
+Third-party components in or used by AndOS
 
 In the repository:
 
@@ -24,7 +24,7 @@ In the repository:
   such drivers for other phones. They are needed only to rebuild the UEFI image; they can be removed and
   extracted by each user from their own phone's firmware with UEFIReader.
 
-- the FocalTech touch firmware, xnu/files/bsd/dev/hakios.focaltech_fw.h: the touch vendor's;
+- the FocalTech touch firmware, xnu/files/bsd/dev/andos.focaltech_fw.h: the touch vendor's;
   generated from a device blob, redistribution terms to verify.
 
 - the Wi-Fi driver: Linux's ath11k (BSD-3-Clause-Clear) and FreeBSD's LinuxKPI headers (BSD-2-Clause) are

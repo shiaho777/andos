@@ -60,7 +60,7 @@ static BOOL checkAvcVT(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     BOOL ok = avcSession(&frames, format, slice) && avcHandlers(format, slice);
     CFRelease(format);
     id<MTLComputePipelineState> pipeline = [queue.device newComputePipelineStateWithFunction:
-        [library newFunctionWithName:@"hakios_avc"] error:NULL];
+        [library newFunctionWithName:@"andos_avc"] error:NULL];
     id<MTLBuffer> buffer = [queue.device newBufferWithLength:AvcWidth * AvcHeight * 4 * sizeof(float)
                                                     options:MTLResourceStorageModeShared];
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:500

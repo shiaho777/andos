@@ -63,9 +63,9 @@ static void build(UIView<HKHand> *view, HKHandTexture *texture, vector_float4 co
     static id<MTLCommandQueue> queue;
     static id<MTLRenderPipelineState> pipeline;
     dispatch_once(&once, ^{
-        worker = dispatch_queue_create("com.hakios.stopwatch", DISPATCH_QUEUE_SERIAL);
+        worker = dispatch_queue_create("com.andos.stopwatch", DISPATCH_QUEUE_SERIAL);
         dispatch_async(worker, ^{
-            pipeline = desktopPipeline(@"hakios_stopwatch", MTLPixelFormatBGRA8Unorm, NULL);
+            pipeline = desktopPipeline(@"andos_stopwatch", MTLPixelFormatBGRA8Unorm, NULL);
             queue = [pipeline.device newCommandQueue];
         });
     });
@@ -118,7 +118,7 @@ static BOOL installHand(UIView<HKHand> *view)
         texture.layer = layer;
         static dispatch_once_t logged;
         dispatch_once(&logged, ^{
-            [[NSString stringWithFormat:@"MobileTimer hakios_stopwatch %zux%zu\n",
+            [[NSString stringWithFormat:@"MobileTimer andos_stopwatch %zux%zu\n",
                 CGImageGetWidth(texture.image.CGImage), CGImageGetHeight(texture.image.CGImage)]
                 writeToFile:@"/private/var/idroid/stopwatch.log" atomically:YES encoding:NSUTF8StringEncoding error:nil];
         });
@@ -138,7 +138,7 @@ static void renderHand(UIView<HKHand> *view, SEL selector, CGRect rect)
 
 __attribute__((constructor)) static void installStopwatch(void)
 {
-    if (strcmp(getprogname(), "MobileTimer") || !getenv("HAKIOS_INTERACTIVE_METAL")) return;
+    if (strcmp(getprogname(), "MobileTimer") || !getenv("ANDOS_INTERACTIVE_METAL")) return;
     Class hand = objc_getClass("MTAAnalogStopwatchHandView");
     if (![hand isSubclassOfClass:UIView.class]) return;
     SEL selectors[] = {@selector(angle), @selector(width), @selector(anchorStyle), @selector(color), @selector(hasTail)};

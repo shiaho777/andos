@@ -7,7 +7,7 @@ int checkDefaults(NSString *request)
     NSString *step = parts.firstObject;
     NSString *token = parts.lastObject;
     NSString *domain = NSBundle.mainBundle.bundleIdentifier;
-    NSString *suite = @"org.hakios.atlas.routes";
+    NSString *suite = @"org.andos.atlas.routes";
     NSUserDefaults *app = NSUserDefaults.standardUserDefaults;
     NSUserDefaults *routes = [[NSUserDefaults alloc] initWithSuiteName:suite];
     NSDictionary *route = @{@"stops": @[@"江湾", @"竹林"], @"meters": @4150,

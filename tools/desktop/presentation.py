@@ -237,9 +237,9 @@ def board_draws(pid, prior, trace, publication):
         for line in re.findall(rf"^gpu-host: cb {pid} SpringBoard: seq \d+ .* ran .*", log, re.M):
             for size, commands, count in re.findall(r"R(\d+x\d+)/(.*?):(\d+)d\b", line):
                 if int(count):
-                    for shader in set(re.findall(r"\{(hakios_\w+)\}", commands)):
-                        if shader == "hakios_card_content":
-                            source = re.search(r"\{hakios_card_content\} t0=#[\da-fA-F]+:(\d+)x(\d+)/f80", commands)
+                    for shader in set(re.findall(r"\{(andos_\w+)\}", commands)):
+                        if shader == "andos_card_content":
+                            source = re.search(r"\{andos_card_content\} t0=#[\da-fA-F]+:(\d+)x(\d+)/f80", commands)
                             if not source or min(map(int, source.groups())) < 150 or min(map(int, size.split("x"))) < 1:
                                 continue
                         draws[f"{shader}/{size}"] += 1
@@ -248,14 +248,14 @@ def board_draws(pid, prior, trace, publication):
     before, current = completed(prior), completed(trace)
     result = dict(previous=dict(before), captured=dict(current))
     textures = re.findall(rf"^gpu-host: cb {pid} SpringBoard: seq (\d+) .* ran .*? #([\da-fA-F]+)/f80iR\d+x\d+/-S "
-                          r"\{hakios_card_content\} t0=#([\da-fA-F]+):\d+x\d+/f80p:[1-9]\d*d\b", trace, re.M)
+                          r"\{andos_card_content\} t0=#([\da-fA-F]+):\d+x\d+/f80p:[1-9]\d*d\b", trace, re.M)
     if textures:
         result["content_textures"] = dict(records=len(textures), commands=len({item[0] for item in textures}),
                                           outputs=len({item[1] for item in textures}),
                                           inputs=len({item[2] for item in textures}))
-    card = re.fullmatch(r"SpringBoard hakios_card_shadow ([1-9]\d*)x([1-9]\d*) surface=([1-9]\d*)", publication.strip())
+    card = re.fullmatch(r"SpringBoard andos_card_shadow ([1-9]\d*)x([1-9]\d*) surface=([1-9]\d*)", publication.strip())
     if card and card[1] == card[2]:
-        key = f"hakios_card_shadow/{card[1]}x{card[2]}"
+        key = f"andos_card_shadow/{card[1]}x{card[2]}"
         result["card"] = dict(side=int(card[1]), surface=int(card[3]), completed=before[key] + current[key],
                               new=current[key])
     return result
@@ -278,7 +278,7 @@ def card_motion(readings, draws):
             deltas.append(delta)
         previous = current
     completed = sum(count for name, count in draws.get("captured", {}).items()
-                    if name.startswith("hakios_card_motion/"))
+                    if name.startswith("andos_card_motion/"))
     published = sum(row["published"] for row in deltas if row)
     missing = [i for i, row in enumerate(deltas, 1) if not row or row["published"] < 2]
     return dict(per_swipe=deltas, completed=completed, published=published, insufficient=missing,
@@ -312,7 +312,7 @@ def card_content(readings, draws):
             rows.append(row)
         previous = current
     completed = sum(count for key, count in draws.get("captured", {}).items()
-                    if key.startswith("hakios_card_content/"))
+                    if key.startswith("andos_card_content/"))
     published = sum(row["published"] for row in rows if row)
     missing = [i for i, row in enumerate(rows, 1) if not row or row["errors"] or row["published"] < 2]
     totals = {key: sum(row[key] for row in rows if row and key in row)
@@ -1013,7 +1013,7 @@ def switch_control(adb, enabled):
         return
     prefix = [*adb, "shell"]
     def command(script):
-        return shlex.join(["run-as", "com.hakios.desktop", "sh", "-ec",
+        return shlex.join(["run-as", "com.andos.desktop", "sh", "-ec",
                            "cd files/root/private/var/idroid; " + script])
 
     original = read_adb(adb, "shell", command("cat switch-mode")).strip()
@@ -1059,7 +1059,7 @@ def scheduling_trace(adb, output, load, timeout, cap):
     if not cap:
         yield
         return
-    path = f"/data/misc/perfetto-traces/hakios-{uuid.uuid4().hex}.pftrace"
+    path = f"/data/misc/perfetto-traces/andos-{uuid.uuid4().hex}.pftrace"
     config = trace_config(timeout, cap)
     (output / "switches.pbtxt").write_text(config)
     pid = subprocess.check_output([*adb, "shell", "-T", "perfetto", "--background-wait", "--txt",
@@ -1098,7 +1098,7 @@ def save_log_ranges(adb, output, load, offsets):
         path = "files/" + name
         target = output / ("partial-" + name)
         start = base + (target.stat().st_size if target.exists() else 0)
-        size = int(subprocess.check_output([*adb, "exec-out", "run-as", "com.hakios.desktop",
+        size = int(subprocess.check_output([*adb, "exec-out", "run-as", "com.andos.desktop",
                                             "stat", "-c", "%s", path], timeout=5))
         if size < start:
             raise ValueError(f"Device log truncated: {name}")
@@ -1108,7 +1108,7 @@ def save_log_ranges(adb, output, load, offsets):
         if size > start:
             cmd = f"tail -c +{start+1} {path} | head -c {size-start}"
             data = subprocess.check_output([*adb, "shell", "-T", shlex.join(
-                ["run-as", "com.hakios.desktop", "sh", "-c", cmd])], timeout=20)
+                ["run-as", "com.andos.desktop", "sh", "-c", cmd])], timeout=20)
             if len(data) != size - start:
                 raise ValueError(f"Short device log read: {name}")
             with target.open("ab") as stream:
@@ -1146,7 +1146,7 @@ def measure(serial, count, output, settle=2, workers=0, limit=None, verify=False
         (output / name).write_bytes(read_adb(adb, "exec-out", "screencap", "-p"))
 
     def private(command):
-        return shell("run-as", "com.hakios.desktop", "sh", "-ec", command).strip()
+        return shell("run-as", "com.andos.desktop", "sh", "-ec", command).strip()
 
     def board_pid():
         return int(springboard_maps(private).split("/")[2])
@@ -1190,7 +1190,7 @@ def measure(serial, count, output, settle=2, workers=0, limit=None, verify=False
         raise SystemExit(reason)
     screenshot("start.png")
     try:
-        offset = int(shell("run-as", "com.hakios.desktop", "stat", "-c", "%s", "files/gpu-host.log"))
+        offset = int(shell("run-as", "com.andos.desktop", "stat", "-c", "%s", "files/gpu-host.log"))
     except (subprocess.CalledProcessError, ValueError):
         offset = None
     samples = []
@@ -1279,7 +1279,7 @@ def measure(serial, count, output, settle=2, workers=0, limit=None, verify=False
         result["surface_releases"] = surface_releases(releases)
         result["switch_inputs"] = switch_inputs(releases, samples)
         result["input_second"] = input_second(samples, result["switch_inputs"], settle)
-        startup = read_adb(adb, "exec-out", "run-as", "com.hakios.desktop",
+        startup = read_adb(adb, "exec-out", "run-as", "com.andos.desktop",
                            "head", "-c", "524288", "files/gpu-host.log")
         result["startup_copy"] = startup_copy(startup.decode(errors="replace"))
     if offset is None:
@@ -1291,7 +1291,7 @@ def measure(serial, count, output, settle=2, workers=0, limit=None, verify=False
         trace = (output / "frames.log").read_text(errors="replace")
         (output / "partial-ikernel.log").unlink(missing_ok=True)
     else:
-        trace = shell("run-as", "com.hakios.desktop", "tail", "-c", f"+{offset+1}", "files/gpu-host.log")
+        trace = shell("run-as", "com.andos.desktop", "tail", "-c", f"+{offset+1}", "files/gpu-host.log")
         (output / "frames.log").write_text(trace)
     if "gpu-host: frame: op=present " in trace:
         result.update(compare_fences(samples, trace))

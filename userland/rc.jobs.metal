@@ -1,4 +1,4 @@
-# Commands run by the launchd job com.hakios.demo (see com.hakios.demo.plist).
+# Commands run by the launchd job com.andos.demo (see com.andos.demo.plist).
 # What iOS here believes about Metal (RC_JOBS=rc.jobs.metal, a run of half a minute): the services Metal
 # looks for and does not find, the GPU the registry does have under another name, whether a plug-in bundle
 # of this image would load at all, the nil a program gets, what MobileGestalt still says about graphics,

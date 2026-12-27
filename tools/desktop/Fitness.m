@@ -177,7 +177,7 @@ static void checkWindow(UIWindowScene *scene)
 
 __attribute__((constructor)) static void installFitness(void)
 {
-    if (strcmp(getprogname(), "Fitness") || !getenv("HAKIOS_INTERACTIVE_METAL")) return;
+    if (strcmp(getprogname(), "Fitness") || !getenv("ANDOS_INTERACTIVE_METAL")) return;
     report(@"waiting for scene");
     [NSNotificationCenter.defaultCenter addObserverForName:UISceneWillConnectNotification object:nil
         queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {

@@ -50,7 +50,7 @@ def build_fixture(output, sdk, name, *, renderer_library=None, step_luma=False, 
         bundle = Path(work) / f"Payload/{name}.app"
         bundle.mkdir(parents=True)
         info = dict(CFBundleDisplayName=name, CFBundleExecutable=name,
-                    CFBundleIdentifier=f"org.hakios.{name.lower()}", CFBundleName=name,
+                    CFBundleIdentifier=f"org.andos.{name.lower()}", CFBundleName=name,
                     CFBundlePackageType="APPL", CFBundleShortVersionString="2.1",
                     CFBundleSupportedPlatforms=["iPhoneOS"], CFBundleVersion="3",
                     LSRequiresIPhoneOS=True, MinimumOSVersion="16.0", UIDeviceFamily=[1], UILaunchScreen={})
@@ -102,7 +102,7 @@ def build_orbit(output, sdk):
 def main():
     here = Path(__file__).resolve().parent
     theos = Path(os.environ.get("THEOS", here.parents[2] / "xnu-deps/theos-mac"))
-    parser = argparse.ArgumentParser(description="Build a HakiOS test IPA on macOS.")
+    parser = argparse.ArgumentParser(description="Build a AndOS test IPA on macOS.")
     parser.add_argument("output", type=Path)
     parser.add_argument("--sdk", type=Path, default=theos / "sdks/iPhoneOS16.5.sdk")
     parser.add_argument("--app", choices=("Orbit", "Pulse", "Swatch", "Postcard", "Prism", "Luma"), default="Orbit")

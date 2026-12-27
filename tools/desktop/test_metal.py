@@ -19,12 +19,12 @@ from presentation import (acceptance, board_draws, board_notifications, card_con
 
 class ForecastTraceTest(unittest.TestCase):
     def setUp(self):
-        self.trace = """SpringBoard pid=23 hakios_icon_shadow 266x134 matched=35644
-SpringBoard hakios_forecast 474x474 surface=11
-Weather hakios_forecast 1125x2436 surface=17
-gpu-host: cb 31 SpringBoard: seq 1 from 10 ms ran 1 ms: #2/f10pR512x256/-S {hakios_icon_shadow} s0,0+266x134 t0=#47:512x256/f10p:1d
-gpu-host: cb 31 SpringBoard: seq 2 from 11 ms ran 1 ms: #3/f80iR474x474/-S {hakios_forecast}:1d
-gpu-host: cb 34 Weather: seq 1 from 12 ms ran 2 ms: #4/f80iR1125x2436/-S {hakios_forecast}:1d
+        self.trace = """SpringBoard pid=23 andos_icon_shadow 266x134 matched=35644
+SpringBoard andos_forecast 474x474 surface=11
+Weather andos_forecast 1125x2436 surface=17
+gpu-host: cb 31 SpringBoard: seq 1 from 10 ms ran 1 ms: #2/f10pR512x256/-S {andos_icon_shadow} s0,0+266x134 t0=#47:512x256/f10p:1d
+gpu-host: cb 31 SpringBoard: seq 2 from 11 ms ran 1 ms: #3/f80iR474x474/-S {andos_forecast}:1d
+gpu-host: cb 34 Weather: seq 1 from 12 ms ran 2 ms: #4/f80iR1125x2436/-S {andos_forecast}:1d
 gpu-host: cb 32 backboardd: seq 5 from 13 ms ran 3 ms: #6/f80iR1125x2436/CS {fixed_frag_lph_cph}:2d
 gpu-host: present writers: surface=4 count=2 wait=device
 gpu-host: frame: op=present surface=4 swap_ns=123 state=drawn result=0 ns=10
@@ -45,8 +45,8 @@ gpu-host: frame: op=present surface=4 swap_ns=123 state=drawn result=0 ns=10
     def test_unrelated_draws_and_missing_presentation(self):
         for before, after in (
             ("1125x2436 surface=17", "474x474 surface=17"),
-            ("Weather hakios_forecast", "Weather unavailable"),
-            ("1125x2436/-S {hakios_forecast}:1d", "1125x2436/-S {hakios_forecast}:0d R1125x2436/-S {other}:1d"),
+            ("Weather andos_forecast", "Weather unavailable"),
+            ("1125x2436/-S {andos_forecast}:1d", "1125x2436/-S {andos_forecast}:0d R1125x2436/-S {other}:1d"),
             ("state=drawn", "state=pending"),
             ("matched=35644", "matched=0"),
         ):
@@ -60,9 +60,9 @@ gpu-host: frame: op=present surface=4 swap_ns=123 state=drawn result=0 ns=10
             self.verify("\n".join(lines))
 
     def test_page_marker_requires_attached_size(self):
-        trace = self.trace + """SpringBoard hakios_page_indicator 24x24
+        trace = self.trace + """SpringBoard andos_page_indicator 24x24
 Fitness pid=106 welcome root=UINavigationController
-gpu-host: cb 31 SpringBoard: seq 3 from 15 ms ran 1 ms: #c/f80pR24x24/-S {hakios_page_indicator}:1d
+gpu-host: cb 31 SpringBoard: seq 3 from 15 ms ran 1 ms: #c/f80pR24x24/-S {andos_page_indicator}:1d
 """
         result = self.verify(trace)
         self.assertIn("page_indicator=1", result)
@@ -71,8 +71,8 @@ gpu-host: cb 31 SpringBoard: seq 3 from 15 ms ran 1 ms: #c/f80pR24x24/-S {hakios
         self.assertNotIn("page_indicator=1", self.verify(trace.replace("R24x24", "R20x20")))
 
     def test_calibrated_legibility(self):
-        label = "SpringBoard hakios_legibility 466x124 opacity=77 matched=57784"
-        draw = "gpu-host: cb 31 SpringBoard: seq 3 from 15 ms ran 1 ms: #2/f10pR512x256/-S {hakios_legibility} s0,0+466x124:1d"
+        label = "SpringBoard andos_legibility 466x124 opacity=77 matched=57784"
+        draw = "gpu-host: cb 31 SpringBoard: seq 3 from 15 ms ran 1 ms: #2/f10pR512x256/-S {andos_legibility} s0,0+466x124:1d"
         trace = self.trace + label + "\n" + draw
         self.assertIn(label, self.verify(trace))
         with self.assertRaises(SystemExit):
@@ -364,8 +364,8 @@ gpu-host: frame: op=present surface=2 swap_ns=3500 seq=9 state=drawn
         self.assertEqual(result["swaps"]["per_swipe"], [1, None, 0])
 
     def test_card_needs_its_own_completed_draw_and_publication(self):
-        line = "gpu-host: cb 11 SpringBoard: seq 1 from 4 ms ran 2 ms: #a/f80iR121x121/-S {hakios_card_shadow}:1d"
-        published = "SpringBoard hakios_card_shadow 121x121 surface=7"
+        line = "gpu-host: cb 11 SpringBoard: seq 1 from 4 ms ran 2 ms: #a/f80iR121x121/-S {andos_card_shadow}:1d"
+        published = "SpringBoard andos_card_shadow 121x121 surface=7"
         result = dict(load=dict(limit=None), require_card=True)
         for bad in (line.replace("11 ", "12 "), line.replace("SpringBoard", "backboardd"),
                     line.replace(":1d", ":0d"), line.replace("121x121", "122x122"), ""):
@@ -379,7 +379,7 @@ gpu-host: frame: op=present surface=2 swap_ns=3500 seq=9 state=drawn
         self.assertEqual(board_draws(11, "", line, published)["card"]["new"], 1)
 
     def test_motion_needs_fresh_updates_and_stable_counters(self):
-        draws = dict(captured={"hakios_card_shadow/499x499": 7, "hakios_card_motion/125x125": 5})
+        draws = dict(captured={"andos_card_shadow/499x499": 7, "andos_card_motion/125x125": 5})
         start = "14 5 4 2"
         readings = [start, "14 8 7 3", "14 11 9 6"]
         data = card_motion(readings, draws)
@@ -396,17 +396,17 @@ gpu-host: frame: op=present surface=2 swap_ns=3500 seq=9 state=drawn
     def test_content_only_counts_new_snapshot_draws(self):
         start = "15 4 3 1 0 2"
         end = "15 7 5 2 0 4"
-        draws = dict(captured={"hakios_card_content/787x1705": 2, "hakios_card_motion/125x125": 7})
+        draws = dict(captured={"andos_card_content/787x1705": 2, "andos_card_motion/125x125": 7})
         self.assertTrue(card_content([start, end], draws)["verified"])
         for bad in ("", start, "16 7 5 2 0 4", "15 7 5 2 0 1", "15 8 5 2 1 4", "15 7 6 2 0 2"):
             self.assertFalse(card_content([start, bad], draws)["verified"])
-        self.assertFalse(card_content([start, end], dict(captured={"hakios_card_motion/125x125": 10}))["verified"])
+        self.assertFalse(card_content([start, end], dict(captured={"andos_card_motion/125x125": 10}))["verified"])
 
     def test_content_draw_requires_snapshot_input(self):
         line = ("gpu-host: cb 33 SpringBoard: seq 4 from 1 ms ran 1 ms: "
-                "#103/f80iR787x1705/-S {hakios_card_content} t0=#fa:787x1705/f80p:1d")
+                "#103/f80iR787x1705/-S {andos_card_content} t0=#fa:787x1705/f80p:1d")
         draws = board_draws(33, "", line, "")
-        self.assertEqual(draws["captured"], {"hakios_card_content/787x1705": 1})
+        self.assertEqual(draws["captured"], {"andos_card_content/787x1705": 1})
         pair = board_draws(33, "", line + "\n" + line.replace("seq 4", "seq 5").replace("#103/", "#106/"), "")
         self.assertEqual(pair["content_textures"], dict(records=2, commands=2, outputs=2, inputs=1))
         for wrong in ("t0=", "t0=#fa:125x125/f80p", "t0=#fa:787x1705/f10p"):
@@ -415,7 +415,7 @@ gpu-host: frame: op=present surface=2 swap_ns=3500 seq=9 state=drawn
     def test_snapshot_cancellations_never_count_as_gpu_draws(self):
         start = "22 0 0 0 0 0 0 0 0 0 0"
         end = "22 3 2 1 0 5 2 1 1 2 1"
-        draws = dict(captured={"hakios_card_content/787x1705": 3})
+        draws = dict(captured={"andos_card_content/787x1705": 3})
         data = card_content([start, end], draws)
         self.assertTrue(data["verified"])
         self.assertEqual(data["totals"]["cancelled"], 2)
@@ -423,7 +423,7 @@ gpu-host: frame: op=present surface=2 swap_ns=3500 seq=9 state=drawn
         resumed = card_content([start + " 2", end + " 4"], draws)
         self.assertEqual(resumed["totals"]["resumed"], 2)
         self.assertTrue(resumed["verified"])
-        self.assertFalse(card_content([start, end], dict(captured={"hakios_card_content/787x1705": 2}))["verified"])
+        self.assertFalse(card_content([start, end], dict(captured={"andos_card_content/787x1705": 2}))["verified"])
         for bad in ("22 3 2 1 0 5 2 3 1 2 0", "22 3 2 0 0 5 1 1 1 0 0", "22 3 2 1 0 5 1 1 0 0 1",
                     "22 3 2 1 0 5 2 1 1 2 3"):
             self.assertFalse(card_content([start, bad], draws)["verified"])
@@ -460,7 +460,7 @@ gpu-host: frame: op=present surface=2 swap_ns=3500 seq=9 state=drawn
     def test_busy_refresh_count_and_replayed_ticks(self):
         start = "22 0 0 0 0 0 0 0 0 0 0 0 0 0"
         end = "22 3 2 1 0 5 2 1 1 2 1 2 8 3"
-        draws = dict(captured={"hakios_card_content/787x1705": 3})
+        draws = dict(captured={"andos_card_content/787x1705": 3})
         data = card_content([start, end], draws)
         self.assertTrue(data["verified"])
         self.assertEqual(data["totals"]["busy_refreshes"], 3)
@@ -840,7 +840,7 @@ gpu-host: late copy: seq=4 swap=2
 gpu-host: frame: op=present surface=4 swap_ns=128 seq=94 state=pending result=0 ns=17
 """
         output = StringIO()
-        processes = "31 libhakios16.so\n32 libhakios16.so\n34 libhakios16.so\n"
+        processes = "31 libandos16.so\n32 libandos16.so\n34 libandos16.so\n"
         replies = "gpu-host: late copy: seq=92 swap=4\ngpu-host: late copy: seq=91 swap=3\n"
         with patch("metal.subprocess.check_output", side_effect=[processes, replies]), redirect_stdout(output):
             check_trace(trace, True, adb=["adb"])
@@ -849,7 +849,7 @@ gpu-host: frame: op=present surface=4 swap_ns=128 seq=94 state=pending result=0 
 
     def test_final_receipt_with_reset_swap_stays_unconfirmed(self):
         trace = self.trace + "gpu-host: frame: op=present surface=4 seq=92 state=pending result=0 swap_id=4\n"
-        processes = "31 libhakios16.so\n32 libhakios16.so\n34 libhakios16.so\n"
+        processes = "31 libandos16.so\n32 libandos16.so\n34 libandos16.so\n"
         with patch("metal.subprocess.check_output", side_effect=[processes, "gpu-host: late copy: seq=92 swap=0\n"]):
             output = StringIO()
             with redirect_stdout(output):
@@ -858,8 +858,8 @@ gpu-host: frame: op=present surface=4 swap_ns=128 seq=94 state=pending result=0 
 
     def test_stopwatch_marker_and_switcher(self):
         trace = self.trace + """SpringBoard switcher shadowPath 375x812 radius=39.0
-MobileTimer hakios_stopwatch 32x1030
-gpu-host: cb 91 MobileTimer: seq 1 from 14 ms ran 0.1 ms: #d/f80pR32x1030/-S {hakios_stopwatch}:1d
+MobileTimer andos_stopwatch 32x1030
+gpu-host: cb 91 MobileTimer: seq 1 from 14 ms ran 0.1 ms: #d/f80pR32x1030/-S {andos_stopwatch}:1d
 """
         report = self.verify(trace)
         self.assertIn("stopwatch=1", report)
@@ -923,18 +923,18 @@ gpu-host: refused copy: seq=92 swap=4
         self.assertIn("shaders=Grid::grid_fragment", self.verify(trace))
 
     def test_native_requires_published_marker_tiles_and_bound_rings(self):
-        app = """MobileCal hakios_calendar 105x105
+        app = """MobileCal andos_calendar 105x105
 Maps MKTileOverlay loaded=48 z=15
 gpu-host: cb 41 FitnessWidget: seq 1 from 10 ms ran 1 ms: #1/f80pR386x386/CS {fragment_emptycolor}:3d
 gpu-host: cb 41 FitnessWidget: seq 2 from 11 ms ran 1 ms: #2/f80pR386x386/CS {fragment_fillcolor}*3 {fragment_capshadow}:9d
-gpu-host: cb 42 MobileCal: seq 1 from 12 ms ran 1 ms: #d/f80pR105x105/-S {hakios_calendar}:1d
+gpu-host: cb 42 MobileCal: seq 1 from 12 ms ran 1 ms: #d/f80pR105x105/-S {andos_calendar}:1d
 gpu-host: cb 43 Maps: seq 2 from 13 ms ran 1 ms: #e/f81PR1125x2436/-r+ds {Grid::grid_fragment}*1 {Textured::texture_sRGB_blend_fragment} t0=#ab:512x512/f70p:2d
 """
         trace = self.trace.replace("gpu-host: cb 32", app + "gpu-host: cb 32")
         with redirect_stdout(StringIO()):
             check_trace(trace, False, verify_native=True)
             check_trace(trace.replace("z=15", "z=17 hits=18 parents=11 missing=4"), False, verify_native=True)
-            for change in ("105x105/-S", "hakios_calendar", "fragment_emptycolor", "fragment_fillcolor",
+            for change in ("105x105/-S", "andos_calendar", "fragment_emptycolor", "fragment_fillcolor",
                            "fragment_capshadow", "t0=#ab", "texture_sRGB_blend_fragment", "loaded=48"):
                 with self.subTest(missing=change), self.assertRaises(SystemExit):
                     check_trace(trace.replace(change, "?"), False, verify_native=True)

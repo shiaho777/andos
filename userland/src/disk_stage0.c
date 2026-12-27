@@ -22,17 +22,17 @@ main(int argc, char **argv, char **envp)
 		printf("disk-stage0: mounting iOS system disk failed: %s\n", strerror(errno));
 		return 1;
 	}
-	if (sysctlbyname("kern.hakios_switch_root", NULL, NULL, root_switch, sizeof(root_switch) - 1) != 0) {
+	if (sysctlbyname("kern.andos_switch_root", NULL, NULL, root_switch, sizeof(root_switch) - 1) != 0) {
 		printf("disk-stage0: switching to iOS system disk failed: %s\n", strerror(errno));
 		return 1;
 	}
 	if (chdir("/") != 0 ||
 	    mount("bindfs", "/redwood", MNT_RDONLY, (void *)"/private/preboot/redwood") != 0) {
-		printf("disk-stage0: mounting HakiOS bootstrap failed: %s\n", strerror(errno));
+		printf("disk-stage0: mounting AndOS bootstrap failed: %s\n", strerror(errno));
 		return 1;
 	}
 	struct stat st;
-#ifdef HAKIOS_METAL_BOARD
+#ifdef ANDOS_METAL_BOARD
 	if (stat("/System/Library/Frameworks/QuartzCore.framework/default.metallib", &st) != 0 ||
 	    st.st_size != 1014208) {
 		printf("disk-stage0: missing or invalid QuartzCore default.metallib, rebuild the iOS 16.5 system disk\n");

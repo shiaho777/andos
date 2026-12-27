@@ -39,18 +39,18 @@ index 1f76f1b..d953ac1 100644
              boolean prepDone = false;
 @@ -241,5 +259,17 @@ final class Gpu {
                  List<String> cmd = a.command(libs, host, policy.turnip);
-+                if (level != 0) Collections.addAll(cmd, "--env", "HAKIOS_PROBE_ROOM=0");
-+                if (level >= 6) Collections.addAll(cmd, "--env", "HAKIOS_ACQUIRE_AHEAD=1",
-+                                                   "--env", "HAKIOS_ASYNC_HINTS=1",
-+                                                   "--env", level == 7 ? "HAKIOS_WRITER_HINTS=1" : "HAKIOS_WRITER_HINTS=startup");
++                if (level != 0) Collections.addAll(cmd, "--env", "ANDOS_PROBE_ROOM=0");
++                if (level >= 6) Collections.addAll(cmd, "--env", "ANDOS_ACQUIRE_AHEAD=1",
++                                                   "--env", "ANDOS_ASYNC_HINTS=1",
++                                                   "--env", level == 7 ? "ANDOS_WRITER_HINTS=1" : "ANDOS_WRITER_HINTS=startup");
 +                if (level >= 6 && Math.abs(allowedRate(c, device, a.small) - 60f) < 1f)
-+                    Collections.addAll(cmd, "--env", "HAKIOS_SHORT_COMMIT=1",
-+                                       "--env", "HAKIOS_READER_IMAGES=4",
-+                                       "--env", "HAKIOS_SUBMIT_PRIORITY=1",
-+                                       "--env", "HAKIOS_WINDOW_SEND=1",
-+                                       "--env", "HAKIOS_MATCH_WINDOW=1",
-+                                       "--env", level == 7 ? "HAKIOS_BALANCE_WORKERS=display" : "HAKIOS_BALANCE_WORKERS=switch",
-+                                       "--env", level == 7 ? "HAKIOS_PREPARE_DRAWABLE=poll" : "HAKIOS_PREPARE_DRAWABLE=1");
++                    Collections.addAll(cmd, "--env", "ANDOS_SHORT_COMMIT=1",
++                                       "--env", "ANDOS_READER_IMAGES=4",
++                                       "--env", "ANDOS_SUBMIT_PRIORITY=1",
++                                       "--env", "ANDOS_WINDOW_SEND=1",
++                                       "--env", "ANDOS_MATCH_WINDOW=1",
++                                       "--env", level == 7 ? "ANDOS_BALANCE_WORKERS=display" : "ANDOS_BALANCE_WORKERS=switch",
++                                       "--env", level == 7 ? "ANDOS_PREPARE_DRAWABLE=poll" : "ANDOS_PREPARE_DRAWABLE=1");
                  cmd.addAll(hostFlags(home));
 -                PhoneDisplay drawn = a.probe.cpuRendering() ? lighter : display;
 +                PhoneDisplay drawn = level != 0 ? null : a.probe.cpuRendering() ? lighter : display;
@@ -64,8 +64,8 @@ index 1f76f1b..d953ac1 100644
 +                        addRenderingEnvironment(o, device, a);
 +                        List<String> modes = Kernel.lines(new File(home, "metal16/level"));
 +                        boolean interactive = level == 7 && modes.contains("interactive");
-+                        if (level >= 6) Collections.addAll(o, "--system-env", "HAKIOS_SB_METAL=1");
-+                        if (level == 7) Collections.addAll(o, "--system-env", "HAKIOS_WEATHER_METAL=1");
++                        if (level >= 6) Collections.addAll(o, "--system-env", "ANDOS_SB_METAL=1");
++                        if (level == 7) Collections.addAll(o, "--system-env", "ANDOS_WEATHER_METAL=1");
 +                        if (level < 7 || !modes.contains("apps")) {
 +                            Collections.addAll(o, "--gpu-only", "backboardd");
 +                            if (level >= 6) Collections.addAll(o, "--gpu-only", "SpringBoard");
@@ -73,8 +73,8 @@ index 1f76f1b..d953ac1 100644
 +                            if (interactive) {
 +                                if (Math.abs(allowedRate(c, device, a.small) - 60f) < 1f)
 +                                    Collections.addAll(o, "--adaptive-phase");
-+                                Collections.addAll(o, "--home-cores", "--system-env", "HAKIOS_FRAME_PRIORITY=2",
-+                                        "--system-env", "HAKIOS_INTERACTIVE_METAL=1",
++                                Collections.addAll(o, "--home-cores", "--system-env", "ANDOS_FRAME_PRIORITY=2",
++                                        "--system-env", "ANDOS_INTERACTIVE_METAL=1",
 +                                        "--system-env", "CA_DISABLE_DETACHED=1");
 +                                for (String app : new String[]{"Maps", "Fitness", "MobileTimer", "MobileCal", "Calculator",
 +                                        "Preferences", "CalendarWidgetExtension", "WeatherWidget", "FitnessWidget"})

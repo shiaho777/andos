@@ -19,8 +19,8 @@
 #include <sys/sysctl.h>
 #include <sys/vnode_internal.h>
 #include <sys/fcntl.h>
-#include <sys/hakios.input.h>
-#include <sys/hakios.virtio_blk.h>
+#include <sys/andos.input.h>
+#include <sys/andos.virtio_blk.h>
 #include <sys/proc.h>
 #include <kern/thread.h>
 #include <libkern/OSAtomic.h>
@@ -497,21 +497,21 @@ apfs_stats_print(void)
 	}
 }
 
-/* kern.hakios_memory: the kernel's line about memory (osfmk/arm64/loader_return.c), for a job list to keep */
-extern void hakios_memory_line(char *buf, size_t len);
+/* kern.andos_memory: the kernel's line about memory (osfmk/arm64/loader_return.c), for a job list to keep */
+extern void andos_memory_line(char *buf, size_t len);
 
 static int
-sysctl_hakios_memory SYSCTL_HANDLER_ARGS
+sysctl_andos_memory SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp, arg1, arg2)
 	char line[256];
 
-	hakios_memory_line(line, sizeof(line));
+	andos_memory_line(line, sizeof(line));
 	return SYSCTL_OUT(req, line, strlen(line) + 1);
 }
 
-SYSCTL_PROC(_kern, OID_AUTO, hakios_memory, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, sysctl_hakios_memory, "A", "where the memory is, in MB");
+SYSCTL_PROC(_kern, OID_AUTO, andos_memory, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_andos_memory, "A", "where the memory is, in MB");
 
 SYSCTL_PROC(_kern, OID_AUTO, apfs_stats, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
     0, 0, sysctl_apfs_stats, "A", "APFS: where the time goes; write to zero it");
@@ -1075,7 +1075,7 @@ apfs_mount_common(mount_t mp, vnode_t devvp, vfs_context_t ctx, uint32_t contain
 		uint32_t i;
 
 		if (devsize != 0 && vfs_isrdonly(mp)) {
-			dc->dc_mapped = hakios_virtio_blk_read_view(vnode_specrdev(devvp), 0, (size_t)devsize);
+			dc->dc_mapped = andos_virtio_blk_read_view(vnode_specrdev(devvp), 0, (size_t)devsize);
 			dc->dc_mapped_size = devsize;
 		}
 		error = (sb == NULL) ? ENOMEM : 0;
@@ -1164,7 +1164,7 @@ apfs_mount_common(mount_t mp, vnode_t devvp, vfs_context_t ctx, uint32_t contain
 		dev_t rdev = vnode_specrdev(devvp);
 		uint32_t cheap;
 
-		am->am_nx.cheap_requests = dev.mapped != NULL || (!hakios_ufs_dev(rdev) && !hakios_virtio_blk_dev(rdev));
+		am->am_nx.cheap_requests = dev.mapped != NULL || (!andos_ufs_dev(rdev) && !andos_virtio_blk_dev(rdev));
 		if (dev.mapped != NULL) {
 			uint32_t hot = 0;
 			if (PE_parse_boot_argn("apfs_hot", &hot, sizeof(hot)) && hot) {

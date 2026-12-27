@@ -319,7 +319,7 @@ mcm_start_query_phases(uintptr_t slide)
 }
 
 void
-hakios_mcm_trace_start(uintptr_t slide)
+andos_mcm_trace_start(uintptr_t slide)
 {
 	Method dispatch = mcm_method("MCMCommandDispatcher", "dispatchMessage:context:reply:", 0x1c3f021ccUL + slide);
 	Method send = mcm_method("MCMReply", "_send", 0x1c3f0ac94UL + slide);

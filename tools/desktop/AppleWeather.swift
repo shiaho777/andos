@@ -35,7 +35,7 @@ struct AppleWeather {
             var keys = [String]()
             if missing > 0 && missing & 1 != 0 { keys.append("application-identifier") }
             if missing > 0 && missing & 2 != 0 { keys.append("com.apple.developer.weatherkit") }
-            return ["error": "HakiOS.WeatherKit.Authorization", "code": missing, "missing": keys]
+            return ["error": "AndOS.WeatherKit.Authorization", "code": missing, "missing": keys]
         }
         do {
             let (now, daily) = try await WeatherService.shared.weather(for: location, including: .current, .daily)

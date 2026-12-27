@@ -1,5 +1,5 @@
 /*
- * hakios.gl.h for the virtio-hakios draw ring. eagl.c stays the OpenGL ES front;
+ * andos.gl.h for the virtio-andos draw ring. eagl.c stays the OpenGL ES front;
  * this file is the library behind it. Calls that carry a draw are appended to the
  * ring mapped from IOMobileFramebuffer (memory type 2). One store to the doorbell
  * page ends a frame. The other gl* entry points are generated beside this file.
@@ -13,14 +13,14 @@
 #include <string.h>
 #include <unistd.h>
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 #include <arm_neon.h>
-#include "../../xnu/files/bsd/sys/hakios.apkgpu.h"
+#include "../../xnu/files/bsd/sys/andos.apkgpu.h"
 #endif
 
 #include "../../xnuloader/bootstub/hkgpu.h"
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 #define HKGPU_WRITE_BYTES HKGPU_APK_SLOT_BYTES
 #else
 #define HKGPU_WRITE_BYTES HKGPU_GL_RING_SIZE
@@ -104,19 +104,19 @@ typedef void GLvoid;
 #define MAX_TEX 1024
 #define MAX_FBO 256
 #define MAX_ATTRIB 8
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 #define DRAW_ATTRIBS 5
 #else
 #define DRAW_ATTRIBS MAX_ATTRIB
 #endif
 
 struct gpu_tex {
-	struct hakios_gl *owner;
+	struct andos_gl *owner;
 	GLuint id;
 	int w, h;
 	int uploaded;
 	uint8_t *px;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	int gpu_written, cpu_valid, deleted, half_float, packed_alpha;
 	uint32_t surface;
 	uint32_t sampler[4];
@@ -125,7 +125,7 @@ struct gpu_tex {
 #endif
 };
 struct gpu_fbo {
-	struct hakios_gl *owner;
+	struct andos_gl *owner;
 	GLuint id;
 	GLuint color;
 };
@@ -137,14 +137,14 @@ struct gpu_attrib {
 
 static struct gpu_tex gtex[MAX_TEX];
 static struct gpu_fbo gfbo[MAX_FBO];
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static struct gpu_tex *texture_cache[MAX_TEX];
 static struct gpu_fbo *framebuffer_cache[MAX_FBO];
 #endif
-struct hakios_gl {
+struct andos_gl {
 	int version;
 	uint32_t token, slot;
-	struct hakios_gl *next;
+	struct andos_gl *next;
 	struct gpu_attrib gattr[MAX_ATTRIB];
 	GLuint draw_fbo, read_fbo, bound_program;
 	GLuint unit_tex[HKGPU_APK_SAMPLERS];
@@ -157,16 +157,16 @@ struct hakios_gl {
 	GLenum error;
 };
 
-static const struct hakios_gl initial_state = {
+static const struct andos_gl initial_state = {
 	.blend_factors = {1, 0, 1, 0}, .blend_equations = {0x8006, 0x8006},
 	.line_width = 1.f, .unpack_alignment = 4,
 	.mvp = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}
 };
-static struct hakios_gl default_gl;
-static __thread struct hakios_gl *current_state;
+static struct andos_gl default_gl;
+static __thread struct andos_gl *current_state;
 static int screen_clears, other_clears;
 
-static struct hakios_gl *
+static struct andos_gl *
 gl_state(void)
 {
 	if (current_state) return current_state;
@@ -180,14 +180,14 @@ set_error(GLenum error)
 	if (!gl_state()->error) gl_state()->error = error;
 }
 
-static void release_context_bindings(struct hakios_gl *gl);
+static void release_context_bindings(struct andos_gl *gl);
 
 static struct {
 	volatile uint32_t version, features, prod, cons, completed_frame, front_surface, create_seq, create_status;
 	volatile uint64_t create_ipa, vsync_cntvct, epoch_host_ns, epoch_cntvct, doorbell;
 } *ctrl;
 static uint8_t *ring;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static struct hkgpu_apk_queue *apk_queue;
 static io_connect_t apk_notify_port;
 static unsigned apk_host_caps;
@@ -221,9 +221,9 @@ static void
 apk_wait_progress(uint64_t ticket)
 {
 	if ((apk_host_caps & HKGPU_APK_CAP_WAIT_IRQ) &&
-	    __atomic_load_n((uint32_t *)((uint8_t *)ctrl + HAKIOS_APKGPU_ONLINE_OFFSET), __ATOMIC_ACQUIRE)) {
+	    __atomic_load_n((uint32_t *)((uint8_t *)ctrl + ANDOS_APKGPU_ONLINE_OFFSET), __ATOMIC_ACQUIRE)) {
 		const uint64_t args[] = {ticket, apk_generation};
-		if (IOConnectCallScalarMethod(apk_notify_port, HAKIOS_APKGPU_WAIT_SELECTOR, args, 2, NULL, NULL) == KERN_SUCCESS) return;
+		if (IOConnectCallScalarMethod(apk_notify_port, ANDOS_APKGPU_WAIT_SELECTOR, args, 2, NULL, NULL) == KERN_SUCCESS) return;
 		apk_host_caps &= ~HKGPU_APK_CAP_WAIT_IRQ;
 	}
 	usleep(250);
@@ -257,7 +257,7 @@ static uint32_t frame_id, draws, shaders, next_id = 1;
 static int frame_open; /* draws are in the ring and FRAME_END has not doorbell'd */
 #define MAX_SHADER HKGPU_APK_PROGRAMS
 #define SHADER_KEEP 8192
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 struct gpu_status {
 	unsigned generation;
 	GLint value;
@@ -275,30 +275,30 @@ struct gpu_shader {
 	GLuint id;
 	GLenum type;
 	unsigned attached, deleted;
-	struct hakios_gl *owner;
+	struct andos_gl *owner;
 	struct compiled_shader *compiled;
 	GLuint retired;
 	char *src;
 	int n;
 	int sent;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	struct gpu_status status;
 #endif
 };
 struct gpu_prog {
 	GLuint id, vert, frag;
 	unsigned bindings, deleted;
-	struct hakios_gl *owner;
+	struct andos_gl *owner;
 	GLuint retired;
 	struct compiled_shader *linked[2];
 	int sent;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	struct gpu_status status;
 #endif
 };
 static struct gpu_shader gshader[MAX_SHADER];
 static struct gpu_prog gprog[MAX_SHADER];
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static struct {
 	GLuint program;
 	char name[64];
@@ -321,13 +321,13 @@ tex_of(GLuint id)
 	if (id == 0) {
 		return NULL;
 	}
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	struct gpu_tex **slot = &texture_cache[id % MAX_TEX];
 	if (*slot != NULL && (*slot)->id == id) return *slot;
 #endif
 	for (i = 0; i < MAX_TEX; i++) {
 		if (gtex[i].id == id) {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 			*slot = &gtex[i];
 #endif
 			return &gtex[i];
@@ -353,7 +353,7 @@ tex_slot(GLuint id)
 		}
 		t->id = id;
 		t->owner = gl_state();
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 		texture_cache[id % MAX_TEX] = t;
 #endif
 	}
@@ -372,7 +372,7 @@ tex_make(GLuint id, int w, int h)
 		t->w = w;
 		t->h = h;
 		t->uploaded = 0;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 		t->gpu_written = t->cpu_valid = t->packed_alpha = 0;
 		t->sampler_sent = t->mipmap = t->mipmap_sent = 0;
 		t->fbo_status = 0;
@@ -381,7 +381,7 @@ tex_make(GLuint id, int w, int h)
 	return t;
 }
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static void
 tex_expand_alpha(struct gpu_tex *texture)
 {
@@ -399,13 +399,13 @@ static struct gpu_fbo *
 fbo_find(GLuint id)
 {
 	if (id == 0) return NULL;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	struct gpu_fbo **slot = &framebuffer_cache[id % MAX_FBO];
 	if (*slot != NULL && (*slot)->id == id && (*slot)->owner == gl_state()) return *slot;
 #endif
 	for (unsigned i = 0; i < MAX_FBO; i++) {
 		if (gfbo[i].id == id && gfbo[i].owner == gl_state()) {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 			*slot = &gfbo[i];
 #endif
 			return &gfbo[i];
@@ -424,7 +424,7 @@ fbo_of(GLuint id)
 		if (gfbo[i].id == 0) {
 			gfbo[i].id = id;
 			gfbo[i].owner = gl_state();
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 			framebuffer_cache[id % MAX_FBO] = &gfbo[i];
 #endif
 			return &gfbo[i];
@@ -464,7 +464,7 @@ ring_u64(uint8_t *dst, uint64_t v)
 static void
 ring_bytes(uint8_t *dst, const uint8_t *src, uint32_t n)
 {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	memcpy(dst, src, n);
 #else
 	uint32_t i = 0;
@@ -491,7 +491,7 @@ ring_space(uint32_t bytes)
 	uint32_t prod = ctrl->prod;
 	if (prod + 16u + ((bytes + 15u) & ~15u) > HKGPU_WRITE_BYTES) return NULL;
 	uint8_t *dst = ring + prod;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	uint64_t published = ctrl->doorbell;
 	if (prod == 0 && !ring_wait_for_room(published)) {
 		return NULL;
@@ -511,7 +511,7 @@ ring_commit(uint8_t *dst, uint32_t op, uint32_t bytes)
 	for (uint32_t i = bytes; i < padded; i++) {
 		__asm__ volatile("strb wzr, [%0]" :: "r"(dst + 16 + i) : "memory");
 	}
-#ifndef HAKIOS_APK_GPU
+#ifndef ANDOS_APK_GPU
 	__asm__ volatile("dmb ish" ::: "memory");
 #endif
 	ctrl->prod += 16u + padded;
@@ -522,9 +522,9 @@ static void ring_doorbell(void);
 static uint8_t *
 ring_reserve(uint32_t bytes)
 {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (!apk_ensure_generation() || bytes > HKGPU_WRITE_BYTES - 16u) return NULL;
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	if ((apk_host_caps & HKGPU_APK_CAP_CONTEXT_ERRORS) && sent_context != gl->token) {
 		if (ctrl->prod + 32u > HKGPU_WRITE_BYTES) ring_doorbell();
 		uint8_t *entry = ring_space(8);
@@ -564,7 +564,7 @@ ring_append(uint32_t op, const void *payload, uint32_t bytes)
 static void
 ring_doorbell(void)
 {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (ctrl == NULL || ctrl->prod == 0 ||
 	    __atomic_load_n(&ctrl->features, __ATOMIC_ACQUIRE) != 0x484b474c ||
 	    __atomic_load_n(&apk_queue->host_generation, __ATOMIC_ACQUIRE) != apk_generation) {
@@ -576,7 +576,7 @@ ring_doorbell(void)
 	__atomic_store_n(&ctrl->doorbell, ticket, __ATOMIC_RELEASE);
 	if ((apk_host_caps & HKGPU_APK_CAP_NOTIFY) != 0 &&
 	    !__atomic_exchange_n(&apk_queue->notification_armed, 1, __ATOMIC_ACQ_REL) &&
-	    IOConnectCallScalarMethod(apk_notify_port, HAKIOS_APKGPU_KICK_SELECTOR, NULL, 0, NULL, NULL) != KERN_SUCCESS) {
+	    IOConnectCallScalarMethod(apk_notify_port, ANDOS_APKGPU_KICK_SELECTOR, NULL, 0, NULL, NULL) != KERN_SUCCESS) {
 		apk_host_caps &= ~HKGPU_APK_CAP_NOTIFY;
 	}
 #else
@@ -594,7 +594,7 @@ ring_doorbell(void)
 #endif
 }
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static uint8_t *
 apk_reserve(uint32_t size)
 {
@@ -664,7 +664,7 @@ ring_map(void)
 		}
 		IOObjectRelease(service);
 		IOOptionBits flags = kIOMapAnywhere;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 		flags |= kIOMapCopybackCache;
 #endif
 		kr = IOConnectMapMemory64(connect, 2, mach_task_self(), &address, &size, flags);
@@ -674,7 +674,7 @@ ring_map(void)
 			if (!map_said) {
 				char line[80];
 
-				snprintf(line, sizeof(line), "hakios-gl: draw ring map failed (%d)\n", kr);
+				snprintf(line, sizeof(line), "andos-gl: draw ring map failed (%d)\n", kr);
 				say(line);
 				map_said = 1;
 			}
@@ -682,14 +682,14 @@ ring_map(void)
 			return;
 		}
 	}
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	struct hkgpu_ctrl *shared = (void *)address;
 	if (__atomic_load_n(&shared->features, __ATOMIC_ACQUIRE) != 0x484b474c) {
 		return;
 	}
 #endif
 	ctrl = (void *)address;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	apk_queue = (struct hkgpu_apk_queue *)((uint8_t *)ctrl + HKGPU_APK_QUEUE_OFFSET);
 	apk_notify_port = connect;
 	apk_host_caps = apk_queue->host_caps;
@@ -700,19 +700,19 @@ ring_map(void)
 	ring = (uint8_t *)address + (HKGPU_GL_RING_PA - HKGPU_GL_CTRL_PA);
 	bell = (volatile uint32_t *)(address + (HKGPU_GL_BELL_PA - HKGPU_GL_CTRL_PA));
 	ctrl->version = 1;
-	say("hakios-gl: draw ring mapped\n");
+	say("andos-gl: draw ring mapped\n");
 }
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 int
-hakios_apk_gpu_ready(void)
+andos_apk_gpu_ready(void)
 {
 	ring_map();
 	return ctrl != NULL;
 }
 
 int
-hakios_apk_gpu_configure(int fetch, int timing)
+andos_apk_gpu_configure(int fetch, int timing)
 {
 	apk_fetch_requested = fetch;
 	apk_timing = timing;
@@ -720,7 +720,7 @@ hakios_apk_gpu_configure(int fetch, int timing)
 }
 
 int
-hakios_apk_gpu_target(int width, int height)
+andos_apk_gpu_target(int width, int height)
 {
 	return ctrl != NULL && width >= 540 && height >= 1160 &&
 	    height * 100 >= width * 210 && height * 100 <= width * 225;
@@ -729,13 +729,13 @@ hakios_apk_gpu_target(int width, int height)
 static int
 apk_display_target(const struct gpu_tex *target)
 {
-	return target != NULL && hakios_apk_gpu_target(target->w, target->h);
+	return target != NULL && andos_apk_gpu_target(target->w, target->h);
 }
 
 void
-hakios_apk_gpu_bind_target(unsigned texture, unsigned surface, int width, int height)
+andos_apk_gpu_bind_target(unsigned texture, unsigned surface, int width, int height)
 {
-	if (!hakios_apk_gpu_target(width, height)) return;
+	if (!andos_apk_gpu_target(width, height)) return;
 	struct gpu_tex *t = tex_of(texture);
 	if (t != NULL) t->surface = surface;
 	uint32_t rec[] = {texture, surface, (uint32_t)width, (uint32_t)height};
@@ -749,10 +749,10 @@ vkgl_count(const char *name)
 	(void)name;
 }
 
-struct hakios_gl *
-hakios_gl_create(int version)
+struct andos_gl *
+andos_gl_create(int version)
 {
-	struct hakios_gl *gl = calloc(1, sizeof(*gl));
+	struct andos_gl *gl = calloc(1, sizeof(*gl));
 
 	if (gl == NULL) {
 		return NULL;
@@ -760,9 +760,9 @@ hakios_gl_create(int version)
 	(void)gl_state();
 	*gl = initial_state;
 	gl->version = version;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	unsigned used = 0;
-	for (struct hakios_gl *other = default_gl.next; other; other = other->next) used |= 1u << other->slot;
+	for (struct andos_gl *other = default_gl.next; other; other = other->next) used |= 1u << other->slot;
 	while (gl->slot < HKGPU_APK_CONTEXTS && (used & (1u << gl->slot))) gl->slot++;
 	if (gl->slot == HKGPU_APK_CONTEXTS) {
 		free(gl);
@@ -777,18 +777,18 @@ hakios_gl_create(int version)
 }
 
 int
-hakios_gl_make_current(struct hakios_gl *gl)
+andos_gl_make_current(struct andos_gl *gl)
 {
 	current_state = gl;
 	return 1;
 }
 
 void
-hakios_gl_destroy(struct hakios_gl *gl)
+andos_gl_destroy(struct andos_gl *gl)
 {
 	if (!gl) return;
 	if (current_state == gl) current_state = NULL;
-	struct hakios_gl **link = &default_gl.next;
+	struct andos_gl **link = &default_gl.next;
 	while (*link && *link != gl) link = &(*link)->next;
 	if (*link) *link = gl->next;
 	release_context_bindings(gl);
@@ -796,13 +796,13 @@ hakios_gl_destroy(struct hakios_gl *gl)
 }
 
 const char *
-hakios_gl_library(void)
+andos_gl_library(void)
 {
-	return "virtio-hakios";
+	return "virtio-andos";
 }
 
 int
-hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface)
+andos_gl_surface_texture(struct andos_gl *gl, uint32_t surface)
 {
 	(void)gl;
 	(void)surface;
@@ -813,11 +813,11 @@ const GLubyte *
 glGetString(GLenum name)
 {
 	switch (name) {
-	case GL_VENDOR: return (const GLubyte *)"hakios";
-	case GL_RENDERER: return (const GLubyte *)"virtio-hakios";
+	case GL_VENDOR: return (const GLubyte *)"andos";
+	case GL_RENDERER: return (const GLubyte *)"virtio-andos";
 	case GL_VERSION: return (const GLubyte *)"OpenGL ES 3.0";
 	case GL_SHADING_LANGUAGE_VERSION: return (const GLubyte *)"OpenGL ES GLSL ES 3.00";
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	case GL_EXTENSIONS:
 		if (apk_framebuffer_fetch()) {
 			return (const GLubyte *)"GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_EXT_shader_framebuffer_fetch";
@@ -834,7 +834,7 @@ glGetStringi(GLenum name, GLuint index)
 	static const char *const extensions[] = {"GL_OES_framebuffer_object", "GL_OES_rgb8_rgba8"};
 	if (name != GL_EXTENSIONS) return NULL;
 	if (index < sizeof(extensions) / sizeof(extensions[0])) return (const GLubyte *)extensions[index];
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (index == 2 && apk_framebuffer_fetch()) {
 		return (const GLubyte *)"GL_EXT_shader_framebuffer_fetch";
 	}
@@ -845,7 +845,7 @@ glGetStringi(GLenum name, GLuint index)
 static unsigned
 texture_units(void)
 {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	return apk_host_caps & HKGPU_APK_CAP_TEXTURE_UNITS ? HKGPU_APK_SAMPLERS : 4;
 #else
 	return 8;
@@ -855,7 +855,7 @@ texture_units(void)
 void
 glGetIntegerv(GLenum pname, GLint *params)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	if (params == NULL) {
 		return;
 	}
@@ -875,7 +875,7 @@ glGetIntegerv(GLenum pname, GLint *params)
 	case GL_MINOR_VERSION: *params = 0; return;
 	case GL_NUM_EXTENSIONS:
 		*params = 2;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 		if (apk_framebuffer_fetch()) (*params)++;
 #endif
 		return;
@@ -945,14 +945,14 @@ glGetError(void)
 		gl_state()->error = 0;
 		return error;
 	}
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (apk_ensure_generation() && (apk_host_caps & HKGPU_APK_CAP_GLES_STATUS)) {
 		ring_doorbell();
 		uint64_t ticket = __atomic_load_n(&ctrl->doorbell, __ATOMIC_RELAXED);
 		if (__atomic_load_n(&ctrl->epoch_host_ns, __ATOMIC_ACQUIRE) < ticket && !apk_wait_readback(ticket, "gles-error")) {
 			return GL_INVALID_OPERATION;
 		}
-		struct hakios_gl *gl = gl_state();
+		struct andos_gl *gl = gl_state();
 		if (gl->token && (apk_host_caps & HKGPU_APK_CAP_CONTEXT_ERRORS)) {
 			if (__atomic_load_n(&apk_queue->contexts[gl->slot].owner, __ATOMIC_ACQUIRE) != gl->token) return 0;
 			return __atomic_exchange_n(&apk_queue->contexts[gl->slot].error, 0, __ATOMIC_ACQ_REL);
@@ -963,7 +963,7 @@ glGetError(void)
 	return 0;
 }
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static struct gpu_status *
 apk_status(uint32_t kind, GLuint id)
 {
@@ -1004,7 +1004,7 @@ glGetShaderiv(GLuint shader, GLenum pname, GLint *params)
 		*params = object->deleted;
 		return;
 	}
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (pname == GL_COMPILE_STATUS || pname == GL_INFO_LOG_LENGTH) {
 		struct gpu_status *status = apk_status(HKGPU_QUERY_SHADER, shader);
 		*params = 0;
@@ -1035,7 +1035,7 @@ glGetProgramiv(GLuint program, GLenum pname, GLint *params)
 		*params = object->deleted;
 		return;
 	}
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (pname == GL_LINK_STATUS || pname == GL_INFO_LOG_LENGTH) {
 		struct gpu_status *status = apk_status(HKGPU_QUERY_PROGRAM, program);
 		*params = 0;
@@ -1049,7 +1049,7 @@ glGetProgramiv(GLuint program, GLenum pname, GLint *params)
 	*params = pname == GL_INFO_LOG_LENGTH ? 0 : GL_TRUE;
 }
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static void
 apk_info_log(uint32_t kind, GLuint id, GLsizei max, GLsizei *length, GLchar *log)
 {
@@ -1070,7 +1070,7 @@ apk_info_log(uint32_t kind, GLuint id, GLsizei max, GLsizei *length, GLchar *log
 void
 glGetShaderInfoLog(GLuint shader, GLsizei max, GLsizei *length, GLchar *log)
 {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	apk_info_log(HKGPU_QUERY_SHADER, shader, max, length, log);
 #else
 	(void)shader;
@@ -1086,7 +1086,7 @@ glGetShaderInfoLog(GLuint shader, GLsizei max, GLsizei *length, GLchar *log)
 void
 glGetProgramInfoLog(GLuint program, GLsizei max, GLsizei *length, GLchar *log)
 {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	apk_info_log(HKGPU_QUERY_PROGRAM, program, max, length, log);
 #else
 	(void)program;
@@ -1104,13 +1104,13 @@ glGenTextures(GLsizei n, GLuint *textures)
 	}
 }
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static void
 release_deleted_texture(GLuint id)
 {
 	struct gpu_tex *texture = tex_of(id);
 	if (texture == NULL || !texture->deleted) return;
-	for (struct hakios_gl *context = &default_gl; context; context = context->next) {
+	for (struct andos_gl *context = &default_gl; context; context = context->next) {
 		for (unsigned unit = 0; unit < HKGPU_APK_SAMPLERS; unit++) {
 			if (context->unit_tex[unit] == id) return;
 		}
@@ -1127,8 +1127,8 @@ release_deleted_texture(GLuint id)
 void
 glDeleteTextures(GLsizei n, const GLuint *textures)
 {
-	struct hakios_gl *gl = gl_state();
-#ifdef HAKIOS_APK_GPU
+	struct andos_gl *gl = gl_state();
+#ifdef ANDOS_APK_GPU
 	for (GLsizei i = 0; textures != NULL && i < n; i++) {
 		GLuint id = textures[i];
 		struct gpu_tex *texture = tex_of(id);
@@ -1152,11 +1152,11 @@ glDeleteTextures(GLsizei n, const GLuint *textures)
 void
 glBindTexture(GLenum target, GLuint texture)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	(void)target;
 	GLuint previous = gl->unit_tex[gl->tex_unit];
 	gl->unit_tex[gl->tex_unit] = texture;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (texture != previous) release_deleted_texture(previous);
 #else
 	(void)previous;
@@ -1225,7 +1225,7 @@ copy_luminance_alpha(uint8_t *restrict dst, const uint8_t *restrict src, size_t 
 	}
 }
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static void
 swap_red_blue(uint8_t *restrict dst, const uint8_t *restrict src, size_t width)
 {
@@ -1243,7 +1243,7 @@ swap_red_blue(uint8_t *restrict dst, const uint8_t *restrict src, size_t width)
 /* Pixels for one GLES texture. A screen-sized image does not fit in the ring,
  * so it goes in row chunks. Each chunk doorbells, and the host puts the ring
  * back at zero before the next one. */
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static void
 apk_texture_options(struct gpu_tex *t)
 {
@@ -1264,11 +1264,11 @@ tex_publish(struct gpu_tex *t)
 {
 	uint32_t y, row_bytes, rows_budget;
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (!apk_ensure_generation()) return;
 #endif
 	if (t == NULL) return;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (t->uploaded || t->gpu_written || !t->cpu_valid) {
 		apk_texture_options(t);
 		return;
@@ -1284,7 +1284,7 @@ tex_publish(struct gpu_tex *t)
 	if (row_bytes == 0 || row_bytes > 512u * 1024u) {
 		return;
 	}
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	rows_budget = (HKGPU_WRITE_BYTES - 48u) / row_bytes;
 	if (t->packed_alpha) row_bytes = (uint32_t)t->w;
 #else
@@ -1300,7 +1300,7 @@ tex_publish(struct gpu_tex *t)
 			n = (uint32_t)t->h - y;
 		}
 		const uint8_t *pixels = t->px + (size_t)y * row_bytes;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 		const uint32_t header[] = {t->id, (uint32_t)t->w, (uint32_t)t->h, y, n};
 		uint32_t pixel_bytes = n * row_bytes;
 		uint32_t padded = (sizeof(header) + pixel_bytes + 15u) & ~15u;
@@ -1332,12 +1332,12 @@ tex_publish(struct gpu_tex *t)
 		y += n;
 	}
 	t->uploaded = 1;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	apk_texture_options(t);
 #endif
 }
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static int
 apk_renderable(const struct gpu_tex *texture)
 {
@@ -1377,7 +1377,7 @@ apk_upload_rect(const struct gpu_tex *texture, uint32_t op, int x, int y, unsign
 static void
 apk_upload_half_texture(struct gpu_tex *texture, int x, int y, int width, int height, const void *pixels)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	if (!apk_renderable(texture) || pixels == NULL || x < 0 || y < 0 || width <= 0 ||
 	    height <= 0 || width > texture->w - x || height > texture->h - y) return;
 	const unsigned row_bytes = (unsigned)width * 8u;
@@ -1404,7 +1404,7 @@ apk_finish_sub_image(struct gpu_tex *texture, int x, int y, int width, int heigh
 void
 glTexImage2D(GLenum target, GLint level, GLint internal, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	struct gpu_tex *t;
 	int bpp, stride, x, y;
 	GLuint id = gl->unit_tex[gl->tex_unit];
@@ -1415,7 +1415,7 @@ glTexImage2D(GLenum target, GLint level, GLint internal, GLsizei width, GLsizei 
 	(void)border;
 	(void)type;
 	t = tex_make(id, width, height);
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (t != NULL) {
 		t->cpu_valid = 0;
 		t->gpu_written = 0;
@@ -1435,7 +1435,7 @@ glTexImage2D(GLenum target, GLint level, GLint internal, GLsizei width, GLsizei 
 	}
 	bpp = texel_bytes(format);
 	stride = ((gl->unpack_row > 0 ? gl->unpack_row : width) * bpp + gl->unpack_alignment - 1) & -gl->unpack_alignment;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (level == 0 && format == GL_ALPHA && stride >= width && apk_renderable(t) &&
 	    (apk_host_caps & HKGPU_APK_CAP_ALPHA_UPLOAD)) {
 		for (y = 0; y < height; y++) {
@@ -1450,7 +1450,7 @@ glTexImage2D(GLenum target, GLint level, GLint internal, GLsizei width, GLsizei 
 		uint8_t *destination = t->px + (size_t)y * width * 4;
 		if (format == GL_BGRA) {
 			memcpy(destination, row, (size_t)width * 4);
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 		} else if (format == GL_RGBA) {
 			swap_red_blue(destination, row, (size_t)width);
 #endif
@@ -1463,7 +1463,7 @@ glTexImage2D(GLenum target, GLint level, GLint internal, GLsizei width, GLsizei 
 		}
 	}
 	t->uploaded = 0;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	t->cpu_valid = 1;
 #else
 	tex_publish(t);
@@ -1473,7 +1473,7 @@ glTexImage2D(GLenum target, GLint level, GLint internal, GLsizei width, GLsizei 
 void
 glTexSubImage2D(GLenum target, GLint level, GLint xoff, GLint yoff, GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	struct gpu_tex *t;
 	int bpp, stride, x, y;
 	GLuint id = gl->unit_tex[gl->tex_unit];
@@ -1482,7 +1482,7 @@ glTexSubImage2D(GLenum target, GLint level, GLint xoff, GLint yoff, GLsizei widt
 	(void)level;
 	(void)type;
 	t = tex_of(id);
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (t != NULL && t->half_float && level == 0 && format == GL_RGBA && type == GL_HALF_FLOAT) {
 		apk_upload_half_texture(t, xoff, yoff, width, height, pixels);
 		return;
@@ -1495,7 +1495,7 @@ glTexSubImage2D(GLenum target, GLint level, GLint xoff, GLint yoff, GLsizei widt
 	bpp = texel_bytes(format);
 	stride = ((gl->unpack_row > 0 ? gl->unpack_row : width) * bpp + gl->unpack_alignment - 1) & -gl->unpack_alignment;
 	int full_rect = xoff >= 0 && yoff >= 0 && width > 0 && height > 0 && width <= t->w - xoff && height <= t->h - yoff;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (level == 0 && t->packed_alpha && format == GL_ALPHA && full_rect && stride >= width &&
 	    (!t->gpu_written || (apk_host_caps & HKGPU_APK_CAP_ALPHA_RECT))) {
 		for (y = 0; y < height; y++) {
@@ -1514,7 +1514,7 @@ glTexSubImage2D(GLenum target, GLint level, GLint xoff, GLint yoff, GLsizei widt
 			if (format == GL_BGRA) {
 				memcpy(destination, row, (size_t)width * 4);
 			} else if (format == GL_RGBA) {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 				swap_red_blue(destination, row, (size_t)width);
 #else
 				for (x = 0; x < width; x++) store_texel(destination + (size_t)x * 4, format, row + (size_t)x * 4);
@@ -1523,7 +1523,7 @@ glTexSubImage2D(GLenum target, GLint level, GLint xoff, GLint yoff, GLsizei widt
 				copy_luminance_alpha(destination, row, (size_t)width);
 			}
 		}
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 		apk_finish_sub_image(t, xoff, yoff, width, height);
 #else
 		t->uploaded = 0;
@@ -1543,7 +1543,7 @@ glTexSubImage2D(GLenum target, GLint level, GLint xoff, GLint yoff, GLsizei widt
 			    (const uint8_t *)pixels + (size_t)y * stride + (size_t)x * bpp);
 		}
 	}
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	apk_finish_sub_image(t, xoff, yoff, width, height);
 #else
 	t->uploaded = 0;
@@ -1554,7 +1554,7 @@ glTexSubImage2D(GLenum target, GLint level, GLint xoff, GLint yoff, GLsizei widt
 void
 glTexParameteri(GLenum target, GLenum pname, GLint param)
 {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (target != GL_TEXTURE_2D) {
 		set_error(GL_INVALID_ENUM);
 		return;
@@ -1594,7 +1594,7 @@ invalid:
 #endif
 }
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 void
 glTexParameterf(GLenum target, GLenum pname, GLfloat param)
 {
@@ -1618,7 +1618,7 @@ glGenFramebuffersOES(GLsizei n, GLuint *ids)
 void
 glBindFramebuffer(GLenum target, GLuint fbo)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	if (target == GL_READ_FRAMEBUFFER) {
 		gl->read_fbo = fbo;
 	} else if (target == GL_DRAW_FRAMEBUFFER) {
@@ -1641,7 +1641,7 @@ glBindFramebufferOES(GLenum target, GLuint fbo)
 void
 glDeleteFramebuffers(GLsizei n, const GLuint *ids)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	for (GLsizei i = 0; ids != NULL && i < n; i++) {
 		struct gpu_fbo *framebuffer = fbo_find(ids[i]);
 		if (framebuffer == NULL) continue;
@@ -1649,7 +1649,7 @@ glDeleteFramebuffers(GLsizei n, const GLuint *ids)
 		*framebuffer = (struct gpu_fbo){0};
 		if (gl->draw_fbo == ids[i]) gl->draw_fbo = 0;
 		if (gl->read_fbo == ids[i]) gl->read_fbo = 0;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 		release_deleted_texture(texture);
 #else
 		(void)texture;
@@ -1675,7 +1675,7 @@ glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuin
 	if (f != NULL) {
 		GLuint previous = f->color;
 		f->color = texture;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 		release_deleted_texture(previous);
 #else
 		(void)previous;
@@ -1692,7 +1692,7 @@ glFramebufferTexture2DOES(GLenum target, GLenum attachment, GLenum textarget, GL
 GLenum
 glCheckFramebufferStatus(GLenum target)
 {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (target != GL_FRAMEBUFFER && target != GL_READ_FRAMEBUFFER && target != GL_DRAW_FRAMEBUFFER) {
 		set_error(GL_INVALID_ENUM);
 		return 0;
@@ -1764,7 +1764,7 @@ prog_of(GLuint id)
 static int
 retire_name(unsigned op, GLuint *id)
 {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (*id && (apk_host_caps & HKGPU_APK_CAP_RESOURCE_DELETE) && !apk_record(op, id, sizeof(*id))) return 0;
 #else
 	(void)op;
@@ -1832,7 +1832,7 @@ glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string, const 
 static int
 setup_record(uint32_t op, const void *payload, uint32_t size)
 {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	return apk_record(op, payload, size);
 #else
 	if (!ring_append(op, payload, size)) return 0;
@@ -1868,7 +1868,7 @@ glCompileShader(GLuint shader)
 	release_binary(s->compiled);
 	s->compiled = binary;
 	s->sent = 1;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	s->status.generation = 0;
 #endif
 }
@@ -1960,7 +1960,7 @@ glDetachShader(GLuint program, GLuint shader)
 	release_shader(s);
 }
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static void
 clear_uniforms(GLuint program)
 {
@@ -1976,7 +1976,7 @@ clear_uniforms(GLuint program)
 void
 glLinkProgram(GLuint program)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	struct gpu_prog *p = prog_of(program);
 	uint32_t rec[8];
 
@@ -1984,7 +1984,7 @@ glLinkProgram(GLuint program)
 		set_error(GL_INVALID_VALUE);
 		return;
 	}
-#ifndef HAKIOS_APK_GPU
+#ifndef ANDOS_APK_GPU
 	if (p->sent) return;
 #endif
 	rec[0] = program;
@@ -2004,7 +2004,7 @@ glLinkProgram(GLuint program)
 			release_binary(p->linked[i]);
 			p->linked[i] = binary;
 		}
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 		p->status.generation = 0;
 		clear_uniforms(program);
 #endif
@@ -2017,7 +2017,7 @@ release_program(struct gpu_prog *p)
 	if (!p || !p->deleted || p->bindings) return;
 	if (p->vert) glDetachShader(p->id, p->vert);
 	if (p->frag) glDetachShader(p->id, p->frag);
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	clear_uniforms(p->id);
 #endif
 	for (unsigned i = 0; i < 2; i++) release_binary(p->linked[i]);
@@ -2038,7 +2038,7 @@ unbind_program(GLuint id)
 void
 glUseProgram(GLuint program)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	if (gl->bound_program == program) return;
 	struct gpu_prog *p = program ? prog_of(program) : NULL;
 	if (program && (!p || !p->sent)) {
@@ -2078,7 +2078,7 @@ glDeleteProgram(GLuint program)
 }
 
 static void
-release_context_bindings(struct hakios_gl *gl)
+release_context_bindings(struct andos_gl *gl)
 {
 	unbind_program(gl->bound_program);
 	for (unsigned i = 0; i < MAX_SHADER; i++) {
@@ -2095,7 +2095,7 @@ release_context_bindings(struct hakios_gl *gl)
 		if (gfbo[i].owner != gl) continue;
 		gfbo[i] = (struct gpu_fbo){0};
 	}
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	for (unsigned i = 0; i < MAX_TEX; i++) {
 		if (gtex[i].owner == gl) {
 			gtex[i].owner = NULL;
@@ -2109,7 +2109,7 @@ release_context_bindings(struct hakios_gl *gl)
 GLint
 glGetUniformLocation(GLuint program, const GLchar *name)
 {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (!program || !prog_of(program) || name == NULL || strlen(name) >= sizeof(apk_uniforms[0].name)) {
 		return -1;
 	}
@@ -2132,7 +2132,7 @@ glGetUniformLocation(GLuint program, const GLchar *name)
 #endif
 }
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static void
 apk_send_uniform(GLint loc, unsigned kind, GLsizei count, const void *values, uint32_t bytes)
 {
@@ -2192,9 +2192,9 @@ apk_ensure_generation(void)
 	if (generation == apk_generation) return 1;
 	int recover = apk_generation != 0;
 	apk_generation = generation;
-	struct hakios_apk_layer_channel *layers = (void *)((uint8_t *)ctrl + HAKIOS_APKGPU_LAYER_OFFSET);
-	if ((apk_queue->host_caps & HAKIOS_APKGPU_LAYER_CAP) && __atomic_load_n(&layers->kernel, __ATOMIC_ACQUIRE) == HAKIOS_APKGPU_LAYER_MAGIC)
-		__atomic_store_n(&layers->client, HAKIOS_APKGPU_LAYER_MAGIC, __ATOMIC_RELEASE);
+	struct andos_apk_layer_channel *layers = (void *)((uint8_t *)ctrl + ANDOS_APKGPU_LAYER_OFFSET);
+	if ((apk_queue->host_caps & ANDOS_APKGPU_LAYER_CAP) && __atomic_load_n(&layers->kernel, __ATOMIC_ACQUIRE) == ANDOS_APKGPU_LAYER_MAGIC)
+		__atomic_store_n(&layers->client, ANDOS_APKGPU_LAYER_MAGIC, __ATOMIC_RELEASE);
 	sent_context = 0;
 	apk_host_caps = apk_queue->host_caps;
 	ctrl->prod = 0;
@@ -2240,10 +2240,10 @@ apk_ensure_generation(void)
 		t->uploaded = 0;
 		t->sampler_sent = t->mipmap_sent = 0;
 		t->fbo_status = 0;
-		if (t->surface) hakios_apk_gpu_bind_target(t->id, t->surface, t->w, t->h);
+		if (t->surface) andos_apk_gpu_bind_target(t->id, t->surface, t->w, t->h);
 	}
 	ring_doorbell();
-	say("hakios-gl: restored GPU resource definitions\n");
+	say("andos-gl: restored GPU resource definitions\n");
 	return 1;
 }
 #else
@@ -2317,10 +2317,10 @@ glUniformMatrix3fv(GLint loc, GLsizei count, GLboolean transpose, const GLfloat 
 void
 glUniformMatrix4fv(GLint loc, GLsizei count, GLboolean transpose, const GLfloat *v)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	if (!transpose) apk_uniform(loc, 16, count, v, 16);
 	if (v != NULL
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	    && loc >= 0 && (unsigned)loc < apk_uniform_count && strcmp(apk_uniforms[loc].name, "vertex_matrix") == 0
 #endif
 	    ) {
@@ -2332,7 +2332,7 @@ glUniformMatrix4fv(GLint loc, GLsizei count, GLboolean transpose, const GLfloat 
 void
 glVertexAttribPointer(GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const void *pointer)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	(void)normalized;
 	if (index >= DRAW_ATTRIBS) {
 		set_error(GL_INVALID_VALUE);
@@ -2369,7 +2369,7 @@ glGetVertexAttribiv(GLuint index, GLenum pname, GLint *value)
 static int
 inside(int x, int y, struct gpu_tex *dest)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	if (x < 0 || y < 0 || x >= dest->w || y >= dest->h) {
 		return 0;
 	}
@@ -2427,7 +2427,7 @@ sample_tex(struct gpu_tex *t, float u, float v, uint8_t out[4])
 	}
 	x = (int)(u * (t->w - 1));
 	y = (int)(v * (t->h - 1));
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (t->packed_alpha) {
 		out[0] = out[1] = out[2] = 0;
 		out[3] = t->px[(size_t)y * t->w + x];
@@ -2505,7 +2505,7 @@ fetch_uv(int vertex, float uv[2])
 static void
 to_pixel(const float in[4], float *x, float *y, struct gpu_tex *dest)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	float x0 = in[0], y0 = in[1], z = in[2], w = in[3];
 	int vw, vh;
 
@@ -2593,7 +2593,7 @@ elem(int i, GLenum type, const void *indices)
 	return -1;
 }
 
-#ifndef HAKIOS_APK_GPU
+#ifndef ANDOS_APK_GPU
 static void
 pack_vert(float *o, int index, struct gpu_tex *dest)
 {
@@ -2670,7 +2670,7 @@ pack_apk_attribute(float *out, const struct gpu_attrib *attribute, int index, un
 static void
 pack_apk_vert(float *out, int index)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	static const float defaults[16] = {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f};
 	memcpy(out, defaults, sizeof(defaults));
 	pack_apk_attribute(out, &gl->gattr[0], index, 4);
@@ -2728,7 +2728,7 @@ paint_apk_indexed(uint32_t state[32], GLenum mode, GLsizei count, GLenum type, c
 static void
 paint_apk(struct gpu_tex *dest, GLenum mode, GLsizei count, GLenum type, const void *indices, GLint first)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	static const unsigned offsets[] = {1, 2, 2, 2, 3, 3, 3};
 	const unsigned vertex_limit = HKGPU_APK_DRAW_VERTICES;
 	const unsigned vertex_bytes = 16 * sizeof(float);
@@ -2835,8 +2835,8 @@ paint_apk(struct gpu_tex *dest, GLenum mode, GLsizei count, GLenum type, const v
 static void
 paint(GLenum mode, GLsizei count, GLenum type, const void *indices, GLint first)
 {
-	struct hakios_gl *gl = gl_state();
-#ifdef HAKIOS_APK_GPU
+	struct andos_gl *gl = gl_state();
+#ifdef ANDOS_APK_GPU
 	if (gl->bound_program == 0) {
 		return;
 	}
@@ -2845,7 +2845,7 @@ paint(GLenum mode, GLsizei count, GLenum type, const void *indices, GLint first)
 	int i, step, ntri;
 
 	draws++;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (apk_renderable(dest)) {
 		paint_apk(dest, mode, count, type, indices, first);
 		return;
@@ -2853,7 +2853,7 @@ paint(GLenum mode, GLsizei count, GLenum type, const void *indices, GLint first)
 	tex_expand_alpha(dest);
 #endif
 	struct gpu_tex *src = tex_of(gl->unit_tex[0]);
-#ifndef HAKIOS_APK_GPU
+#ifndef ANDOS_APK_GPU
 	{
 		/* Triangle list, 16 floats a vertex: pos, color, uv0, uv1, normal, pad.
 		 * The host's pipeline reads this layout. 96 vertices is 6 KB. */
@@ -2964,7 +2964,7 @@ glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices)
 void
 glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	gl->clear_color[0] = r;
 	gl->clear_color[1] = g;
 	gl->clear_color[2] = b;
@@ -2974,7 +2974,7 @@ glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
 void
 glClear(GLbitfield mask)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	struct gpu_tex *dest;
 	uint8_t px[4];
 	size_t i, n;
@@ -2993,7 +2993,7 @@ glClear(GLbitfield mask)
 			char line[180];
 
 			snprintf(line, sizeof(line),
-			    "hakios-gl: clear dest %dx%d scissor %d %d,%d %dx%d rgba %.2f %.2f %.2f %.2f\n",
+			    "andos-gl: clear dest %dx%d scissor %d %d,%d %dx%d rgba %.2f %.2f %.2f %.2f\n",
 			    dest->w, dest->h, gl->scissor_on, gl->scissor_box[0], gl->scissor_box[1], gl->scissor_box[2],
 			    gl->scissor_box[3], gl->clear_color[0], gl->clear_color[1], gl->clear_color[2], gl->clear_color[3]);
 			say(line);
@@ -3005,7 +3005,7 @@ glClear(GLbitfield mask)
 	px[2] = (uint8_t)(gl->clear_color[0] * 255.f);
 	px[3] = (uint8_t)(gl->clear_color[3] * 255.f);
 	n = (size_t)dest->w * dest->h;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	const int remote = apk_renderable(dest);
 	if (!remote) dest->packed_alpha = 0;
 	if (!remote)
@@ -3021,7 +3021,7 @@ glClear(GLbitfield mask)
 	}
 	/* Scanout keeps RGB, so a (0,0,0,0) clear is black. Record it for the host
 	 * or the widget rectangles stay the gray page. */
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (remote) {
 #else
 	if (dest->w >= 1000 && dest->h >= 2000 && ctrl != NULL) {
@@ -3039,7 +3039,7 @@ glClear(GLbitfield mask)
 			px1 = px0 + (float)gl->scissor_box[2];
 			py1 = py0 + (float)gl->scissor_box[3];
 		}
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 		if (gl->scissor_on && !apk_display_target(dest)) tex_publish(dest);
 #endif
 		cx0 = px0 / (float)dest->w * 2.f - 1.f;
@@ -3067,7 +3067,7 @@ glClear(GLbitfield mask)
 		spec[2] = 4;
 		if (gl->scissor_on) {
 			memcpy(spec + 4, gl->scissor_box, sizeof(gl->scissor_box));
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 			spec[28] = 1;
 #endif
 		}
@@ -3085,7 +3085,7 @@ glClear(GLbitfield mask)
 		}
 		if (ring_append(HKGPU_DRAW, rec, 128u + 6u * 64u)) {
 			frame_open = 1;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 			dest->gpu_written = 1;
 #endif
 		}
@@ -3095,7 +3095,7 @@ glClear(GLbitfield mask)
 void
 glViewport(GLint x, GLint y, GLsizei w, GLsizei h)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	gl->view_box[0] = x;
 	gl->view_box[1] = y;
 	gl->view_box[2] = w;
@@ -3105,7 +3105,7 @@ glViewport(GLint x, GLint y, GLsizei w, GLsizei h)
 void
 glScissor(GLint x, GLint y, GLsizei w, GLsizei h)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	gl->scissor_box[0] = x;
 	gl->scissor_box[1] = y;
 	gl->scissor_box[2] = w;
@@ -3135,7 +3135,7 @@ glDisable(GLenum cap)
 void
 glBlendFunc(GLenum s, GLenum d)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	gl->blend_factors[0] = gl->blend_factors[2] = s;
 	gl->blend_factors[1] = gl->blend_factors[3] = d;
 }
@@ -3143,7 +3143,7 @@ glBlendFunc(GLenum s, GLenum d)
 void
 glBlendFuncSeparate(GLenum sr, GLenum dr, GLenum sa, GLenum da)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	gl->blend_factors[0] = sr;
 	gl->blend_factors[1] = dr;
 	gl->blend_factors[2] = sa;
@@ -3195,7 +3195,7 @@ glActiveTexture(GLenum texture)
 void
 glPixelStorei(GLenum pname, GLint param)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	if (pname == 0x0cf2) {
 		gl->unpack_row = param;
 	} else if (pname == 0x0cf5 && (param == 1 || param == 2 || param == 4 || param == 8)) {
@@ -3209,8 +3209,8 @@ void
 glCopyTexSubImage2D(GLenum target, GLint level, GLint dst_x, GLint dst_y,
     GLint src_x, GLint src_y, GLsizei width, GLsizei height)
 {
-	struct hakios_gl *gl = gl_state();
-#ifdef HAKIOS_APK_GPU
+	struct andos_gl *gl = gl_state();
+#ifdef ANDOS_APK_GPU
 	struct gpu_fbo *from = fbo_find(gl->read_fbo);
 	struct gpu_tex *source = from != NULL ? tex_of(from->color) : NULL;
 	struct gpu_tex *dest = tex_of(gl->unit_tex[gl->tex_unit]);
@@ -3229,7 +3229,7 @@ void
 glBlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1,
     GLbitfield mask, GLenum filter)
 {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	struct gpu_fbo *from = fbo_find(gl_state()->read_fbo);
 	struct gpu_tex *source = from != NULL ? tex_of(from->color) : NULL;
 	struct gpu_tex *dest = bound_draw_tex();
@@ -3243,7 +3243,7 @@ glBlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint d
 #endif
 }
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 static int
 apk_read_pixels(struct gpu_tex *texture, GLint x, GLint y, GLsizei width, GLsizei height,
     GLenum format, uint8_t *pixels, size_t stride, int invert)
@@ -3281,7 +3281,7 @@ apk_read_pixels(struct gpu_tex *texture, GLint x, GLint y, GLsizei width, GLsize
 }
 
 int
-hakios_apk_gpu_read_surface(GLuint texture, GLsizei width, GLsizei height, void *pixels, size_t stride)
+andos_apk_gpu_read_surface(GLuint texture, GLsizei width, GLsizei height, void *pixels, size_t stride)
 {
 	return apk_read_pixels(tex_of(texture), 0, 0, width, height, GL_BGRA, pixels, stride, 1);
 }
@@ -3290,7 +3290,7 @@ hakios_apk_gpu_read_surface(GLuint texture, GLsizei width, GLsizei height, void 
 void
 glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels)
 {
-	struct hakios_gl *gl = gl_state();
+	struct andos_gl *gl = gl_state();
 	struct gpu_fbo *f = fbo_find(gl->read_fbo);
 	struct gpu_tex *t = f != NULL ? tex_of(f->color) : NULL;
 	int row_stride, ix, iy;
@@ -3300,7 +3300,7 @@ glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLe
 		return;
 	}
 	row_stride = gl->pack_row > 0 ? gl->pack_row * 4 : width * 4;
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (type == GL_UNSIGNED_BYTE && apk_read_pixels(t, x, y, width, height, format, pixels, row_stride, 0)) return;
 	tex_expand_alpha(t);
 #endif
@@ -3335,7 +3335,7 @@ frame_end(void)
 {
 	uint32_t rec[2];
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (!apk_ensure_generation()) return;
 	if (!frame_open) {
 		ring_doorbell();
@@ -3350,7 +3350,7 @@ frame_end(void)
 	if (frame_id == 80) {
 		char line[80];
 
-		snprintf(line, sizeof(line), "hakios-gl: clears screen %d other %d\n", screen_clears, other_clears);
+		snprintf(line, sizeof(line), "andos-gl: clears screen %d other %d\n", screen_clears, other_clears);
 		say(line);
 	}
 	rec[0] = frame_id;
@@ -3360,21 +3360,21 @@ frame_end(void)
 	ring_doorbell();
 }
 
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 int
-hakios_apk_gpu_scanout(GLuint texture, unsigned surface)
+andos_apk_gpu_scanout(GLuint texture, unsigned surface)
 {
 	if (!apk_ensure_generation()) return 0;
-	struct hakios_apk_layer_channel *layers = (void *)((uint8_t *)ctrl + HAKIOS_APKGPU_LAYER_OFFSET);
-	if (!(apk_host_caps & HAKIOS_APKGPU_LAYER_CAP) ||
-	    __atomic_load_n(&layers->kernel, __ATOMIC_ACQUIRE) != HAKIOS_APKGPU_LAYER_MAGIC) return 1;
+	struct andos_apk_layer_channel *layers = (void *)((uint8_t *)ctrl + ANDOS_APKGPU_LAYER_OFFSET);
+	if (!(apk_host_caps & ANDOS_APKGPU_LAYER_CAP) ||
+	    __atomic_load_n(&layers->kernel, __ATOMIC_ACQUIRE) != ANDOS_APKGPU_LAYER_MAGIC) return 1;
 	struct gpu_tex *t = tex_of(texture);
 	if (!t || !t->gpu_written || t->surface != surface) return 0;
 	frame_end();
 	uint64_t ticket = __atomic_load_n(&ctrl->doorbell, __ATOMIC_ACQUIRE);
 	if (!ticket || ctrl->prod || apk_queue->host_generation != apk_generation) return 0;
 	const uint64_t args[] = {surface, texture, apk_generation, ticket};
-	return IOConnectCallScalarMethod(apk_notify_port, HAKIOS_APKGPU_SURFACE_SELECTOR, args, 4, NULL, NULL) == KERN_SUCCESS;
+	return IOConnectCallScalarMethod(apk_notify_port, ANDOS_APKGPU_SURFACE_SELECTOR, args, 4, NULL, NULL) == KERN_SUCCESS;
 }
 #endif
 
@@ -3388,12 +3388,12 @@ void
 glFinish(void)
 {
 	frame_end();
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if ((apk_host_caps & HKGPU_APK_CAP_FINISH) && apk_record(HKGPU_APK_FINISH, NULL, 0)) {
 		uint64_t ticket = ctrl->doorbell + 1;
 		ring_doorbell();
 		if (!apk_wait_readback(ticket, "finish") || apk_queue->finish_ticket != ticket || !apk_queue->finish_ok) {
-			say("hakios-gl: host GPU finish did not complete\n");
+			say("andos-gl: host GPU finish did not complete\n");
 		}
 	}
 #endif
@@ -3410,7 +3410,7 @@ glFinishObjectAPPLE(GLenum object, GLint name)
 void
 glGenerateMipmap(GLenum target)
 {
-#ifdef HAKIOS_APK_GPU
+#ifdef ANDOS_APK_GPU
 	if (target != GL_TEXTURE_2D) {
 		set_error(GL_INVALID_ENUM);
 		return;

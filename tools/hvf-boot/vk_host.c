@@ -152,7 +152,7 @@ static int
 vk_ok(VkResult result, const char *what)
 {
 	if (result != VK_SUCCESS) {
-		fprintf(stderr, "hakios-vk: %s failed (%d)\n", what, (int)result);
+		fprintf(stderr, "andos-vk: %s failed (%d)\n", what, (int)result);
 		return 0;
 	}
 	return 1;
@@ -226,7 +226,7 @@ compile_glsl(const char *src_path, const char *spv_path, const char *stage, cons
 	fputs(text, file);
 	fclose(file);
 	snprintf(cmd, sizeof(cmd),
-	    "/opt/homebrew/bin/glslangValidator -V -S %s -o %s %s > /tmp/hakios-hvf-boot/vk-tri.log 2>&1",
+	    "/opt/homebrew/bin/glslangValidator -V -S %s -o %s %s > /tmp/andos-hvf-boot/vk-tri.log 2>&1",
 	    stage, spv_path, src_path);
 	rc = system(cmd);
 	return rc == 0;
@@ -698,7 +698,7 @@ vk_host_init(void)
 	}
 	vkEnumeratePhysicalDevices(instance, &nfam, NULL);
 	if (nfam == 0) {
-		fprintf(stderr, "hakios-vk: no device\n");
+		fprintf(stderr, "andos-vk: no device\n");
 		return;
 	}
 	nfam = 1;
@@ -715,7 +715,7 @@ vk_host_init(void)
 	}
 	free(fams);
 	if (qfam == 0xffffffffu) {
-		fprintf(stderr, "hakios-vk: no graphics queue\n");
+		fprintf(stderr, "andos-vk: no graphics queue\n");
 		return;
 	}
 	qci.queueFamilyIndex = qfam;
@@ -824,19 +824,19 @@ vk_host_init(void)
 	(void)dbi;
 	(void)write;
 
-	if (!compile_glsl("/tmp/hakios-hvf-boot/vk-tri.vert", "/tmp/hakios-hvf-boot/vk-tri.vert.spv", "vert",
+	if (!compile_glsl("/tmp/andos-hvf-boot/vk-tri.vert", "/tmp/andos-hvf-boot/vk-tri.vert.spv", "vert",
 	    "#version 450\nlayout(location=0) in vec2 pos;\nlayout(location=1) in vec4 color;\n"
 	    "layout(location=0) out vec4 v_color;\nvoid main(){ gl_Position=vec4(pos,0.0,1.0); v_color=color; }\n") ||
-	    !compile_glsl("/tmp/hakios-hvf-boot/vk-tri.frag", "/tmp/hakios-hvf-boot/vk-tri.frag.spv", "frag",
+	    !compile_glsl("/tmp/andos-hvf-boot/vk-tri.frag", "/tmp/andos-hvf-boot/vk-tri.frag.spv", "frag",
 	    "#version 450\nlayout(location=0) in vec4 v_color;\nlayout(location=0) out vec4 outc;\n"
 	    "void main(){ outc = v_color; }\n")) {
-		fprintf(stderr, "hakios-vk: triangle shaders did not compile\n");
+		fprintf(stderr, "andos-vk: triangle shaders did not compile\n");
 		return;
 	}
-	compat_vert = load_spv_file("/tmp/hakios-hvf-boot/vk-tri.vert.spv");
-	host_frag = load_spv_file("/tmp/hakios-hvf-boot/vk-tri.frag.spv");
+	compat_vert = load_spv_file("/tmp/andos-hvf-boot/vk-tri.vert.spv");
+	host_frag = load_spv_file("/tmp/andos-hvf-boot/vk-tri.frag.spv");
 	if (compat_vert == VK_NULL_HANDLE || host_frag == VK_NULL_HANDLE) {
-		fprintf(stderr, "hakios-vk: triangle modules were rejected\n");
+		fprintf(stderr, "andos-vk: triangle modules were rejected\n");
 		return;
 	}
 	draw_pipe = make_pipe(compat_vert, host_frag, layout_host, 0, 1);
@@ -844,11 +844,11 @@ vk_host_init(void)
 	 * vk_host_draw forces to gray 180 for untextured triangles. */
 	color_pipe = make_pipe(compat_vert, host_frag, layout_guest, 1, 1);
 	if (color_pipe == VK_NULL_HANDLE) {
-		fprintf(stderr, "hakios-vk: gray pipeline was rejected\n");
+		fprintf(stderr, "andos-vk: gray pipeline was rejected\n");
 	}
 	draw_layout = layout_host;
 	if (draw_pipe == VK_NULL_HANDLE) {
-		fprintf(stderr, "hakios-vk: host pipeline was rejected\n");
+		fprintf(stderr, "andos-vk: host pipeline was rejected\n");
 		return;
 	}
 	cpi.queueFamilyIndex = qfam;
@@ -876,7 +876,7 @@ vk_host_init(void)
 			return;
 		}
 		if (!make_sampled(1, 1, white, &white_image, &white_mem, &white_view)) {
-			fprintf(stderr, "hakios-vk: white texture failed\n");
+			fprintf(stderr, "andos-vk: white texture failed\n");
 			return;
 		}
 	}
@@ -910,7 +910,7 @@ vk_host_init(void)
 		vkWaitForFences(device, 1, &fence, VK_TRUE, 1000000000ull);
 	}
 	ready = 1;
-	fprintf(stderr, "hakios-vk: MoltenVK device ready, offscreen %ux%u\n", VK_W, VK_H);
+	fprintf(stderr, "andos-vk: MoltenVK device ready, offscreen %ux%u\n", VK_W, VK_H);
 }
 
 void
@@ -924,7 +924,7 @@ vk_host_shader(uint32_t id, uint32_t stage, const char *spv_path)
 	module = load_spv_file(spv_path);
 	if (module == VK_NULL_HANDLE) {
 		if (modules_ok == 0 && nmods == 0) {
-			fprintf(stderr, "hakios-vk: shader module %u rejected\n", id);
+			fprintf(stderr, "andos-vk: shader module %u rejected\n", id);
 		}
 		return;
 	}
@@ -968,7 +968,7 @@ vk_host_pipeline(uint32_t prog, uint32_t vert, uint32_t frag)
 	if (pipe == VK_NULL_HANDLE) {
 		pipelines_fail++;
 		if (pipelines_fail == 1) {
-			fprintf(stderr, "hakios-vk: pipeline %u (vert %u frag %u) rejected\n", prog, vert, frag);
+			fprintf(stderr, "andos-vk: pipeline %u (vert %u frag %u) rejected\n", prog, vert, frag);
 		}
 		return;
 	}
@@ -986,7 +986,7 @@ vk_host_pipeline(uint32_t prog, uint32_t vert, uint32_t frag)
 	pipelines_ok++;
 	if (pipelines_ok == 1) {
 		snprintf(draw_note, sizeof(draw_note), "pipeline %u", prog);
-		fprintf(stderr, "hakios-vk: pipeline %u uses vert %u frag %u\n", prog, vert, frag);
+		fprintf(stderr, "andos-vk: pipeline %u uses vert %u frag %u\n", prog, vert, frag);
 	}
 }
 
@@ -1054,7 +1054,7 @@ vk_host_tex(uint32_t id, uint32_t w, uint32_t h, uint32_t y0, const void *bgra, 
 	}
 	if (t->view == VK_NULL_HANDLE) {
 		if (!make_sampled(w, h, t->cpu, &t->image, &t->memory, &t->view)) {
-			fprintf(stderr, "hakios-vk: texture %u upload failed\n", id);
+			fprintf(stderr, "andos-vk: texture %u upload failed\n", id);
 			t->view = VK_NULL_HANDLE;
 		}
 		return;
@@ -1352,7 +1352,7 @@ vk_host_frame(uint32_t frame_id)
 	vkResetFences(device, 1, &fence);
 	vkResetCommandBuffer(cb, 0);
 	if (!record() || vkQueueSubmit(queue, 1, &submit, fence) != VK_SUCCESS) {
-		fprintf(stderr, "hakios-vk: submit failed\n");
+		fprintf(stderr, "andos-vk: submit failed\n");
 		ready = 0;
 		ndraws = 0;
 		return;
@@ -1457,12 +1457,12 @@ vk_host_shutdown(const char *ppm_path)
 	const uint8_t *px;
 
 	if (!ready) {
-		fprintf(stderr, "hakios-vk: no device, submits 0\n");
+		fprintf(stderr, "andos-vk: no device, submits 0\n");
 		return;
 	}
 	if (submits == 0 || !copy_color() ||
 	    vkMapMemory(device, staging_mem, 0, VK_W * VK_H * 4u, 0, &map) != VK_SUCCESS) {
-		fprintf(stderr, "hakios-vk: submits %u modules %u pipelines %u/%u draws %u, no readback\n",
+		fprintf(stderr, "andos-vk: submits %u modules %u pipelines %u/%u draws %u, no readback\n",
 		    submits, modules_ok, pipelines_ok, pipelines_fail, draws_done);
 		return;
 	}
@@ -1491,7 +1491,7 @@ vk_host_shutdown(const char *ppm_path)
 	if (best_px == NULL) {
 		vkUnmapMemory(device, staging_mem);
 	}
-	fprintf(stderr, "hakios-vk: submits %u modules %u pipelines %u/%u textures %d draws %u best %u %s readback %u colored fbo-skip %u snap-skip %u blend-off %u clear %u big-skip %u widget-skip %u\n",
+	fprintf(stderr, "andos-vk: submits %u modules %u pipelines %u/%u textures %d draws %u best %u %s readback %u colored fbo-skip %u snap-skip %u blend-off %u clear %u big-skip %u widget-skip %u\n",
 	    submits, modules_ok, pipelines_ok, pipelines_fail, ntexs, draws_done, best_draws, draw_note, colored,
 	    skipped_fbo, skipped_snap, blend_off, keep_draws, skipped_big, skipped_widget);
 	{
@@ -1499,7 +1499,7 @@ vk_host_shutdown(const char *ppm_path)
 
 		for (k = 0; k < nwhits; k++) {
 			fprintf(stderr,
-			    "hakios-vk: widget tex %u %ux%u span %.0fx%.0f scissor %d,%d %dx%d blend %d vcol %u,%u,%u,%u texel %u,%u,%u,%u n %d\n",
+			    "andos-vk: widget tex %u %ux%u span %.0fx%.0f scissor %d,%d %dx%d blend %d vcol %u,%u,%u,%u texel %u,%u,%u,%u n %d\n",
 			    whits[k].tex, whits[k].tw, whits[k].th, whits[k].pw, whits[k].ph,
 			    whits[k].sx, whits[k].sy, whits[k].sw, whits[k].sh, whits[k].blend,
 			    whits[k].cr, whits[k].cg, whits[k].cb, whits[k].ca,
@@ -1514,7 +1514,7 @@ main(void)
 {
 	vk_host_init();
 	vk_host_frame(1);
-	vk_host_shutdown("/tmp/hakios-hvf-boot/vulkan-tri.ppm");
+	vk_host_shutdown("/tmp/andos-hvf-boot/vulkan-tri.ppm");
 	return 0;
 }
 #endif

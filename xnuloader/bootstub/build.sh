@@ -1,11 +1,11 @@
 #!/bin/bash
 # Build the Linux-bootable stub as a raw image.
-# Output: /tmp/hakios-bootstub/bootstub.bin (and bootstub.elf when the ELF link works).
+# Output: /tmp/andos-bootstub/bootstub.bin (and bootstub.elf when the ELF link works).
 set -euo pipefail
 # Prefer the Xcode clang. A Swiftly shim earlier in PATH can fail to start.
 export PATH="/usr/bin:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin:$PATH"
 cd "$(dirname "$0")"
-OUT=${OUT:-/tmp/hakios-bootstub}
+OUT=${OUT:-/tmp/andos-bootstub}
 mkdir -p "$OUT"
 CC=${BOOTSTUB_CC:-clang}
 SOURCE=${BOOTSTUB_SOURCE:-main.c}

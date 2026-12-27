@@ -210,7 +210,7 @@ static UIColor *ink(unsigned rgb)
             }
 #endif
             [self finish:ok ? @"670 × 730   /   BGRA8" : @"Rendering failed"];
-            if (ok && scene == 1) notify_post("org.hakios.luma.ended");
+            if (ok && scene == 1) notify_post("org.andos.luma.ended");
         });
     }];
     [buffer commit];

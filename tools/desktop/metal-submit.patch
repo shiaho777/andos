@@ -94,7 +94,7 @@ diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-run
 +    let behind = flight.skip(1).fold(run, |sum, &(_, run)| sum.saturating_add(run));
 +    static PAIR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 +    count < 2 || (count < IN_FLIGHT && behind <= GROUP_RUN
-+        && !*PAIR.get_or_init(|| std::env::var("HAKIOS_BATCH_PAIR").as_deref() == Ok("1")))
++        && !*PAIR.get_or_init(|| std::env::var("ANDOS_BATCH_PAIR").as_deref() == Ok("1")))
  }
  
 @@ -219,4 +226,8 @@
@@ -128,18 +128,18 @@ diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-run
 +                sleeping: false,
 +                notified_at: 0,
 +                quiet_commits: 0,
-+                trace_submit: std::env::var("HAKIOS_TRACE_WINDOW").as_deref() == Ok("1"),
++                trace_submit: std::env::var("ANDOS_TRACE_WINDOW").as_deref() == Ok("1"),
                  stop: false,
                  closed: false,
 @@ -1105,4 +1126,10 @@
              }),
              changed: Condvar::new(),
 +            polling: AtomicBool::new(false),
-+            trace_delay: std::env::var("HAKIOS_TRACE_WINDOW").as_deref() == Ok("1"),
++            trace_delay: std::env::var("ANDOS_TRACE_WINDOW").as_deref() == Ok("1"),
 +            adaptive: cfg!(target_os = "android")
-+                && std::env::var("HAKIOS_ADAPT_FLIGHT").as_deref() == Ok("1"),
++                && std::env::var("ANDOS_ADAPT_FLIGHT").as_deref() == Ok("1"),
 +            probe_room: cfg!(target_os = "android")
-+                && std::env::var("HAKIOS_PROBE_ROOM").as_deref() != Ok("0"),
++                && std::env::var("ANDOS_PROBE_ROOM").as_deref() != Ok("0"),
              staging: Mutex::new(Staging {
                  regions: [const { None }; REGIONS],
 @@ -1282,4 +1309,7 @@
@@ -283,7 +283,7 @@ diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-run
 @@ -3274,7 +3345,10 @@
  /// The submit thread, until it is stopped.
  pub(crate) fn run(core: Arc<Core>) {
-+    let poll_ns = std::env::var("HAKIOS_SUBMIT_POLL_US").ok()
++    let poll_ns = std::env::var("ANDOS_SUBMIT_POLL_US").ok()
 +        .and_then(|s| s.parse::<u64>().ok()).unwrap_or(0).min(80) * 1000;
      let work = &core.work;
      let mut state = work.lock();

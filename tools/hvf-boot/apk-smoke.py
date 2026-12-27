@@ -12,7 +12,7 @@ from zipfile import BadZipFile, ZipFile
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-DEFAULT_APK = REPO / "apk/com.hakios.vm/app/build/outputs/apk/debug/app-debug.apk"
+DEFAULT_APK = REPO / "apk/com.andos.vm/app/build/outputs/apk/debug/app-debug.apk"
 HEADER = struct.Struct("<4sI")
 ENTRY = struct.Struct("<16sII")
 
@@ -89,7 +89,7 @@ def main():
         print(f"APK {args.apk.resolve()}", flush=True)
         print(f"{ios_asset} kernel SHA-256 {hashlib.sha256(kernel).hexdigest()}", flush=True)
         print(f"{ramdisk_asset} ramdisk SHA-256 {hashlib.sha256(ramdisk).hexdigest()}", flush=True)
-        with tempfile.TemporaryDirectory(prefix="hakios-hvf-apk-") as work:
+        with tempfile.TemporaryDirectory(prefix="andos-hvf-apk-") as work:
             out = Path(work)
             subprocess.run(["/bin/bash", HERE / "build.sh"], check=True,
                            env={**os.environ, "OUT": work, "HVF_VULKAN": "0"})

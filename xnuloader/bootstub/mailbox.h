@@ -1,7 +1,7 @@
 /* Shared with tools/hvf-boot. The stub writes this before it yields.
  * Physical address is inside the guest RAM window, below the image. */
-#ifndef HAKIOS_BOOTSTUB_MAILBOX_H
-#define HAKIOS_BOOTSTUB_MAILBOX_H
+#ifndef ANDOS_BOOTSTUB_MAILBOX_H
+#define ANDOS_BOOTSTUB_MAILBOX_H
 
 #define BOOTSTUB_MAILBOX_PA   0x80004000ULL
 #define BOOTSTUB_LOG_MAX      4080u

@@ -14,14 +14,14 @@
 #include <unistd.h>
 
 extern void UIApplicationInstantiateSingleton(Class principal);
-extern BOOL HakiOSSavePreferences(void);
+extern BOOL AndOSSavePreferences(void);
 
 static CGSize viewport;
 
-@interface HakiOSScreen : UIScreen
+@interface AndOSScreen : UIScreen
 @end
 
-@implementation HakiOSScreen
+@implementation AndOSScreen
 - (CGRect)bounds { return (CGRect){CGPointZero, viewport}; }
 - (CGRect)nativeBounds { return CGRectMake(0, 0, viewport.width * 2, viewport.height * 2); }
 - (CGFloat)scale { return 2; }
@@ -30,7 +30,7 @@ static CGSize viewport;
 
 static BOOL configureScreen(void)
 {
-    const char *size = getenv("HAKIOS_VIEWPORT");
+    const char *size = getenv("ANDOS_VIEWPORT");
     int width, height;
     char extra;
     if (!size || sscanf(size, "%dx%d%c", &width, &height, &extra) != 2 ||
@@ -39,8 +39,8 @@ static BOOL configureScreen(void)
     UIScreen *screen = UIScreen.mainScreen;
     if (CGRectIsEmpty(screen.bounds)) {
         if (object_getClass(screen) != UIScreen.class ||
-            class_getInstanceSize(UIScreen.class) != class_getInstanceSize(HakiOSScreen.class)) return NO;
-        object_setClass(screen, HakiOSScreen.class);
+            class_getInstanceSize(UIScreen.class) != class_getInstanceSize(AndOSScreen.class)) return NO;
+        object_setClass(screen, AndOSScreen.class);
     }
     return CGSizeEqualToSize(screen.bounds.size, viewport);
 }
@@ -61,8 +61,8 @@ typedef struct {
     uint8_t pixels[];
 } WindowBuffer;
 
-static BOOL publish(HakiOSLifecycle *lifecycle, CGContextRef context, WindowBuffer *buffer, uint32_t frame,
-                    HakiOSEditor *editor, BOOL exitRequested)
+static BOOL publish(AndOSLifecycle *lifecycle, CGContextRef context, WindowBuffer *buffer, uint32_t frame,
+                    AndOSEditor *editor, BOOL exitRequested)
 {
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.003, false);
     if (![lifecycle render:context]) return NO;
@@ -85,7 +85,7 @@ static BOOL publish(HakiOSLifecycle *lifecycle, CGContextRef context, WindowBuff
     NSRange selection = editor.selection;
     buffer->selectionStart = selection.location;
     buffer->selectionEnd = NSMaxRange(selection);
-    if (HakiOSDisplayRunning()) buffer->textLength |= 1u << 25;
+    if (AndOSDisplayRunning()) buffer->textLength |= 1u << 25;
     if (exitRequested) buffer->textLength |= 1u << 31;
     __atomic_store_n(&buffer->sequence, frame + 1, __ATOMIC_RELEASE);
     if (frame < 4) {
@@ -95,14 +95,14 @@ static BOOL publish(HakiOSLifecycle *lifecycle, CGContextRef context, WindowBuff
     return YES;
 }
 
-static int driveWindow(HakiOSLifecycle *lifecycle, CGContextRef context, WindowBuffer *buffer)
+static int driveWindow(AndOSLifecycle *lifecycle, CGContextRef context, WindowBuffer *buffer)
 {
     struct pollfd input = {STDIN_FILENO, POLLIN, 0};
-    HakiOSEditor *editor = HakiOSEditor.sharedEditor;
-    HakiOSScroll *scroll = [HakiOSScroll new];
-    HakiOSControls *controls = [HakiOSControls new];
-    HakiOSZoom *zoom = [HakiOSZoom new];
-    HakiOSPointer *pointer = [HakiOSPointer new];
+    AndOSEditor *editor = AndOSEditor.sharedEditor;
+    AndOSScroll *scroll = [AndOSScroll new];
+    AndOSControls *controls = [AndOSControls new];
+    AndOSZoom *zoom = [AndOSZoom new];
+    AndOSPointer *pointer = [AndOSPointer new];
     __weak UIWindow *zoomWindow = nil;
     BOOL suppressTap = NO;
     BOOL exitRequested = NO;
@@ -113,7 +113,7 @@ static int driveWindow(HakiOSLifecycle *lifecycle, CGContextRef context, WindowB
                 if (!publish(lifecycle, context, buffer, frame, editor, exitRequested)) return 21;
             } else {
                 size_t size = (size_t)buffer->stride * buffer->height;
-                memset(buffer->pixels + size, 0, HakiOSEditCapacity);
+                memset(buffer->pixels + size, 0, AndOSEditCapacity);
                 buffer->session = 0;
                 buffer->textLength = 0;
                 buffer->firstRow = buffer->rowCount = 0;
@@ -150,8 +150,8 @@ static int driveWindow(HakiOSLifecycle *lifecycle, CGContextRef context, WindowB
                 [scroll stop];
                 [editor resign];
                 [lifecycle suspend];
-                if (!HakiOSSavePreferences()) {
-                    fputs("HakiOS preferences unavailable\n", stderr);
+                if (!AndOSSavePreferences()) {
+                    fputs("AndOS preferences unavailable\n", stderr);
                     return 34;
                 }
                 continue;
@@ -319,10 +319,10 @@ static int driveWindow(HakiOSLifecycle *lifecycle, CGContextRef context, WindowB
     }
 }
 
-static int runWindow(HakiOSLifecycle *lifecycle)
+static int runWindow(AndOSLifecycle *lifecycle)
 {
     size_t width = viewport.width * 2, height = viewport.height * 2;
-    size_t length = sizeof(WindowBuffer) + width * height * 4 + HakiOSEditCapacity;
+    size_t length = sizeof(WindowBuffer) + width * height * 4 + AndOSEditCapacity;
     int fd = open("/private/var/tmp/window.rgba", O_RDWR);
     if (fd < 0) return 30;
     struct stat info;
@@ -354,11 +354,11 @@ static int runWindow(HakiOSLifecycle *lifecycle)
     return result;
 }
 
-static int HakiOSWindowMain(int argc, char **argv, NSString *principalName, NSString *delegateName)
+static int AndOSWindowMain(int argc, char **argv, NSString *principalName, NSString *delegateName)
 {
     @autoreleasepool {
-        if (!HakiOSSavePreferences()) {
-            fputs("HakiOS preferences unavailable\n", stderr);
+        if (!AndOSSavePreferences()) {
+            fputs("AndOS preferences unavailable\n", stderr);
             return 34;
         }
         Class principal = principalName ? NSClassFromString(principalName) : UIApplication.class;
@@ -368,18 +368,18 @@ static int HakiOSWindowMain(int argc, char **argv, NSString *principalName, NSSt
         UIApplicationInstantiateSingleton(principal);
         UIApplication *app = UIApplication.sharedApplication;
         id<UIApplicationDelegate> delegate = [handler new];
-        HakiOSLifecycle *lifecycle = [HakiOSLifecycle new];
-        HakiOSInstallDisplay();
-        [HakiOSPointer install];
-        [HakiOSEditor sharedEditor];
+        AndOSLifecycle *lifecycle = [AndOSLifecycle new];
+        AndOSInstallDisplay();
+        [AndOSPointer install];
+        [AndOSEditor sharedEditor];
         int launched = [lifecycle launch:app delegate:delegate];
         if (launched) return launched;
         printf("UIKit window %s %s OK %s\n", NSBundle.mainBundle.bundleIdentifier.UTF8String,
-               getenv("HAKIOS_VIEWPORT"), argv[1]);
+               getenv("ANDOS_VIEWPORT"), argv[1]);
         int result = runWindow(lifecycle);
         [lifecycle terminate];
-        if (!HakiOSSavePreferences()) {
-            fputs("HakiOS preferences unavailable\n", stderr);
+        if (!AndOSSavePreferences()) {
+            fputs("AndOS preferences unavailable\n", stderr);
             return 34;
         }
         printf("UIKit shutdown OK %s\n", argv[1]);
@@ -388,4 +388,4 @@ static int HakiOSWindowMain(int argc, char **argv, NSString *principalName, NSSt
 }
 
 __attribute__((used, section("__DATA,__interpose")))
-static const struct { void *window; void *system; } launch = { HakiOSWindowMain, UIApplicationMain };
+static const struct { void *window; void *system; } launch = { AndOSWindowMain, UIApplicationMain };

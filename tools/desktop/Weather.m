@@ -145,7 +145,7 @@ static void (*drawForecast)(CGSize, CGFloat, UIColor *, UIColor *, CGFloat, CGFl
 {
     UIViewController *controller = self.presenter;
     if (!controller || controller.presentedViewController) return;
-    NSString *message = @"While HakiOS is open, Android can share location with iOS. Current Location sends rounded coordinates to WeatherKit and, if unavailable, Open-Meteo.";
+    NSString *message = @"While AndOS is open, Android can share location with iOS. Current Location sends rounded coordinates to WeatherKit and, if unavailable, Open-Meteo.";
     UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"Weather location" message:message
                                                           preferredStyle:UIAlertControllerStyleActionSheet];
     for (NSString *name in self.snapshot[@"cities"]) {
@@ -396,12 +396,12 @@ static void showWidget(UIViewController<HKWidget> *controller, SEL command, id w
 
 void configureWeather(void)
 {
-    if ((!strcmp(getprogname(), "SpringBoard") && getenv("HAKIOS_SB_METAL")) ||
-        (!strcmp(getprogname(), "Weather") && getenv("HAKIOS_WEATHER_METAL"))) {
-        void *library = dlopen("/usr/libexec/hakios-shadow.dylib", RTLD_LOCAL | RTLD_NOW);
+    if ((!strcmp(getprogname(), "SpringBoard") && getenv("ANDOS_SB_METAL")) ||
+        (!strcmp(getprogname(), "Weather") && getenv("ANDOS_WEATHER_METAL"))) {
+        void *library = dlopen("/usr/libexec/andos-shadow.dylib", RTLD_LOCAL | RTLD_NOW);
         if (library) drawForecast = dlsym(library, "drawForecast");
     }
-    if (!access("/usr/libexec/locationd", F_OK) && access("/usr/libexec/hakios-weather", F_OK)) return;
+    if (!access("/usr/libexec/locationd", F_OK) && access("/usr/libexec/andos-weather", F_OK)) return;
     if (!strcmp(getprogname(), "Weather")) {
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
             object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {

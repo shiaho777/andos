@@ -14,14 +14,14 @@ id<MTLRenderPipelineState> desktopPipeline(NSString *fragment, MTLPixelFormat fo
     dispatch_once(&once, ^{
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
 #if TARGET_OS_OSX
-        NSURL *url = [NSBundle.mainBundle URLForResource:@"hakios-shadow" withExtension:@"metallib"];
+        NSURL *url = [NSBundle.mainBundle URLForResource:@"andos-shadow" withExtension:@"metallib"];
 #else
-        NSURL *url = [NSURL fileURLWithPath:@"/usr/libexec/hakios-shadow.metallib"];
+        NSURL *url = [NSURL fileURLWithPath:@"/usr/libexec/andos-shadow.metallib"];
 #endif
         NSError *loadError = nil;
         library = [device newLibraryWithURL:url error:&loadError];
         failure = loadError;
-        vertex = [library newFunctionWithName:@"hakios_vertex"];
+        vertex = [library newFunctionWithName:@"andos_vertex"];
     });
     if (!vertex) {
         if (error) *error = failure;

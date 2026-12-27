@@ -146,8 +146,8 @@ final class WeatherBridge {
         File root = new File(Kernel.home(context), "root");
         File dir = new File(root, "private/var/idroid/weather");
         if (!dir.mkdirs() && !dir.isDirectory()) return;
-        current = new WeatherBridge(dir, new File(root, "usr/libexec/hakios-weather").isFile(),
-                new File(root, "private/var/run/hakios-weather.sock"));
+        current = new WeatherBridge(dir, new File(root, "usr/libexec/andos-weather").isFile(),
+                new File(root, "private/var/run/andos-weather.sock"));
         current.observer.startWatching();
         current.reset();
     }
@@ -352,7 +352,7 @@ final class WeatherBridge {
                 String domain = response.getString("error");
                 int code = response.getInt("code");
                 failure = new JSONObject().put("domain", domain).put("code", code);
-                if ("HakiOS.WeatherKit.Authorization".equals(domain) && code > 0) {
+                if ("AndOS.WeatherKit.Authorization".equals(domain) && code > 0) {
                     failure.put("missing", response.getJSONArray("missing"));
                     appleStatus = "missing_entitlement";
                     nextApple = Long.MAX_VALUE;

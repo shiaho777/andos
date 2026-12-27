@@ -1,4 +1,4 @@
-#define HAKIOS_APK_GPU 1
+#define ANDOS_APK_GPU 1
 #include "../../userland/src/vulkan_gl.c"
 #include <assert.h>
 
@@ -68,9 +68,9 @@ test_lifetime(void)
 static void
 test_contexts(void)
 {
-	struct hakios_gl *a = hakios_gl_create(3), *b = hakios_gl_create(3);
+	struct andos_gl *a = andos_gl_create(3), *b = andos_gl_create(3);
 	assert(a && b && a->slot != b->slot);
-	hakios_gl_make_current(a);
+	andos_gl_make_current(a);
 	glViewport(1, 2, 100, 200);
 	glEnable(GL_BLEND);
 	glActiveTexture(0x84c8);
@@ -78,7 +78,7 @@ test_contexts(void)
 	glBindFramebuffer(GL_FRAMEBUFFER, 7);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 41, 0);
 	glActiveTexture(0x84d0);
-	hakios_gl_make_current(b);
+	andos_gl_make_current(b);
 	GLint values[4];
 	glGetIntegerv(GL_VIEWPORT, values);
 	assert(!values[2] && !glIsEnabled(GL_BLEND) && !glGetError());
@@ -86,7 +86,7 @@ test_contexts(void)
 	glBindFramebuffer(GL_FRAMEBUFFER, 7);
 	glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, values);
 	assert(values[0] == 0);
-	hakios_gl_make_current(a);
+	andos_gl_make_current(a);
 	glGetIntegerv(GL_VIEWPORT, values);
 	assert(values[0] == 1 && values[1] == 2 && values[2] == 100 && values[3] == 200);
 	assert(glIsEnabled(GL_BLEND) && glGetError() == GL_INVALID_ENUM);
@@ -111,14 +111,14 @@ test_contexts(void)
 	apk_queue->host_generation++;
 	assert(apk_ensure_generation());
 	assert(records(HKGPU_SHADER) == 2 && records(HKGPU_PIPELINE) == 1 && records(HKGPU_UNIFORM) == 1);
-	hakios_gl_make_current(b);
+	andos_gl_make_current(b);
 	glUseProgram(program);
 	glDeleteProgram(program);
-	hakios_gl_destroy(a);
+	andos_gl_destroy(a);
 	assert(glIsProgram(program));
 	glUseProgram(0);
 	assert(!glIsProgram(program));
-	hakios_gl_destroy(b);
+	andos_gl_destroy(b);
 }
 
 int

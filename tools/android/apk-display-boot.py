@@ -15,7 +15,7 @@ from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_APK = ROOT / "apk/com.hakios.vm/app/build/outputs/apk/debug/app-debug.apk"
+DEFAULT_APK = ROOT / "apk/com.andos.vm/app/build/outputs/apk/debug/app-debug.apk"
 
 
 def check_switches(path, ring_address, initial_hz, rates, vm, channel=None):
@@ -91,7 +91,7 @@ def check_display(apk_path, qemu, accel, hz, work, system_disk, switches=(), not
             "-drive", "if=pflash,format=raw,file=edk2-arm-vars.fd",
             "-drive", "if=virtio,format=raw,file=fat:rw:esp",
             "-device", "loader,file=ios.bin,addr=0xc8000000,force-raw=on", "-device", "ramfb",
-            "-serial", "file:guest.log", "-fw_cfg", f"name=opt/hakios/display-hz,string={hz}"]
+            "-serial", "file:guest.log", "-fw_cfg", f"name=opt/andos/display-hz,string={hz}"]
     if notify_switches:
         args.extend(["-chardev", "socket,id=gpuevent,path=gpuevent.sock,server=on,wait=off", "-serial", "chardev:gpuevent"])
     else:
@@ -135,7 +135,7 @@ def check_display(apk_path, qemu, accel, hz, work, system_disk, switches=(), not
                     cmd = re.search(rb"(?m)^cmdline: ([^\r\n]+)[\r\n]", text)
                     if cmd:
                         refresh_args = [arg for arg in cmd[1].split() if arg.startswith(b"fb_hz=")]
-                    descriptor = re.search(rb"HakiOS scanout: ([0-9a-fA-F]+) (\d+) (\d+) (\d+) ([0-9a-fA-F]+)[\r\n]", text)
+                    descriptor = re.search(rb"AndOS scanout: ([0-9a-fA-F]+) (\d+) (\d+) (\d+) ([0-9a-fA-F]+)[\r\n]", text)
                     if descriptor:
                         if panel_tail and ring_address is None:
                             check_panel_tail(work / "scanout.ram", descriptor, vm)
@@ -199,7 +199,7 @@ def main():
         if not args.vsync_timing.parent.is_dir():
             parser.error(f"report directory not found: {args.vsync_timing.parent}")
         args.notify_switches = True
-        args.apk = args.apk or DEFAULT_APK.parents[1] / "latency/hakios-latency-debug.apk"
+        args.apk = args.apk or DEFAULT_APK.parents[1] / "latency/andos-latency-debug.apk"
     args.apk = args.apk or DEFAULT_APK
     if args.notify_switches and not args.switch_hz:
         parser.error("--notify-switches requires --switch-hz")
@@ -215,7 +215,7 @@ def main():
     qemu = shutil.which(args.qemu)
     if not qemu:
         parser.error(f"QEMU executable not found: {args.qemu}")
-    with tempfile.TemporaryDirectory(prefix="hakios-display-boot-") as work:
+    with tempfile.TemporaryDirectory(prefix="andos-display-boot-") as work:
         check_display(args.apk, str(Path(qemu).resolve()), accel, args.refresh_hz, Path(work), args.system_disk,
                       args.switch_hz, args.notify_switches, args.vsync_timing, args.check_panel_tail)
 

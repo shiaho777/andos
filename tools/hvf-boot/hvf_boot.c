@@ -164,7 +164,7 @@ ec_of(unsigned long esr)
 int
 main(int argc, char **argv)
 {
-	const char *image = argc > 1 ? argv[1] : "/tmp/hakios-bootstub/bootstub.bin";
+	const char *image = argc > 1 ? argv[1] : "/tmp/andos-bootstub/bootstub.bin";
 	void *ram = NULL;
 	hv_vcpu_t vcpu = 0;
 	hv_vcpu_exit_t *exitp = NULL;
@@ -294,7 +294,7 @@ main(int argc, char **argv)
 						gpu->create_ipa = 0;
 					} else if (rec->op == HKGPU_FRAME_END && scan) {
 						struct hkgpu_frame_end *e = (struct hkgpu_frame_end *)payload;
-						FILE *ppm = fopen("/tmp/hakios-hvf-boot/frame.ppm", "wb");
+						FILE *ppm = fopen("/tmp/andos-hvf-boot/frame.ppm", "wb");
 						unsigned int i, bad = 0;
 						unsigned char px[4] = {
 							(unsigned char)clear,
@@ -329,7 +329,7 @@ main(int argc, char **argv)
 			}
 			fwrite(box->text, 1, box->length, stdout);
 			if (box->magic == BOOTSTUB_MAGIC && box->status == BOOTSTUB_STATUS_HALT &&
-			    strstr(box->text, "hakios-bootstub\n") &&
+			    strstr(box->text, "andos-bootstub\n") &&
 			    strstr(box->text, "halt\n") && presented &&
 			    gpu->completed_frame == 1) {
 				hv_vcpu_destroy(vcpu);

@@ -45,7 +45,7 @@ def build_window(sdk, output):
         "-Wall", "-Wextra", "-Werror", "-O2", "-fobjc-arc", "-dynamiclib",
         "-framework", "Foundation", "-framework", "UIKit", "-framework", "CoreGraphics",
         "-framework", "CoreFoundation", "-framework", "QuartzCore",
-        "-install_name", "/Library/HakiOS/HakiOSWindow.dylib", HERE / "UIKitMain.m",
+        "-install_name", "/Library/AndOS/AndOSWindow.dylib", HERE / "UIKitMain.m",
         HERE / "UIKitLifecycle.m", HERE / "UIKitControls.m", HERE / "UIKitEditor.m",
         HERE / "UIKitScroll.m", HERE / "UIKitPointer.m", HERE / "UIKitDisplay.m",
         HERE / "UIKitDefaults.m", "-o", output)
@@ -56,7 +56,7 @@ def build_window(sdk, output):
 def build_atlas(sdk, work, output):
     app = work / "Atlas.app"
     app.mkdir()
-    info = dict(CFBundleIdentifier="org.hakios.atlas", CFBundlePackageType="APPL",
+    info = dict(CFBundleIdentifier="org.andos.atlas", CFBundlePackageType="APPL",
                 CFBundleName="Atlas", CFBundleExecutable="Atlas", CFBundleVersion="1",
                 CFBundleShortVersionString="1.0", MinimumOSVersion="16.5",
                 CFBundleSupportedPlatforms=["iPhoneOS"], LSRequiresIPhoneOS=True)
@@ -102,7 +102,7 @@ def build_kernel(args, work, output):
 
 def resource(node):
     if not node.decmpfs or struct.unpack_from("<II", node.decmpfs) != (apfs.DECMPFS_MAGIC, 4):
-        raise ValueError("Expected HakiOS zlib resource fork")
+        raise ValueError("Expected AndOS zlib resource fork")
     flags, info = node.xattrs[apfs.RSRC_FORK_XATTR_NAME]
     oid, size = struct.unpack_from("<QQ", info)
     extents = node.vol.extents(oid)
@@ -248,12 +248,12 @@ def main():
         libs = work / "runtime/jniLibs/arm64-v8a"
         assets.mkdir(parents=True)
         libs.mkdir(parents=True)
-        kernel = libs / "libhakios_userspace.so"
+        kernel = libs / "libandos_userspace.so"
         build_kernel(args, work, kernel)
         run("xcrun", "clang", "-target", "arm64-apple-ios16.5", "-isysroot", args.sdk,
             "-Wall", "-Wextra", "-Werror", "-O2", HERE / "probe.c", "-o", assets / "probe")
         run("codesign", "-s", "-", "-f", assets / "probe")
-        window = assets / "HakiOSWindow.dylib"
+        window = assets / "AndOSWindow.dylib"
         build_window(args.sdk, window)
         build_atlas(args.sdk, work, assets / "Atlas.ipa")
         build_orbit = runpy.run_path(str(REPO / "tools/android/fixtures/build_orbit.py"))["build_orbit"]

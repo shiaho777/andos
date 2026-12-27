@@ -5,9 +5,9 @@ import unittest
 
 
 analyzer = runpy.run_path(str(Path(__file__).resolve().parents[1] / "apk-latency.py"))
-logcat = """I/HakiOSReplay(7): surface_layer HakiOS GPU#9
-I/HakiOSReplay(7): surface_query latency 1011000000 1013000000
-I/HakiOSReplay(7): first_presented 1 1000000000 1001000000 1002000000 1003000000 1012000000
+logcat = """I/AndOSReplay(7): surface_layer AndOS GPU#9
+I/AndOSReplay(7): surface_query latency 1011000000 1013000000
+I/AndOSReplay(7): first_presented 1 1000000000 1001000000 1002000000 1003000000 1012000000
 """
 
 
@@ -19,7 +19,7 @@ def display_trace():
         (2000, "GLThread-12 (7)", "dma_fence_init: " + acquire),
         (2900, sf, "tracing_mark_write: B|2|commit 15"),
         (3000, sf, "dma_fence_signaled: " + acquire),
-        (3100, sf, "tracing_mark_write: I|2|latchBuffer HakiOS GPU#9 - 1"),
+        (3100, sf, "tracing_mark_write: I|2|latchBuffer AndOS GPU#9 - 1"),
         (3200, sf, "tracing_mark_write: E|2"),
         (3300, sf, "tracing_mark_write: B|2|composite 15"),
         (3400, sf, "tracing_mark_write: B|2|HwcPresentDisplay 0"),
@@ -60,7 +60,7 @@ class DisplayFencesTest(unittest.TestCase):
         fence = next(line for line in data.splitlines(True) if "dma_fence_init: driver=hwc" in line)
         for old, new in [
             ("GLThread-12 (7)", "GLThread-12 (4)"), ("composite 15", "composite 16"),
-            ("HakiOS GPU#9", "HakiOS GPU#8"), ("dest_proc=3", "dest_proc=4"),
+            ("AndOS GPU#9", "AndOS GPU#8"), ("dest_proc=3", "dest_proc=4"),
             ("received: transaction=12", "received: transaction=14"), ("dest_thread=2 reply", "dest_thread=5 reply"),
             ("1.012000:", "1.012030:"), (fence, fence + fence.replace("seqno=5", "seqno=6")),
             ("1.003900: tracing_mark_write: E|3", "1.003900: tracing_mark_write: I|3|other"),
@@ -71,7 +71,7 @@ class DisplayFencesTest(unittest.TestCase):
     def test_query_provenance(self):
         for log in [logcat.replace("(7): surface_query", "(8): surface_query"),
                     logcat.replace("1013000000", "1011500000"),
-                    logcat + "I/HakiOSReplay(7): surface_query list 1011000000 1013000000\n"]:
+                    logcat + "I/AndOSReplay(7): surface_query list 1011000000 1013000000\n"]:
             with self.subTest(log=log):
                 self.assertNotIn("present_during_query", self.analyze(display_trace(), log))
 

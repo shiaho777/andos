@@ -47,7 +47,7 @@ static BOOL playDualFrames(io_connect_t fb, int32_t w, int32_t h, AvcStream *str
 
 static BOOL checkDualPlayback(id<MTLCommandQueue> queue, id<MTLLibrary> library)
 {
-    id<MTLFunction> function = [library newFunctionWithName:@"hakios_avc"];
+    id<MTLFunction> function = [library newFunctionWithName:@"andos_avc"];
     id<MTLComputePipelineState> pipeline = [queue.device newComputePipelineStateWithFunction:function error:NULL];
     id<MTLBuffer> output = [queue.device newBufferWithLength:AvcWidth * AvcHeight * 4 * sizeof(float)
                                                     options:MTLResourceStorageModeShared];

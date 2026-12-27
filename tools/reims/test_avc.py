@@ -48,14 +48,14 @@ class MediaServiceTest(unittest.TestCase):
     def setUp(self):
         self.guest = [
             "reims: media client pid=8",
-            "hakios: mediaserverd: MediaCodec AVC registration status=0",
-            "hakios: mediaserverd: AVC pid=30 MediaCodec=1",
-            "hakios: mediaserverd: AVC pid=30 MediaCodec=1",
-            "hakios: mediaserverd: AVC pid=30 MediaCodec=0",
+            "andos: mediaserverd: MediaCodec AVC registration status=0",
+            "andos: mediaserverd: AVC pid=30 MediaCodec=1",
+            "andos: mediaserverd: AVC pid=30 MediaCodec=1",
+            "andos: mediaserverd: AVC pid=30 MediaCodec=0",
             "reims: media fallback verified 6 frames with both sessions open",
             "reims: media session 2 verified 6 frames, 152064 NV12 bytes, timing and BT.709",
             "reims: media session 1 verified 6 frames, 152064 NV12 bytes, timing and BT.709",
-            "hakios: mediaserverd: AVC pid=30 MediaCodec=1",
+            "andos: mediaserverd: AVC pid=30 MediaCodec=1",
             "reims: media session 3 verified 6 frames, 152064 NV12 bytes, timing and BT.709",
             "reims: media default VideoToolbox sessions verified",
         ]
@@ -126,11 +126,11 @@ class AssetReaderTest(unittest.TestCase):
     def setUp(self):
         self.guest = [
             "reims: asset client pid=8",
-            "hakios: mediaserverd: MediaCodec AVC registration status=0",
+            "andos: mediaserverd: MediaCodec AVC registration status=0",
             "reims: asset verified 6 compressed H.264 samples at 1001/30000",
-            "hakios: mediaserverd: AVC pid=29 MediaCodec=1",
+            "andos: mediaserverd: AVC pid=29 MediaCodec=1",
             "reims: asset start=0 count=6 verified MP4 timing and 12 Metal planes",
-            "hakios: mediaserverd: AVC pid=29 MediaCodec=1",
+            "andos: mediaserverd: AVC pid=29 MediaCodec=1",
             "reims: asset start=2 count=3 verified MP4 timing and 6 Metal planes",
             "reims: asset AVAssetReader and CVMetalTextureCache verified",
         ]
@@ -217,10 +217,10 @@ class AssetReaderTest(unittest.TestCase):
 class PlayerTest(unittest.TestCase):
     def setUp(self):
         frames = [f"reims: player frame {i} verified" for i in range(6)]
-        self.opened = "hakios: mediaserverd: AVC pid=29 MediaCodec=1"
+        self.opened = "andos: mediaserverd: AVC pid=29 MediaCodec=1"
         self.guest = [
             "reims: player client pid=8",
-            "hakios: mediaserverd: MediaCodec AVC registration status=0",
+            "andos: mediaserverd: MediaCodec AVC registration status=0",
             self.opened,
             *frames[:2], "reims: player clock paused", *frames[2:],
             "reims: player end start=0 layer ready at 1s",

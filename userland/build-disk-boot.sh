@@ -16,8 +16,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/root/sbin" "$work/root/private" "$work/root/dev" "$work/root/system"
 cp -R "$root" "$work/root/redwood"
-rm -f "$work/root/redwood/LaunchDaemons/com.hakios.demo.plist" \
-    "$work/root/redwood/LaunchDaemons/com.hakios.varstore.plist"
+rm -f "$work/root/redwood/LaunchDaemons/com.andos.demo.plist" \
+    "$work/root/redwood/LaunchDaemons/com.andos.varstore.plist"
 touch "$work/root/redwood/etc/quiet"
 compile_static() {
     source_file=$1
@@ -33,16 +33,16 @@ if [ -n "${7:-}" ]; then
     test -z "${4:-}"
     test -f "$7/reims-graphics"
     test -f "$7/Info.plist"
-    if ! grep -q '^/redwood/lib/libhakios\.media\.dylib .*mediaserverd' "$work/root/redwood/etc/inject.conf"; then
-        printf '%s\n' '/redwood/lib/libhakios.media.dylib mediaserverd' >> "$work/root/redwood/etc/inject.conf"
+    if ! grep -q '^/redwood/lib/libandos\.media\.dylib .*mediaserverd' "$work/root/redwood/etc/inject.conf"; then
+        printf '%s\n' '/redwood/lib/libandos.media.dylib mediaserverd' >> "$work/root/redwood/etc/inject.conf"
     fi
-    rm -f "$work/root/redwood/lib/libhakios.gl.dylib"
+    rm -f "$work/root/redwood/lib/libandos.gl.dylib"
     mkdir -p "$work/root/redwood/lib/Extensions"
     cp -R "$7" "$work/root/redwood/lib/Extensions/reims-graphics.bundle"
-    metal_args=(-DHAKIOS_METAL_BOARD)
+    metal_args=(-DANDOS_METAL_BOARD)
 fi
 compile_static disk_stage0.c "$work/root/sbin/launchd" ${metal_args[@]+"${metal_args[@]}"}
-compile_static init.c "$work/root/redwood/sbin/init" -DHAKIOS_APK -isysroot "$THEOS/sdks/iPhoneOS16.5.sdk" \
+compile_static init.c "$work/root/redwood/sbin/init" -DANDOS_APK -isysroot "$THEOS/sdks/iPhoneOS16.5.sdk" \
     -idirafter "$XNU_SRC/bsd" "$repo/userland/src/apk_network.c"
 compile_static var_store.c "$work/root/redwood/bin/var_store"
 
@@ -60,23 +60,23 @@ fi
 if [ -f "$work/root/redwood/bin/hello_dyn" ]; then
     xnu-clang "${dynamic_flags[@]}" -O1 -o "$work/root/redwood/bin/hello_dyn" "$repo/userland/src/hello_dyn.c"
 fi
-if [ -n "${7:-}" ] || [ -f "$work/root/redwood/lib/libhakios.media.dylib" ]; then
-    xnu-clang "${dynamic_flags[@]}" ${metal_args[@]+"${metal_args[@]}"} -O2 -dynamiclib -install_name /redwood/lib/libhakios.media.dylib \
+if [ -n "${7:-}" ] || [ -f "$work/root/redwood/lib/libandos.media.dylib" ]; then
+    xnu-clang "${dynamic_flags[@]}" ${metal_args[@]+"${metal_args[@]}"} -O2 -dynamiclib -install_name /redwood/lib/libandos.media.dylib \
         -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework IOSurface -lobjc \
-        -o "$work/root/redwood/lib/libhakios.media.dylib" "$repo/userland/src/inject_media.c" \
+        -o "$work/root/redwood/lib/libandos.media.dylib" "$repo/userland/src/inject_media.c" \
         "$repo/userland/src/camera_device.c" "$repo/userland/src/camera_isp.c"
 fi
 mcm_trace=()
 if [ "${5:-}" = trace ]; then
-    mcm_trace=(-DHAKIOS_MCM_TIMING "$repo/userland/src/inject_mcm.c")
+    mcm_trace=(-DANDOS_MCM_TIMING "$repo/userland/src/inject_mcm.c")
 fi
-xnu-clang "${dynamic_flags[@]}" -DHAKIOS_APK -O1 \
-    -dynamiclib -install_name /redwood/lib/libhakios.dylib -framework CoreFoundation -framework IOKit -lobjc \
-    -o "$work/root/redwood/lib/libhakios.dylib" "$repo/userland/src/inject.c" ${mcm_trace[@]+"${mcm_trace[@]}"}
+xnu-clang "${dynamic_flags[@]}" -DANDOS_APK -O1 \
+    -dynamiclib -install_name /redwood/lib/libandos.dylib -framework CoreFoundation -framework IOKit -lobjc \
+    -o "$work/root/redwood/lib/libandos.dylib" "$repo/userland/src/inject.c" ${mcm_trace[@]+"${mcm_trace[@]}"}
 xnu-clang "${dynamic_flags[@]}" -O1 \
-    -dynamiclib -install_name /redwood/lib/libhakios.sb.dylib -framework CoreFoundation -framework IOKit -lobjc \
-    -o "$work/root/redwood/lib/libhakios.sb.dylib" "$repo/userland/src/inject_sb.c"
-xnu-clang "${dynamic_flags[@]}" -idirafter "$XNU_SRC/bsd" -DHAKIOS_APK -O1 -fobjc-arc \
+    -dynamiclib -install_name /redwood/lib/libandos.sb.dylib -framework CoreFoundation -framework IOKit -lobjc \
+    -o "$work/root/redwood/lib/libandos.sb.dylib" "$repo/userland/src/inject_sb.c"
+xnu-clang "${dynamic_flags[@]}" -idirafter "$XNU_SRC/bsd" -DANDOS_APK -O1 -fobjc-arc \
     -framework Foundation -framework SystemConfiguration -o "$work/root/redwood/bin/net_test" \
     "$repo/userland/src/net_test.m"
 wifi_bundle="$work/root/redwood/Library/PreferenceBundles/WiFiSettings.bundle"
@@ -98,9 +98,9 @@ if [ -n "${4:-}" ]; then
         "$4" "$work/vulkan_stubs.c" "$work/exported-gl.txt" "$repo/userland/src/eagl.c"
     python3 "$repo/userland/mkeagl.py" "$repo/userland/src/eagl_slots.txt" "$4" "$work/exported-gl.txt" \
         "$repo/userland/src/eagl.c" > "$work/eagl_gen.h"
-    xnu-clang "${dynamic_flags[@]}" -DHAKIOS_APK_GPU -O2 \
-        -dynamiclib -install_name /redwood/lib/libhakios.gl.dylib -I"$work" -framework CoreFoundation \
-        -framework IOKit -framework IOSurface -lobjc -o "$work/root/redwood/lib/libhakios.gl.dylib" \
+    xnu-clang "${dynamic_flags[@]}" -DANDOS_APK_GPU -O2 \
+        -dynamiclib -install_name /redwood/lib/libandos.gl.dylib -I"$work" -framework CoreFoundation \
+        -framework IOKit -framework IOSurface -lobjc -o "$work/root/redwood/lib/libandos.gl.dylib" \
         "$repo/userland/src/eagl.c" "$repo/userland/src/vulkan_gl.c" "$work/vulkan_stubs.c"
     graphics_args=' gl=1 glblit=0 ca_vbl=1 apk_gpu_events=1'
 fi
@@ -108,11 +108,11 @@ timing_args=
 if [ "${5:-}" = trace ]; then
     timing_args=' touch_lat=1 cpuload=1000 glslow=1000 sb_sample=1 sb_cpu=1 apfs_hot=1'
     xnu-clang "${dynamic_flags[@]}" -O2 -fblocks -dynamiclib \
-        -install_name /redwood/lib/libhakios.ls.dylib -framework CoreFoundation -lobjc \
-        -o "$work/root/redwood/lib/libhakios.ls.dylib" "$repo/userland/src/inject_ls.c"
-    printf '%s\n' '/redwood/lib/libhakios.ls.dylib lsd' >> "$work/root/redwood/etc/inject.conf"
+        -install_name /redwood/lib/libandos.ls.dylib -framework CoreFoundation -lobjc \
+        -o "$work/root/redwood/lib/libandos.ls.dylib" "$repo/userland/src/inject_ls.c"
+    printf '%s\n' '/redwood/lib/libandos.ls.dylib lsd' >> "$work/root/redwood/etc/inject.conf"
 fi
-if [ "${HAKIOS_APK_LATENCY:-0}" = 1 ]; then
+if [ "${ANDOS_APK_LATENCY:-0}" = 1 ]; then
     timing_args="$timing_args apk_latency=1"
 fi
 python3 -B - "$work/root/redwood/LaunchDaemons" "${7:-}" "$repo/userland" <<'PY'
@@ -154,7 +154,7 @@ if sys.argv[2]:
         if not path.exists():
             path.write_bytes(plistlib.dumps(job))
 
-path = jobs / "com.hakios.wifi.plist"
+path = jobs / "com.andos.wifi.plist"
 job = plistlib.loads(path.read_bytes())
 job["ProgramArguments"][-1] = "virtio"
 job["POSIXSpawnType"] = "Interactive"
@@ -207,8 +207,8 @@ if not path.exists():
         "StandardErrorPath": "/dev/console",
     }))
 
-(jobs / "com.hakios.installer.plist").write_bytes(plistlib.dumps({
-    "Label": "com.hakios.installer",
+(jobs / "com.andos.installer.plist").write_bytes(plistlib.dumps({
+    "Label": "com.andos.installer",
     "ProgramArguments": ["/redwood/bin/apk_install"],
     "RunAtLoad": True,
     "POSIXSpawnType": "Interactive",

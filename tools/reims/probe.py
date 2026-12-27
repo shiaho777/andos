@@ -212,7 +212,7 @@ def add_media_client(work, sdk, mode, out, *, step_luma=False):
     finally:
         disk.close()
     client = root / "redwood/bin/media-test"
-    job = root / "redwood/LaunchDaemons/com.hakios.media-test.plist"
+    job = root / "redwood/LaunchDaemons/com.andos.media-test.plist"
     if client.exists() or job.exists() or not (job.parent / "com.apple.mediaserverd.plist").is_file():
         raise ValueError("Expected a Metal image with mediaserverd and no preinstalled media test")
     frameworks = ["-framework", "Foundation", "-framework", "CoreMedia", "-framework", "CoreVideo"]
@@ -227,7 +227,7 @@ def add_media_client(work, sdk, mode, out, *, step_luma=False):
         if mode == "luma-xpc":
             library = client.with_name("luma.metallib")
             service = client.with_name("luma-service")
-            label = "com.hakios.luma-renderer"
+            label = "com.andos.luma-renderer"
             plist = job.with_name(label + ".plist")
             if any(path.exists() for path in (service, library, plist)):
                 raise ValueError("Unexpected preinstalled Luma service")
@@ -263,7 +263,7 @@ def add_media_client(work, sdk, mode, out, *, step_luma=False):
         frameworks.extend(["-framework", "VideoToolbox"])
     source = HERE / ("app_test.m" if app else f"{mode}_test.m")
     run("xcrun", "clang", *TARGET, "-isysroot", sdk, *flags, *frameworks, source, "-o", client)
-    settings = dict(Label="com.hakios.media-test", ProgramArguments=["/redwood/bin/media-test"],
+    settings = dict(Label="com.andos.media-test", ProgramArguments=["/redwood/bin/media-test"],
                     StandardErrorPath="/dev/console", StandardOutPath="/dev/console",
                     RunAtLoad=True, POSIXSpawnType="Interactive")
     signing = []
@@ -327,7 +327,7 @@ def android_link(args, work, idroid, reims):
                 if hashlib.sha256(shader).hexdigest() != manifest["sha256"].get(name):
                     raise ValueError(f"Unexpected Metal shader digest for {name}")
                 (work / "bootstrap/redwood/lib" / name).write_bytes(shader)
-        for name in ("libhakios_metal_host.so", "libreims_vgpu.so", "libreims_vgpu_compile.so"):
+        for name in ("libandos_metal_host.so", "libreims_vgpu.so", "libreims_vgpu_compile.so"):
             data = package.read("lib/arm64-v8a/" + name)
             if hashlib.sha256(data).hexdigest() != manifest["sha256"][name]:
                 raise ValueError(f"Unexpected Metal runtime digest for {name}")
@@ -338,12 +338,12 @@ def android_link(args, work, idroid, reims):
         "-I", reims / "guest/kext/src", "-I", reims / GRAPHICS, HERE / "host_check.cpp",
         "-lmediandk", "-static-libstdc++", "-Wl,-z,max-page-size=16384", "-o", staging / "relay")
     adb = ["adb", "-s", args.android]
-    name = "hakios-" + secrets.token_hex(10)
+    name = "andos-" + secrets.token_hex(10)
     remote = "/data/local/tmp/" + name
     log = args.out / "android.log"
     script = f"""cd {remote} || exit 1
 export HOME=$PWD TMPDIR=$PWD LD_LIBRARY_PATH=$PWD
-./libhakios_metal_host.so -v @{name} >host.log 2>&1 </dev/null &
+./libandos_metal_host.so -v @{name} >host.log 2>&1 </dev/null &
 host=$!
 trap 'result=$?; kill "$host" 2>/dev/null || result=1; wait "$host" || result=1; cat host.log >&2; exit "$result"' EXIT
 i=0
@@ -505,15 +505,15 @@ def verify_bgra(guest, host, pipelines):
 
 def media_service(guest, kind, codec="AVC"):
     clients = re.findall(rf"^reims: {kind} client pid=([1-9]\d*)$", guest, re.M)
-    servers = set(re.findall(rf"^hakios: mediaserverd: {codec} pid=([1-9]\d*) MediaCodec=", guest, re.M))
+    servers = set(re.findall(rf"^andos: mediaserverd: {codec} pid=([1-9]\d*) MediaCodec=", guest, re.M))
     if len(clients) != 1 or len(servers) != 1 or clients[0] in servers:
         raise RuntimeError("Expected separate, stable VideoToolbox client and server")
-    if (guest.count(f"hakios: mediaserverd: MediaCodec {codec} registration status=0") != 1 or
+    if (guest.count(f"andos: mediaserverd: MediaCodec {codec} registration status=0") != 1 or
             "userabort: mediaserverd[" in guest or "userabort: media-test[" in guest or
             re.search(r"com\.apple\.mediaserverd \[\d+\].*exited due to", guest)):
         raise RuntimeError("Media service failed or restarted")
-    markers = [line for line in guest.splitlines() if line.startswith((f"reims: {kind} ", f"hakios: mediaserverd: {codec} pid="))]
-    return clients[0], f"hakios: mediaserverd: {codec} pid={servers.pop()} MediaCodec=", markers
+    markers = [line for line in guest.splitlines() if line.startswith((f"reims: {kind} ", f"andos: mediaserverd: {codec} pid="))]
+    return clients[0], f"andos: mediaserverd: {codec} pid={servers.pop()} MediaCodec=", markers
 
 
 def verify_decodes(host, sessions, allow_open=False, codec="AVC"):
@@ -565,7 +565,7 @@ def verify_luma_xpc(guest, host, app_pid):
     if not service or service[1] == app_pid:
         raise RuntimeError(f"Unexpected Luma renderer connection {events}")
     pid = service[1]
-    exits = list(re.finditer(r"com\.hakios\.luma-renderer \[(\d+)\].*?exited due to (.+)$", guest, re.M))
+    exits = list(re.finditer(r"com\.andos\.luma-renderer \[(\d+)\].*?exited due to (.+)$", guest, re.M))
     expected = [f"reims: renderer completed pid={pid} scene={scene} signal={2*i+1} readback={576 if i else 0}"
                 for i, scene in enumerate(LUMA_SCENES)]
     if (events[1:] != expected or
@@ -602,12 +602,12 @@ def verify_luma_xpc(guest, host, app_pid):
 
 def verify_luma(out, guest, xpc_host=None):
     events = [line for line in guest.splitlines() if line.startswith("reims: luma ")]
-    if events != ["reims: luma installed org.hakios.luma", "reims: luma open requested", "reims: luma rendered"]:
+    if events != ["reims: luma installed org.andos.luma", "reims: luma open requested", "reims: luma rendered"]:
         raise RuntimeError(f"Unexpected Luma results {events}")
-    clients = re.findall(r"UIKitApplication:org\.hakios\.luma\[.*?Successfully spawned Luma\[(\d+)\]", guest)
-    states = re.findall(r"<sceneID:org\.hakios\.luma-default> .* -> (\w+)", guest)
+    clients = re.findall(r"UIKitApplication:org\.andos\.luma\[.*?Successfully spawned Luma\[(\d+)\]", guest)
+    states = re.findall(r"<sceneID:org\.andos\.luma-default> .* -> (\w+)", guest)
     if (len(clients) != 1 or not states or states[-1] != "foreground" or
-            re.search(r"userabort: (Luma|media-test)\[|UIKitApplication:org\.hakios\.luma.*exited due to", guest)):
+            re.search(r"userabort: (Luma|media-test)\[|UIKitApplication:org\.andos\.luma.*exited due to", guest)):
         raise RuntimeError("Luma did not remain in the foreground")
     created = rf"MiniIOSurface: Luma\[{clients[0]}\] created surface ([1-9]\d*): 670x730 'BGRA'"
     surfaces = {match[1]: match.start() for match in re.finditer(created, guest)}
@@ -736,14 +736,14 @@ def verify_captures(guest, app, count):
 
 def verify_prism(out, guest, host):
     events = [line for line in guest.splitlines() if line.startswith("reims: prism ")]
-    if events != ["reims: prism installed org.hakios.prism", "reims: prism open requested", "reims: prism playback ended"]:
+    if events != ["reims: prism installed org.andos.prism", "reims: prism open requested", "reims: prism playback ended"]:
         raise RuntimeError(f"Unexpected Prism installation or playback results {events}")
-    clients = re.findall(r"UIKitApplication:org\.hakios\.prism\[.*?Successfully spawned Prism\[(\d+)\]", guest)
-    servers = re.findall(r"^hakios: mediaserverd: AVC pid=(\d+) MediaCodec=(\d+)$", guest, re.M)
+    clients = re.findall(r"UIKitApplication:org\.andos\.prism\[.*?Successfully spawned Prism\[(\d+)\]", guest)
+    servers = re.findall(r"^andos: mediaserverd: AVC pid=(\d+) MediaCodec=(\d+)$", guest, re.M)
     if (len(clients) != 1 or len(servers) != 1 or servers[0][0] == clients[0] or servers[0][1] != "1" or
-            guest.count("hakios: mediaserverd: MediaCodec AVC registration status=0") != 1 or
-            not re.search(r"<sceneID:org\.hakios\.prism-default> .* -> foreground", guest) or
-            re.search(r"userabort: (Prism|mediaserverd|media-test)\[|(?:UIKitApplication:org\.hakios\.prism|com\.apple\.mediaserverd).*exited due to", guest)):
+            guest.count("andos: mediaserverd: MediaCodec AVC registration status=0") != 1 or
+            not re.search(r"<sceneID:org\.andos\.prism-default> .* -> foreground", guest) or
+            re.search(r"userabort: (Prism|mediaserverd|media-test)\[|(?:UIKitApplication:org\.andos\.prism|com\.apple\.mediaserverd).*exited due to", guest)):
         raise RuntimeError("Prism or its media service did not run in the foreground as expected")
     verify_captures(guest, "Prism", 6)
     verify_decodes(host, (6,), allow_open=True)
@@ -842,10 +842,10 @@ def verify_springboard(out, widgets=False):
                            f"unexpected fallbacks {sorted(unexpected)}, see {out}")
     required = ["Darwin Bootstrapper Version", "MiniIOSurface: SpringBoard[", "MiniIOSurface: backboardd[",
                 "reims: QuartzCore named pipeline created:",
-                "hakios: the server has an accelerated renderer"]
+                "andos: the server has an accelerated renderer"]
     failed = ["Metal write timeout", "refused the naming",
               "Metal failed to build render pipeline", "OS_REASON_COREANIMATION", "panic(cpu ",
-              "Metal failed to load pipeline library", "hakios: no accelerated renderer"]
+              "Metal failed to load pipeline library", "andos: no accelerated renderer"]
     if widgets:
         required.extend(["MiniIOSurface: chronod[", "reims: RenderBox named pipeline created:",
                          "reims: RenderBox RGB8_444_2P pipeline created: 34121e00000000:1",
@@ -1164,30 +1164,30 @@ def run_guest(args, work, link):
     extra = {}
     if link:
         fd = link.fileno()
-        extra = {"pass_fds": (fd,), "env": {**os.environ, "HAKIOS_REIMS_FD": str(fd),
-                                           "HAKIOS_REIMS_PANEL": str(out.resolve())}}
+        extra = {"pass_fds": (fd,), "env": {**os.environ, "ANDOS_REIMS_FD": str(fd),
+                                           "ANDOS_REIMS_PANEL": str(out.resolve())}}
         if args.springboard:
-            extra["env"]["HAKIOS_REIMS_SPRINGBOARD"] = "1"
+            extra["env"]["ANDOS_REIMS_SPRINGBOARD"] = "1"
         else:
-            extra["env"].pop("HAKIOS_REIMS_SPRINGBOARD", None)
+            extra["env"].pop("ANDOS_REIMS_SPRINGBOARD", None)
         for name in ("prism", "luma", "media"):
-            key = f"HAKIOS_REIMS_{name.upper()}"
+            key = f"ANDOS_REIMS_{name.upper()}"
             if args.media == name or (name == "luma" and args.media == "luma-xpc"):
                 extra["env"][key] = "1"
             else:
                 extra["env"].pop(key, None)
         if args.media == "luma-xpc":
-            extra["env"]["HAKIOS_REIMS_LUMA_XPC"] = "1"
+            extra["env"]["ANDOS_REIMS_LUMA_XPC"] = "1"
         else:
-            extra["env"].pop("HAKIOS_REIMS_LUMA_XPC", None)
+            extra["env"].pop("ANDOS_REIMS_LUMA_XPC", None)
         if args.media == "player":
-            extra["env"]["HAKIOS_REIMS_PLAYER"] = "1"
+            extra["env"]["ANDOS_REIMS_PLAYER"] = "1"
         else:
-            extra["env"].pop("HAKIOS_REIMS_PLAYER", None)
+            extra["env"].pop("ANDOS_REIMS_PLAYER", None)
         if args.widgets:
-            extra["env"]["HAKIOS_REIMS_WIDGETS"] = "1"
+            extra["env"]["ANDOS_REIMS_WIDGETS"] = "1"
         else:
-            extra["env"].pop("HAKIOS_REIMS_WIDGETS", None)
+            extra["env"].pop("ANDOS_REIMS_WIDGETS", None)
     command = [work / "xnu_boot", "--disk-boot", args.kernel or work / "kernel", work / "test.apfs", args.system_disk]
     log = out / "guest.log"
     finished = False
@@ -1227,7 +1227,7 @@ def run_guest(args, work, link):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Test loading the reims Metal bundle in HakiOS on Apple Silicon")
+    parser = argparse.ArgumentParser(description="Test loading the reims Metal bundle in AndOS on Apple Silicon")
     parser.add_argument("--android", metavar="SERIAL", help="Run Metal commands and verify Vulkan readback via adb")
     parser.add_argument("--springboard", action="store_true", help="Boot the packaged Metal SpringBoard image via HVF")
     media = parser.add_mutually_exclusive_group()
@@ -1274,7 +1274,7 @@ def main():
     if args.springboard or args.pipelines:
         check_board_shaders(args.system_disk, args.pipelines, args.widgets)
     args.out.mkdir(parents=True, exist_ok=False)
-    with tempfile.TemporaryDirectory(prefix="hakios-reims-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="andos-reims-") as tmp:
         work = Path(tmp)
         idroid, reims = prepare(work, args.archives)
         if args.springboard:

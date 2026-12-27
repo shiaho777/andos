@@ -63,7 +63,7 @@ index 9ae8387..75d9d75 100644
 -                // Not running yet, or gone: try again.
 +                if (notified && running && allowShared) {
 +                    allowShared = false;
-+                    android.util.Log.w("HakiScanout", "Falling back to socket frames", e);
++                    android.util.Log.w("AndOSScanout", "Falling back to socket frames", e);
 +                }
              } finally {
                  releaseFrameBuffer();

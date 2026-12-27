@@ -13,7 +13,7 @@ static dispatch_queue_t snapshotWorker(void)
     dispatch_once(&once, ^{
         dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
                                                                              QOS_CLASS_USER_INITIATED, 0);
-        worker = dispatch_queue_create("com.hakios.snapshot", attr);
+        worker = dispatch_queue_create("com.andos.snapshot", attr);
     });
     return worker;
 }

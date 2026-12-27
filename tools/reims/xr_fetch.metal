@@ -1,13 +1,13 @@
 #include <metal_stdlib>
 using namespace metal;
 
-struct HakiOSAttachments {
+struct AndOSAttachments {
     float4 first [[color(0)]];
     float4 second [[color(1)]];
     float value [[color(2)]];
 };
 
-fragment HakiOSAttachments hakios_paint_xr(float4 position [[position]])
+fragment AndOSAttachments andos_paint_xr(float4 position [[position]])
 {
     uint x = uint(position.x);
     uint y = uint(position.y);
@@ -16,11 +16,11 @@ fragment HakiOSAttachments hakios_paint_xr(float4 position [[position]])
             float(32 + x + 64 * y)};
 }
 
-struct HakiOSReadback {
+struct AndOSReadback {
     float value [[color(2)]];
 };
 
-fragment HakiOSReadback hakios_fetch_xr(float4 first [[color(0)]], float4 second [[color(1)]],
+fragment AndOSReadback andos_fetch_xr(float4 first [[color(0)]], float4 second [[color(1)]],
                                        float value [[color(2)]])
 {
     float a = round(first.a * 5.0f);
@@ -28,7 +28,7 @@ fragment HakiOSReadback hakios_fetch_xr(float4 first [[color(0)]], float4 second
     return {value + 2048.0f * (round(first.r) + 2.0f * round(second.g) + 4.0f * a + 32.0f * b)};
 }
 
-fragment HakiOSReadback hakios_fetch_xr_srgb(float4 first [[color(0)]], float4 second [[color(1)]],
+fragment AndOSReadback andos_fetch_xr_srgb(float4 first [[color(0)]], float4 second [[color(1)]],
                                             float4 position [[position]])
 {
     uint lane = (uint(position.x) >> 2) & 7;
@@ -36,7 +36,7 @@ fragment HakiOSReadback hakios_fetch_xr_srgb(float4 first [[color(0)]], float4 s
     return {color[lane & 3]};
 }
 
-fragment float hakios_sample_xr(float4 position [[position]], texture2d<float> first [[texture(0)]],
+fragment float andos_sample_xr(float4 position [[position]], texture2d<float> first [[texture(0)]],
                                 texture2d<float> second [[texture(1)]])
 {
     constexpr sampler linear(coord::normalized, address::clamp_to_edge, filter::linear);
@@ -46,7 +46,7 @@ fragment float hakios_sample_xr(float4 position [[position]], texture2d<float> f
     return color[lane & 3];
 }
 
-kernel void hakios_read_xr(texture2d<float, access::read> first [[texture(0)]],
+kernel void andos_read_xr(texture2d<float, access::read> first [[texture(0)]],
                            texture2d<float, access::read> second [[texture(1)]],
                            device float *values [[buffer(0)]], uint index [[thread_position_in_grid]])
 {
@@ -56,7 +56,7 @@ kernel void hakios_read_xr(texture2d<float, access::read> first [[texture(0)]],
     values[index] = color[lane & 3];
 }
 
-fragment float4 hakios_paint_mip(float4 position [[position]], constant uint &mip [[buffer(0)]])
+fragment float4 andos_paint_mip(float4 position [[position]], constant uint &mip [[buffer(0)]])
 {
     return float4(uint(position.x) & 1, uint(position.y) & 1, mip & 1, (mip >> 1) & 1);
 }
@@ -71,7 +71,7 @@ static float mipLod(uint i)
     return float(i % 1024) / 128.0f - 1.0f - (i >= 1024 ? 0x1p-12f : 0.0f);
 }
 
-kernel void hakios_sample_mip(texture2d<float> image [[texture(0)]], sampler bound [[sampler(0)]],
+kernel void andos_sample_mip(texture2d<float> image [[texture(0)]], sampler bound [[sampler(0)]],
                              device float4 *values [[buffer(0)]], uint i [[thread_position_in_grid]])
 {
     constexpr sampler trilinear(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
@@ -79,7 +79,7 @@ kernel void hakios_sample_mip(texture2d<float> image [[texture(0)]], sampler bou
     values[i + 2048] = image.sample(bound, mipCoord(i), level(mipLod(i)));
 }
 
-fragment float hakios_draw_mip(float4 position [[position]], texture2d<float> image [[texture(0)]],
+fragment float andos_draw_mip(float4 position [[position]], texture2d<float> image [[texture(0)]],
                                sampler bound [[sampler(0)]])
 {
     uint i = uint(position.x) + 64 * uint(position.y);

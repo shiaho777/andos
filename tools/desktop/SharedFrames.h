@@ -27,7 +27,7 @@ class SharedFrames {
   }
 
   bool connect(int socket) {
-    int fd = static_cast<int>(syscall(SYS_memfd_create, "hakios-scanout", MFD_CLOEXEC | MFD_ALLOW_SEALING));
+    int fd = static_cast<int>(syscall(SYS_memfd_create, "andos-scanout", MFD_CLOEXEC | MFD_ALLOW_SEALING));
     if (fd < 0) return false;
     if (!ftruncate(fd, length) && !fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) {
       void* mapping = mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);

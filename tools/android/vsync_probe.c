@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include "hakios.apkgpu.h"
+#include "andos.apkgpu.h"
 
 enum { Clients = 2, VSync = 5, SetNotifications = 72 };
 
@@ -44,12 +44,12 @@ static void delivered(void *context, IOReturn result, void **args, uint32_t size
         if (!client->requested_trace) {
             uint64_t enable = 1;
             check("enable trace", IOConnectCallScalarMethod(client->connection,
-                HAKIOS_APKGPU_VSYNC_TRACE_SELECTOR, &enable, 1, NULL, NULL));
+                ANDOS_APKGPU_VSYNC_TRACE_SELECTOR, &enable, 1, NULL, NULL));
             client->requested_trace = 1;
         }
         return;
     }
-    if (size != HAKIOS_VSYNC_TRACE_ARGS || !client->requested_trace) fail("argument count", size);
+    if (size != ANDOS_VSYNC_TRACE_ARGS || !client->requested_trace) fail("argument count", size);
     struct sample *tick = &client->tick;
     uint64_t count = ((uint64_t)(uintptr_t)args[5] << 32) | (uintptr_t)args[4];
     uint64_t stamp = ((uint64_t)(uintptr_t)args[1] << 32) | (uintptr_t)args[0];
@@ -59,10 +59,10 @@ static void delivered(void *context, IOReturn result, void **args, uint32_t size
     tick->count = count;
     tick->previous_stamp = tick->stamp;
     tick->stamp = stamp;
-    tick->deadline = (uintptr_t)args[HAKIOS_VSYNC_DEADLINE];
-    tick->period = (uintptr_t)args[HAKIOS_VSYNC_PERIOD];
-    tick->fired = (uintptr_t)args[HAKIOS_VSYNC_FIRED];
-    tick->send = (uintptr_t)args[HAKIOS_VSYNC_SEND];
+    tick->deadline = (uintptr_t)args[ANDOS_VSYNC_DEADLINE];
+    tick->period = (uintptr_t)args[ANDOS_VSYNC_PERIOD];
+    tick->fired = (uintptr_t)args[ANDOS_VSYNC_FIRED];
+    tick->send = (uintptr_t)args[ANDOS_VSYNC_SEND];
     if (!tick->period || tick->deadline > stamp || (stamp - tick->deadline) % tick->period ||
         tick->fired > tick->send || tick->send > tick->received) fail("timing order", count);
 }

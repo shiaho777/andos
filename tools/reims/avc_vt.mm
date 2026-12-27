@@ -101,7 +101,7 @@ static OSStatus startDecoder(void *object, void *session, CMVideoFormatDescripti
     HKAVCVideoDecoder *decoder = [HKAVCVideoDecoder new];
     decoder->_codec = openCodec(format);
     if (strcmp(getprogname(), "mediaserverd") == 0)
-        fprintf(stderr, "hakios: mediaserverd: %s pid=%d MediaCodec=%d\n",
+        fprintf(stderr, "andos: mediaserverd: %s pid=%d MediaCodec=%d\n",
                 CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC ? "HEVC" : "AVC",
                 getpid(), !!decoder->_codec);
     if (!decoder->_codec) return kVTVideoDecoderNotAvailableNowErr;
@@ -235,7 +235,7 @@ static OSStatus createDecoder(CMVideoCodecType codec, CFAllocatorRef allocator, 
 
 static NSString *decoderID(bool hevc)
 {
-    return hevc ? @"org.hakios.mediacodec.hvc1" : @"org.hakios.mediacodec.avc1";
+    return hevc ? @"org.andos.mediacodec.hvc1" : @"org.andos.mediacodec.avc1";
 }
 
 static NSDictionary *decoderSpec(bool hevc)
@@ -246,9 +246,9 @@ static NSDictionary *decoderSpec(bool hevc)
 static OSStatus registerDecoder(bool service, bool hevc)
 {
     NSMutableDictionary *info = [@{
-        @"CMClassImplementationID": hevc ? @"org.hakios.mediacodec.hevc" : @"org.hakios.mediacodec",
+        @"CMClassImplementationID": hevc ? @"org.andos.mediacodec.hevc" : @"org.andos.mediacodec",
         (__bridge NSString *)kVTVideoDecoderList_DecoderID: decoderID(hevc),
-        (__bridge NSString *)kVTVideoDecoderList_CodecName: hevc ? @"HakiOS HEVC MediaCodec" : @"HakiOS H.264 MediaCodec",
+        (__bridge NSString *)kVTVideoDecoderList_CodecName: hevc ? @"AndOS HEVC MediaCodec" : @"AndOS H.264 MediaCodec",
         (__bridge NSString *)kVTVideoDecoder_IsHardwareAccelerated: @NO
     } mutableCopy];
     if (service) info[(__bridge NSString *)kVTVideoDecoderInfo_Rating] = @100;
@@ -268,7 +268,7 @@ static OSStatus registerDecoder(bool service, bool hevc)
 {
     OSStatus avc = registerDecoder(true, false);
     OSStatus hevc = registerDecoder(true, true);
-    fprintf(stderr, "hakios: mediaserverd: MediaCodec HEVC registration status=%d\n", (int)hevc);
+    fprintf(stderr, "andos: mediaserverd: MediaCodec HEVC registration status=%d\n", (int)hevc);
     return avc;
 }
 

@@ -240,7 +240,7 @@ bootstub_main(unsigned long fdt_pa)
 	box->length = 0;
 	box->text[0] = 0;
 
-	puts("hakios-bootstub\n");
+	puts("andos-bootstub\n");
 	read_fdt(fdt_pa);
 	if (ram_size != 0) {
 		unsigned long phys = ram_base & ~0x1fffffful;

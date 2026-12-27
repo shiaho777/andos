@@ -46,12 +46,12 @@ static BOOL checkRGB444(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     CFRelease(surface);
     if (!texture || texture.iosurface != surface || IOSurfaceGetPlaneCount(surface) != 2) return NO;
     MTLRenderPipelineDescriptor *pipeline = [MTLRenderPipelineDescriptor new];
-    pipeline.vertexFunction = [library newFunctionWithName:@"hakios_vertex"];
-    pipeline.fragmentFunction = [library newFunctionWithName:@"hakios_fragment"];
+    pipeline.vertexFunction = [library newFunctionWithName:@"andos_vertex"];
+    pipeline.fragmentFunction = [library newFunctionWithName:@"andos_fragment"];
     pipeline.colorAttachments[0].pixelFormat = format;
     NSError *error = nil;
     id<MTLRenderPipelineState> paint = [queue.device newRenderPipelineStateWithDescriptor:pipeline error:&error];
-    pipeline.fragmentFunction = [library newFunctionWithName:@"hakios_fetch"];
+    pipeline.fragmentFunction = [library newFunctionWithName:@"andos_fetch"];
     if (!paint || !pipeline.fragmentFunction) return NO;
     id<MTLRenderPipelineState> fetch = [queue.device newRenderPipelineStateWithDescriptor:pipeline error:&error];
     if (!fetch) {

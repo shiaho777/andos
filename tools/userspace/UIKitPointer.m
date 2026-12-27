@@ -2,7 +2,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
-@interface HakiOSTouch : UITouch
+@interface AndOSTouch : UITouch
 @property(nonatomic, weak) UIWindow *surface;
 @property(nonatomic, weak) UIView *hit;
 @property(nonatomic) CGPoint position;
@@ -18,7 +18,7 @@
 @property(nonatomic, copy) NSArray<UIGestureRecognizer *> *recognizers;
 @end
 
-@implementation HakiOSTouch
+@implementation AndOSTouch
 - (UIWindow *)window { return self.surface; }
 - (UIView *)view { return self.hit; }
 - (UITouchPhase)phase { return self.stage; }
@@ -38,11 +38,11 @@
 - (CGPoint)precisePreviousLocationInView:(UIView *)view { return [self previousLocationInView:view]; }
 @end
 
-@interface HakiOSEvent : UIEvent
-@property(nonatomic, strong) HakiOSTouch *contact;
+@interface AndOSEvent : UIEvent
+@property(nonatomic, strong) AndOSTouch *contact;
 @end
 
-@implementation HakiOSEvent
+@implementation AndOSEvent
 - (UIEventType)type { return UIEventTypeTouches; }
 - (UIEventSubtype)subtype { return UIEventSubtypeNone; }
 - (NSTimeInterval)timestamp { return self.contact.timestamp; }
@@ -57,12 +57,12 @@
 - (NSArray *)predictedTouchesForTouch:(UITouch *)touch { return nil; }
 @end
 
-@interface HakiOSAction : NSObject
+@interface AndOSAction : NSObject
 @property(nonatomic, weak) id receiver;
 @property(nonatomic) SEL selector;
 @end
 
-@implementation HakiOSAction
+@implementation AndOSAction
 @end
 
 static BOOL appClass(Class cls)
@@ -74,10 +74,10 @@ static BOOL appClass(Class cls)
 
 static char registration;
 static __weak UIGestureRecognizer *dispatching;
-static HakiOSTouch *current;
+static AndOSTouch *current;
 static UIGestureRecognizerState currentState;
 
-static NSMutableArray<HakiOSAction *> *handlers(UIGestureRecognizer *gesture)
+static NSMutableArray<AndOSAction *> *handlers(UIGestureRecognizer *gesture)
 {
     return objc_getAssociatedObject(gesture, &registration);
 }
@@ -95,48 +95,48 @@ static void remember(UIGestureRecognizer *gesture, id target, SEL action)
         list = [NSMutableArray array];
         objc_setAssociatedObject(gesture, &registration, list, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    for (HakiOSAction *item in list) if (item.receiver == target && item.selector == action) return;
-    HakiOSAction *item = [HakiOSAction new];
+    for (AndOSAction *item in list) if (item.receiver == target && item.selector == action) return;
+    AndOSAction *item = [AndOSAction new];
     item.receiver = target;
     item.selector = action;
     [list addObject:item];
 }
 
-@implementation UIGestureRecognizer (HakiOSPointer)
-- (instancetype)initHakiOSWithTarget:(id)target action:(SEL)action
+@implementation UIGestureRecognizer (AndOSPointer)
+- (instancetype)initAndOSWithTarget:(id)target action:(SEL)action
 {
-    self = [self initHakiOSWithTarget:target action:action];
+    self = [self initAndOSWithTarget:target action:action];
     remember(self, target, action);
     return self;
 }
-- (void)hakiosAddTarget:(id)target action:(SEL)action
+- (void)andosAddTarget:(id)target action:(SEL)action
 {
-    [self hakiosAddTarget:target action:action];
+    [self andosAddTarget:target action:action];
     remember(self, target, action);
 }
-- (void)hakiosRemoveTarget:(id)target action:(SEL)action
+- (void)andosRemoveTarget:(id)target action:(SEL)action
 {
-    [self hakiosRemoveTarget:target action:action];
-    for (HakiOSAction *item in [handlers(self) copy]) {
+    [self andosRemoveTarget:target action:action];
+    for (AndOSAction *item in [handlers(self) copy]) {
         if ((!target || item.receiver == target) && (!action || item.selector == action))
             [handlers(self) removeObject:item];
     }
 }
-- (UIGestureRecognizerState)hakiosState
+- (UIGestureRecognizerState)andosState
 {
-    return self == dispatching ? currentState : [self hakiosState];
+    return self == dispatching ? currentState : [self andosState];
 }
-- (CGPoint)hakiosLocationInView:(UIView *)view
+- (CGPoint)andosLocationInView:(UIView *)view
 {
-    return self == dispatching ? [current locationInView:view] : [self hakiosLocationInView:view];
+    return self == dispatching ? [current locationInView:view] : [self andosLocationInView:view];
 }
-- (CGPoint)hakiosLocationOfTouch:(NSUInteger)index inView:(UIView *)view
+- (CGPoint)andosLocationOfTouch:(NSUInteger)index inView:(UIView *)view
 {
-    return self == dispatching ? [current locationInView:view] : [self hakiosLocationOfTouch:index inView:view];
+    return self == dispatching ? [current locationInView:view] : [self andosLocationOfTouch:index inView:view];
 }
-- (NSUInteger)hakiosNumberOfTouches
+- (NSUInteger)andosNumberOfTouches
 {
-    if (self != dispatching) return [self hakiosNumberOfTouches];
+    if (self != dispatching) return [self andosNumberOfTouches];
     return [self isKindOfClass:UIPinchGestureRecognizer.class] ? 2 : 1;
 }
 @end
@@ -149,41 +149,41 @@ static CGPoint convertedVector(CGPoint vector, UIView *from, UIView *to)
     return CGPointMake(end.x - zero.x, end.y - zero.y);
 }
 
-@implementation UIPanGestureRecognizer (HakiOSPan)
-- (CGPoint)hakiosTranslationInView:(UIView *)view
+@implementation UIPanGestureRecognizer (AndOSPan)
+- (CGPoint)andosTranslationInView:(UIView *)view
 {
-    if (self != dispatching) return [self hakiosTranslationInView:view];
+    if (self != dispatching) return [self andosTranslationInView:view];
     CGPoint delta = CGPointMake(current.position.x - current.panOrigin.x, current.position.y - current.panOrigin.y);
     return convertedVector(delta, current.surface, view);
 }
-- (void)hakiosSetTranslation:(CGPoint)value inView:(UIView *)view
+- (void)andosSetTranslation:(CGPoint)value inView:(UIView *)view
 {
     if (self != dispatching) {
-        [self hakiosSetTranslation:value inView:view];
+        [self andosSetTranslation:value inView:view];
         return;
     }
     CGPoint delta = convertedVector(value, view ?: current.surface, current.surface);
     current.panOrigin = CGPointMake(current.position.x - delta.x, current.position.y - delta.y);
 }
-- (CGPoint)hakiosVelocityInView:(UIView *)view
+- (CGPoint)andosVelocityInView:(UIView *)view
 {
-    return self == dispatching ? convertedVector(current.speed, current.surface, view) : [self hakiosVelocityInView:view];
+    return self == dispatching ? convertedVector(current.speed, current.surface, view) : [self andosVelocityInView:view];
 }
 @end
 
-@implementation UIPinchGestureRecognizer (HakiOSPinch)
-- (CGFloat)hakiosScale
+@implementation UIPinchGestureRecognizer (AndOSPinch)
+- (CGFloat)andosScale
 {
-    return self == dispatching ? current.magnification * current.scaleBase : [self hakiosScale];
+    return self == dispatching ? current.magnification * current.scaleBase : [self andosScale];
 }
-- (void)hakiosSetScale:(CGFloat)scale
+- (void)andosSetScale:(CGFloat)scale
 {
     if (self == dispatching) current.scaleBase = scale / current.magnification;
-    else [self hakiosSetScale:scale];
+    else [self andosSetScale:scale];
 }
-- (CGFloat)hakiosVelocity
+- (CGFloat)andosVelocity
 {
-    return self == dispatching ? current.scaleSpeed * current.scaleBase : [self hakiosVelocity];
+    return self == dispatching ? current.scaleSpeed * current.scaleBase : [self andosVelocity];
 }
 @end
 
@@ -192,7 +192,7 @@ static void exchange(Class cls, SEL first, SEL second)
     method_exchangeImplementations(class_getInstanceMethod(cls, first), class_getInstanceMethod(cls, second));
 }
 
-static BOOL recognize(UIGestureRecognizer *gesture, HakiOSTouch *touch, UIGestureRecognizerState state)
+static BOOL recognize(UIGestureRecognizer *gesture, AndOSTouch *touch, UIGestureRecognizerState state)
 {
     if (!gesture.view || !gesture.enabled) return NO;
     dispatching = gesture;
@@ -206,7 +206,7 @@ static BOOL recognize(UIGestureRecognizer *gesture, HakiOSTouch *touch, UIGestur
         (state != UIGestureRecognizerStateBegan && state != UIGestureRecognizerStateRecognized) ||
         ![delegate respondsToSelector:@selector(gestureRecognizerShouldBegin:)] ||
         [delegate gestureRecognizerShouldBegin:gesture]) {
-        for (HakiOSAction *item in [handlers(gesture) copy]) {
+        for (AndOSAction *item in [handlers(gesture) copy]) {
             id target = item.receiver;
             if (target && [target respondsToSelector:item.selector])
                 sent |= [UIApplication.sharedApplication sendAction:item.selector to:target from:gesture forEvent:nil];
@@ -226,14 +226,14 @@ static BOOL implementsTouch(UIResponder *responder, SEL selector)
     return cls && appClass(cls);
 }
 
-@implementation HakiOSPointer {
-    HakiOSEvent *_event;
+@implementation AndOSPointer {
+    AndOSEvent *_event;
     __weak UIResponder *_receiver;
     __weak UIView *_lastHit;
     __weak UILongPressGestureRecognizer *_hold;
     __weak UIPanGestureRecognizer *_pan;
     __weak UIPinchGestureRecognizer *_pinch;
-    HakiOSTouch *_pair;
+    AndOSTouch *_pair;
     CGPoint _origin, _lastPoint;
     NSTimeInterval _began, _lastTap;
     NSUInteger _count;
@@ -242,26 +242,26 @@ static BOOL implementsTouch(UIResponder *responder, SEL selector)
 
 + (void)install
 {
-    exchange(UIGestureRecognizer.class, @selector(initWithTarget:action:), @selector(initHakiOSWithTarget:action:));
-    exchange(UIGestureRecognizer.class, @selector(addTarget:action:), @selector(hakiosAddTarget:action:));
-    exchange(UIGestureRecognizer.class, @selector(removeTarget:action:), @selector(hakiosRemoveTarget:action:));
-    exchange(UIGestureRecognizer.class, @selector(state), @selector(hakiosState));
-    exchange(UIGestureRecognizer.class, @selector(locationInView:), @selector(hakiosLocationInView:));
-    exchange(UIGestureRecognizer.class, @selector(locationOfTouch:inView:), @selector(hakiosLocationOfTouch:inView:));
-    exchange(UIGestureRecognizer.class, @selector(numberOfTouches), @selector(hakiosNumberOfTouches));
-    exchange(UIPanGestureRecognizer.class, @selector(translationInView:), @selector(hakiosTranslationInView:));
-    exchange(UIPanGestureRecognizer.class, @selector(setTranslation:inView:), @selector(hakiosSetTranslation:inView:));
-    exchange(UIPanGestureRecognizer.class, @selector(velocityInView:), @selector(hakiosVelocityInView:));
-    exchange(UIPinchGestureRecognizer.class, @selector(scale), @selector(hakiosScale));
-    exchange(UIPinchGestureRecognizer.class, @selector(setScale:), @selector(hakiosSetScale:));
-    exchange(UIPinchGestureRecognizer.class, @selector(velocity), @selector(hakiosVelocity));
+    exchange(UIGestureRecognizer.class, @selector(initWithTarget:action:), @selector(initAndOSWithTarget:action:));
+    exchange(UIGestureRecognizer.class, @selector(addTarget:action:), @selector(andosAddTarget:action:));
+    exchange(UIGestureRecognizer.class, @selector(removeTarget:action:), @selector(andosRemoveTarget:action:));
+    exchange(UIGestureRecognizer.class, @selector(state), @selector(andosState));
+    exchange(UIGestureRecognizer.class, @selector(locationInView:), @selector(andosLocationInView:));
+    exchange(UIGestureRecognizer.class, @selector(locationOfTouch:inView:), @selector(andosLocationOfTouch:inView:));
+    exchange(UIGestureRecognizer.class, @selector(numberOfTouches), @selector(andosNumberOfTouches));
+    exchange(UIPanGestureRecognizer.class, @selector(translationInView:), @selector(andosTranslationInView:));
+    exchange(UIPanGestureRecognizer.class, @selector(setTranslation:inView:), @selector(andosSetTranslation:inView:));
+    exchange(UIPanGestureRecognizer.class, @selector(velocityInView:), @selector(andosVelocityInView:));
+    exchange(UIPinchGestureRecognizer.class, @selector(scale), @selector(andosScale));
+    exchange(UIPinchGestureRecognizer.class, @selector(setScale:), @selector(andosSetScale:));
+    exchange(UIPinchGestureRecognizer.class, @selector(velocity), @selector(andosVelocity));
 }
 
 - (UIWindow *)window { return _event.contact.surface; }
 
 - (void)deliver:(UITouchPhase)phase
 {
-    HakiOSTouch *touch = _event.contact;
+    AndOSTouch *touch = _event.contact;
     touch.stage = phase;
     touch.time = CACurrentMediaTime();
     UIResponder *receiver = _receiver;
@@ -287,13 +287,13 @@ static BOOL implementsTouch(UIResponder *responder, SEL selector)
     _count = hit == _lastHit && _began - _lastTap <= 0.32 &&
         hypot(point.x - _lastPoint.x, point.y - _lastPoint.y) < 22 ? _count + 1 : 1;
     _dragging = _consumed = NO;
-    HakiOSTouch *touch = [HakiOSTouch new];
+    AndOSTouch *touch = [AndOSTouch new];
     touch.surface = window;
     touch.hit = hit;
     touch.time = _began;
     touch.taps = _count;
     touch.panOrigin = touch.position = touch.previous = point;
-    _event = [HakiOSEvent new];
+    _event = [AndOSEvent new];
     _event.contact = touch;
     NSMutableArray *recognizers = [NSMutableArray array];
     for (UIView *view = hit; view; view = view.superview) {
@@ -351,7 +351,7 @@ static BOOL implementsTouch(UIResponder *responder, SEL selector)
         return YES;
     }
     [self advance];
-    HakiOSTouch *touch = _event.contact;
+    AndOSTouch *touch = _event.contact;
     touch.previous = touch.position;
     touch.position = point;
     BOOL beganPan = NO;
@@ -413,7 +413,7 @@ static BOOL implementsTouch(UIResponder *responder, SEL selector)
 {
     if (!_pair) {
         [self cancel];
-        _pair = [HakiOSTouch new];
+        _pair = [AndOSTouch new];
         _pair.surface = window;
         _pair.position = _pair.previous = center;
         _pair.magnification = scale;

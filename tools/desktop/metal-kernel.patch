@@ -101,7 +101,7 @@ diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
    int link = -1;
 +  char test_path[path::kMax]{};
 +  for (int i = 0; i < proc::g_nguest_env; ++i) {
-+    if (proc::g_guest_env_all[i] && !strcmp(proc::g_guest_env[i], "HAKIOS_SWITCH_TEST=1")) {
++    if (proc::g_guest_env_all[i] && !strcmp(proc::g_guest_env[i], "ANDOS_SWITCH_TEST=1")) {
 +      if (path::resolve("/private/var/idroid/switch-mode", true, test_path)) test_path[0] = 0;
 +      break;
 +    }
@@ -196,8 +196,8 @@ diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
 +    for (int i = 0; i < proc::g_nguest_env; ++i) {
 +      if (!proc::g_guest_env_all[i]) continue;
 +      const std::string_view env(proc::g_guest_env[i]);
-+      if (env.starts_with("HAKIOS_SB_METAL=")) metal = env == "HAKIOS_SB_METAL=1";
-+      if (env.starts_with("HAKIOS_SURFACE_REAPER=")) reclaim = env == "HAKIOS_SURFACE_REAPER=1";
++      if (env.starts_with("ANDOS_SB_METAL=")) metal = env == "ANDOS_SB_METAL=1";
++      if (env.starts_with("ANDOS_SURFACE_REAPER=")) reclaim = env == "ANDOS_SURFACE_REAPER=1";
 +    }
 +    if (metal && reclaim) iosurface::start_reaper();
 +  }
@@ -259,8 +259,8 @@ diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
 +    unsigned value = 0;
 +    for (int i = 0; i < proc::g_nguest_env; ++i) {
 +      if (!proc::g_guest_env_all[i]) continue;
-+      if (!strcmp(proc::g_guest_env[i], "HAKIOS_INTERACTIVE_METAL=1")) value |= 1;
-+      if (!strcmp(proc::g_guest_env[i], "HAKIOS_SWITCH_TEST=1")) value |= 2;
++      if (!strcmp(proc::g_guest_env[i], "ANDOS_INTERACTIVE_METAL=1")) value |= 1;
++      if (!strcmp(proc::g_guest_env[i], "ANDOS_SWITCH_TEST=1")) value |= 2;
 +    }
 +    return value;
 +  }();
@@ -631,10 +631,10 @@ diff --git a/kernel/threads.cpp b/kernel/threads.cpp
 +  for (int i = 0; i < proc::g_nguest_env; ++i) {
 +    if (!proc::g_guest_env_all[i]) continue;
 +    const std::string_view env(proc::g_guest_env[i]);
-+    if (env.starts_with("HAKIOS_SB_METAL=")) metal = env == "HAKIOS_SB_METAL=1";
-+    if (env.starts_with("HAKIOS_FRAME_PRIORITY="))
-+      priority = env == "HAKIOS_FRAME_PRIORITY=2" ? 2 : env == "HAKIOS_FRAME_PRIORITY=1";
-+    constexpr std::string_view key = "HAKIOS_FRAME_QOS=";
++    if (env.starts_with("ANDOS_SB_METAL=")) metal = env == "ANDOS_SB_METAL=1";
++    if (env.starts_with("ANDOS_FRAME_PRIORITY="))
++      priority = env == "ANDOS_FRAME_PRIORITY=2" ? 2 : env == "ANDOS_FRAME_PRIORITY=1";
++    constexpr std::string_view key = "ANDOS_FRAME_QOS=";
 +    if (env.starts_with(key)) {
 +      const auto value = env.substr(key.size());
 +      roles = value.size() == 1 && value[0] >= '0' && value[0] <= '3' ? value[0] - '0' : 0;

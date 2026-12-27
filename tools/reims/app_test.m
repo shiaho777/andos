@@ -6,7 +6,7 @@ static BOOL launchApp(NSString *name)
     if (mkdir(INBOX, 0700)) return NO;
     NSString *source = [NSString stringWithFormat:@"/redwood/bin/%@.ipa", name];
     NSString *tag = name.lowercaseString;
-    NSString *identifier = [@"org.hakios." stringByAppendingString:tag];
+    NSString *identifier = [@"org.andos." stringByAppendingString:tag];
     int32_t code = 0;
     BOOL copied = [NSFileManager.defaultManager copyItemAtPath:source toPath:@ARCHIVE error:NULL];
     NSString *container = nil;
@@ -34,7 +34,7 @@ int main(int argc, char **argv)
         if (!luma && ![name isEqualToString:@"Prism"]) return 1;
         sleep(2);
         int token, changed = 0;
-        const char *event = luma ? "org.hakios.luma.ended" : "org.hakios.prism.ended";
+        const char *event = luma ? "org.andos.luma.ended" : "org.andos.prism.ended";
         BOOL ok = notify_register_check(event, &token) == NOTIFY_STATUS_OK;
         if (ok) {
             ok = notify_check(token, &changed) == NOTIFY_STATUS_OK && launchApp(name);

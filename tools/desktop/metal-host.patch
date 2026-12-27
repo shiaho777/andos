@@ -17,7 +17,7 @@ diff --git a/gpu/host/gpu-host.cpp b/gpu/host/gpu-host.cpp
 @@ -415,4 +418,6 @@
    bool start(DisplayOut* display, uint64_t surface_ram_bytes) {
      display_out_ = display;
-+    const char* reports = getenv("HAKIOS_ASYNC_HINTS");
++    const char* reports = getenv("ANDOS_ASYNC_HINTS");
 +    if (display && g_frame_hint) frame_hint_.configure_reports(reports && !strcmp(reports, "1"), g_trace_frames);
      RvgMemoryRange ram_range = {};
      RvgMemoryMap ram_map = {&ram_range, 1};
@@ -575,7 +575,7 @@ diff --git a/gpu/host/gpu-host.cpp b/gpu/host/gpu-host.cpp
 @@ -4190,7 +4398,8 @@
    pthread_sigmask(SIG_BLOCK, &dump_set, nullptr);
    threads::install();
-+  if (g_trace_frames) setenv("HAKIOS_TRACE_WINDOW", "1", 1);
++  if (g_trace_frames) setenv("ANDOS_TRACE_WINDOW", "1", 1);
    start_binder_pool();
    static Host host;
 -  static DisplayOut display(say);
@@ -604,17 +604,17 @@ diff --git a/gpu/host/display_out.hpp b/gpu/host/display_out.hpp
    bool start(uint32_t width, uint32_t height, const std::string& relay) {
      width_ = width, height_ = height, relay_ = relay;
      const char* drv = getenv("IDROID_VULKAN_DRIVER_NAME");
-+    const char* match = getenv("HAKIOS_MATCH_WINDOW");
++    const char* match = getenv("ANDOS_MATCH_WINDOW");
 +    match_window_ = match && !strcmp(match, "1");
-+    const char* short_commit = getenv("HAKIOS_SHORT_COMMIT");
++    const char* short_commit = getenv("ANDOS_SHORT_COMMIT");
 +    short_commit_ = short_commit && !strcmp(short_commit, "1");
-+    const char* overlap = getenv("HAKIOS_FENCE_OVERLAP");
++    const char* overlap = getenv("ANDOS_FENCE_OVERLAP");
 +    overlap_ = !overlap || strcmp(overlap, "0");
-+    const char* deadline = getenv("HAKIOS_FRAME_DEADLINE");
++    const char* deadline = getenv("ANDOS_FRAME_DEADLINE");
 +    deadline_ = deadline && !strcmp(deadline, "1");
 +    adaptive_deadline_ = deadline && !strcmp(deadline, "adaptive");
      panvk_ = drv && strcmp(drv, "libvulkan_panfrost.so") == 0;
-+    const char* depth = getenv("HAKIOS_READER_IMAGES");
++    const char* depth = getenv("ANDOS_READER_IMAGES");
 +    if (!panvk_ && depth && !strcmp(depth, "4")) image_limit_ = 4;
      reader_ = make_reader(&window_);
      if (!reader_) return false;
@@ -883,11 +883,11 @@ diff --git a/gpu/host/gpu_perf.hpp b/gpu/host/gpu_perf.hpp
 -    if (seams_.set_nice(tid, nice_val) != 0) {
 +    if (comm && nice_val == -8 &&
 +        (comm->compare(0, 11, "gpu-client-") == 0 || comm->compare(0, 10, "rvg-helper") == 0)) {
-+      const char* balance = getenv("HAKIOS_BALANCE_WORKERS");
++      const char* balance = getenv("ANDOS_BALANCE_WORKERS");
 +      if (balance && !strcmp(balance, "1")) nice_val = -4;
 +    }
 +    if (comm && nice_val == -8 && !last_allowed_.empty() && last_allowed_.size() <= 4) {
-+      const char* balance = getenv("HAKIOS_BALANCE_WORKERS");
++      const char* balance = getenv("ANDOS_BALANCE_WORKERS");
 +      const bool display = balance && !strcmp(balance, "display");
 +      const bool shared = display || (balance && !strcmp(balance, "shared"));
 +      const bool switching = shared || (balance && !strcmp(balance, "switch"));
@@ -908,11 +908,11 @@ diff --git a/gpu/host/gpu_perf.hpp b/gpu/host/gpu_perf.hpp
 +      }
 +    }
 +    const char* boost = comm && *comm == "m2v-submit" && nice_val == -8
-+                            ? getenv("HAKIOS_SUBMIT_PRIORITY") : nullptr;
++                            ? getenv("ANDOS_SUBMIT_PRIORITY") : nullptr;
 +    const bool submit = boost && !strcmp(boost, "1");
 +    const bool frame_submit = boost && !strcmp(boost, "frame");
 +    const char* pair = comm && (*comm == "m2v-submit" || *comm == "m2v-complete") && nice_val == -8
-+                           ? getenv("HAKIOS_DISPATCH_BOOST") : nullptr;
++                           ? getenv("ANDOS_DISPATCH_BOOST") : nullptr;
 +    const bool paired = pair && !strcmp(pair, "1");
 +    const int requested = submit ? -10 : -9;
 +    const bool elevated = (submit || frame_submit || paired) && seams_.set_nice(tid, requested) == 0;

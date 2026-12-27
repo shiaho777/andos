@@ -88,13 +88,13 @@ static void skipTelephonyRestart(id object, SEL command)
 {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        fprintf(stderr, "HakiOS SpringBoard skipped telephony restart without CommCenter\n");
+        fprintf(stderr, "AndOS SpringBoard skipped telephony restart without CommCenter\n");
     });
 }
 
 static void configureTelephony(void)
 {
-    const char *absent = getenv("HAKIOS_NO_COMMCENTER");
+    const char *absent = getenv("ANDOS_NO_COMMCENTER");
     if (!absent || strcmp(absent, "1")) return;
     Class manager = objc_getClass("SBTelephonyManager");
     SEL restart = sel_registerName("_handleTelephonyDaemonRestart");
@@ -127,19 +127,19 @@ __attribute__((constructor)) static void startDesktop(void)
     char version[256] = {};
     size_t size = sizeof(version);
     if (sysctlbyname("kern.version", version, &size, NULL, 0) != 0 ||
-        !strstr(version, "HakiOS xnu-8796.121.2/RELEASE_ARM64_T8015") ||
-        access("/.hakios16", R_OK) != 0) return;
+        !strstr(version, "AndOS xnu-8796.121.2/RELEASE_ARM64_T8015") ||
+        access("/.andos16", R_OK) != 0) return;
     @autoreleasepool {
-        if (![[NSString stringWithContentsOfFile:@"/.hakios16" encoding:NSUTF8StringEncoding error:nil]
+        if (![[NSString stringWithContentsOfFile:@"/.andos16" encoding:NSUTF8StringEncoding error:nil]
               isEqualToString:@"20F66\n"]) return;
         configureDictation();
         configureWeather();
-        if (getenv("HAKIOS_INTERACTIVE_METAL")) {
+        if (getenv("ANDOS_INTERACTIVE_METAL")) {
             if (!strcmp(getprogname(), "MobileCal") || !strcmp(getprogname(), "Fitness") ||
                 !strcmp(getprogname(), "MobileTimer"))
-                dlopen("/usr/libexec/hakios-shadow.dylib", RTLD_NOW | RTLD_LOCAL);
+                dlopen("/usr/libexec/andos-shadow.dylib", RTLD_NOW | RTLD_LOCAL);
             if (!strcmp(getprogname(), "Maps") && !access("/private/var/idroid/streets.mbtiles", F_OK) &&
-                !dlopen("/usr/libexec/hakios-tiles.dylib", RTLD_NOW | RTLD_LOCAL)) {
+                !dlopen("/usr/libexec/andos-tiles.dylib", RTLD_NOW | RTLD_LOCAL)) {
                 const char *error = dlerror();
                 [[NSString stringWithFormat:@"Maps tile adapter unavailable %s\n", error ?: ""]
                     writeToFile:@"/private/var/idroid/streets.log" atomically:YES encoding:NSUTF8StringEncoding error:nil];

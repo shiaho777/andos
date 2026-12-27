@@ -14,7 +14,7 @@ from uuid import uuid4
 
 OLD = bytes.fromhex("0000ff" * 8 + "ffff00" * 8)
 NEW = bytes.fromhex("00ff00" * 8 + "ff0000" * 8)
-RUNNER = "com.hakios.vm.test/com.hakios.vm.LayerReplayTest"
+RUNNER = "com.andos.vm.test/com.andos.vm.LayerReplayTest"
 
 
 def matches(pixels, reference):
@@ -24,7 +24,7 @@ def matches(pixels, reference):
 
 
 def measure(samples, events):
-    records = re.findall(r"(\d+)\s+(\d+) I HakiOSReplay\s*:\s*(.+)", events)
+    records = re.findall(r"(\d+)\s+(\d+) I AndOSReplay\s*:\s*(.+)", events)
     swaps = [(index, pid, tid, match) for index, (pid, tid, message) in enumerate(records)
              if (match := re.fullmatch(r"silent_recovery first_on_connection (\d+) (\d+) (\d+)", message))]
     if len(swaps) != 1:
@@ -133,7 +133,7 @@ def capture(adb, stub, request, metadata, remote_clock, output):
         run = stack.enter_context(subprocess.Popen(args, stdout=result))
         stack.callback(stop, run)
         marker = subprocess.check_output([*adb, "logcat", "-T", log_start, "-m", "1", "-e",
-                                          "recovery_reference", "-s", "HakiOSReplay:I"],
+                                          "recovery_reference", "-s", "AndOSReplay:I"],
                                          text=True, timeout=20)
         reference = re.search(r"recovery_reference (\d+) (\d+) (\d+)", marker)
         if not reference:
@@ -156,7 +156,7 @@ def capture(adb, stub, request, metadata, remote_clock, output):
         if run.wait(timeout=25):
             raise RuntimeError("Instrumentation command failed")
     events = subprocess.check_output([*adb, "logcat", "-v", "threadtime", "-t", log_start,
-                                      "-s", "HakiOSReplay:I"], text=True, timeout=5)
+                                      "-s", "AndOSReplay:I"], text=True, timeout=5)
     (output / "android.events").write_text(events)
 
 def read_measurement(directory):
@@ -191,7 +191,7 @@ def main():
             not ini.get("grpc.port", "").isdigit()):
         parser.error("A matching emulator with token-authenticated gRPC is required")
     adb = [str(args.sdk / "platform-tools/adb"), "-s", args.serial]
-    remote = "/data/local/tmp/hakios-clock-" + uuid4().hex
+    remote = "/data/local/tmp/andos-clock-" + uuid4().hex
     os.environ.setdefault("GRPC_ENABLE_FORK_SUPPORT", "0")
     import grpc
     with tempfile.TemporaryDirectory() as generated, ExitStack() as stack:

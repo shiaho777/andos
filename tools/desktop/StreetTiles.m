@@ -62,7 +62,7 @@ static void report(NSString *message)
     _cache.totalCostLimit = 8 * 1024 * 1024;
     self.tileSize = CGSizeMake(256, 256);
     self.canReplaceMapContent = YES;
-    _worker = dispatch_queue_create("com.hakios.street-tiles", DISPATCH_QUEUE_SERIAL);
+    _worker = dispatch_queue_create("com.andos.street-tiles", DISPATCH_QUEUE_SERIAL);
     if (sqlite3_prepare_v2(_database, "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
                            -1, &_query, NULL)) return nil;
     return self;

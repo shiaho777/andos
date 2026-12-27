@@ -1,6 +1,6 @@
 #import <UIKit/UIKit.h>
 
-@interface HakiOSLifecycle : NSObject
+@interface AndOSLifecycle : NSObject
 @property(nonatomic, readonly) UIWindow *window;
 @property(nonatomic, readonly) BOOL active;
 - (int)launch:(UIApplication *)application delegate:(id<UIApplicationDelegate>)delegate;

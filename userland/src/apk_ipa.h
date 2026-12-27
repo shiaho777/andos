@@ -13,7 +13,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#define INBOX "/private/var/tmp/hakios-ipa"
+#define INBOX "/private/var/tmp/andos-ipa"
 #define PART INBOX "/transfer.part"
 #define ARCHIVE INBOX "/package.ipa"
 

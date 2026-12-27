@@ -22,7 +22,7 @@ index a5f0d50..ff97401 100644
 +        eprintln!("reims: QuartzCore BGRA attachments={count} mode={mode}");
 +        if mode == "miss" {
 +            return Err(NsErrorText {
-+                domain: "HakiOSPipelineCache".into(),
++                domain: "AndOSPipelineCache".into(),
 +                code: 1,
 +                description: "QuartzCore BGRA pipeline requires driver compilation".into(),
 +            });
@@ -43,7 +43,7 @@ index 1ab5156..5c4c2a5 100644
 +++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
 @@ -7764,2 +7764,7 @@ pub(crate) fn compile_pipeline<P: Platform>(
              Ok(match device.new_render_pipeline_state_full(&desc) {
-+                Err(e) if e.domain == "HakiOSPipelineCache" && e.code == 1 => {
++                Err(e) if e.domain == "AndOSPipelineCache" && e.code == 1 => {
 +                    let mut result = refused(e.description);
 +                    result.reflection.flags |= 1 << 31;
 +                    result

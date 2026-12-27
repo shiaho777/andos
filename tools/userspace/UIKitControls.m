@@ -153,7 +153,7 @@ static void activate(UIControl *control, CGPoint point)
         [control sendActionsForControlEvents:UIControlEventTouchUpInside];
 }
 
-@implementation HakiOSControls {
+@implementation AndOSControls {
     __weak UISlider *_slider;
     unsigned _identifier;
     float _initial;

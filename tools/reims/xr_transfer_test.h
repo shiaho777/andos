@@ -76,7 +76,7 @@ static BOOL checkXRTransfers(id<MTLCommandQueue> queue, id<MTLLibrary> library, 
     [blit copyFromBuffer:raw sourceOffset:offset sourceBytesPerRow:pitch sourceBytesPerImage:pitch * 16
               sourceSize:full.size toTexture:updated destinationSlice:0 destinationLevel:0 destinationOrigin:full.origin];
     [blit endEncoding];
-    NSString *names[] = {@"hakios_verify_xr", @"hakios_update_xr"};
+    NSString *names[] = {@"andos_verify_xr", @"andos_update_xr"};
     for (unsigned stage = 0; stage < 2; ++stage) {
         id<MTLFunction> function = [library newFunctionWithName:names[stage]];
         if (!function) return NO;

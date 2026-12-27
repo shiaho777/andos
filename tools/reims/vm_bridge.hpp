@@ -89,8 +89,8 @@ static int runVm(const char *socket)
     require(box != MAP_FAILED, "VM control mapping");
     close(control);
     box->hello = {HK_REIMS_MAGIC, HK_REIMS_VERSION, link.regionSize};
-    const bool controlled = getenv("HAKIOS_REIMS_PAUSE") != nullptr;
-    const char *watch = controlled ? getenv("HAKIOS_REIMS_WATCH") : nullptr;
+    const bool controlled = getenv("ANDOS_REIMS_PAUSE") != nullptr;
+    const char *watch = controlled ? getenv("ANDOS_REIMS_WATCH") : nullptr;
     const bool progress = watch && !strcmp(watch, "2");
     printf("reims vm ready %llu %u %llu %llu %llu%s", HK_REIMS_NATIVE_PA, HK_REIMS_NATIVE_SIZE,
            HK_REIMS_DATA_PA + HK_REIMS_FIRST_BLOCK, static_cast<unsigned long long>(link.regionSize - HK_REIMS_FIRST_BLOCK),

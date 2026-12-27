@@ -1,5 +1,5 @@
 #!/bin/bash
-# Pull the phone's own device tree over adb and turn it into the SoC boot-args HakiOS needs on this
+# Pull the phone's own device tree over adb and turn it into the SoC boot-args AndOS needs on this
 # device (tools/soc-args.py). The POCO X5 Pro matches the kernel's built-in values, so its soc.args
 # comes out empty of surprises; another phone's will carry its addresses. Needs the phone in Android
 # with adb (root not required: /sys/firmware/fdt is world-readable).

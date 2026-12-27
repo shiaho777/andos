@@ -33,7 +33,7 @@ static BOOL avcDecodeSamples(id<MTLCommandQueue> queue, id<MTLLibrary> library, 
         if (status != HkAvcInvalid) return NO;
     }
     id<MTLComputePipelineState> pipeline = [queue.device newComputePipelineStateWithFunction:
-        [library newFunctionWithName:@"hakios_avc"] error:NULL];
+        [library newFunctionWithName:@"andos_avc"] error:NULL];
     id<MTLBuffer> buffer = [queue.device newBufferWithLength:AvcWidth * AvcHeight * 4 * sizeof(float)
                                                     options:MTLResourceStorageModeShared];
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:500

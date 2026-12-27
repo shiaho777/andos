@@ -51,7 +51,7 @@ def distribution(values, unit):
 
 
 def replay_events(path):
-    tag = re.compile(r"\bHakiOSReplay\s*(?:\(\s*\d+\))?\s*:\s*")
+    tag = re.compile(r"\bAndOSReplay\s*(?:\(\s*\d+\))?\s*:\s*")
     isolated = []
     published = defaultdict(list)
     acknowledgements = defaultdict(list)
@@ -265,7 +265,7 @@ def compositor_schedule(trace):
                     del idle_threads[thread]
                 elif kind in ("B", "E"):
                     idle_threads[thread] = begin, depth + (1 if kind == "B" else -1)
-            elif kind == "B" and name == "HakiOS idle replay":
+            elif kind == "B" and name == "AndOS idle replay":
                 idle_threads[thread] = ts, 0
             if not (task.startswith("binder:") or task in ("TimerDispatch", "surfaceflinger")):
                 continue
@@ -284,11 +284,11 @@ def compositor_schedule(trace):
                 elif task == "surfaceflinger" and tid == pid and re.fullmatch(r"commit(?: \d+)?", scope["name"]):
                     for layer, latch in scope.get("layers", ()):
                         latches.append((pid, layer, scope["start"], latch, ts))
-            elif kind == "C" and name and (layer := re.fullmatch(r"BufferTX - (HakiOS GPU#\d+)\|[1-9]\d*", name)):
+            elif kind == "C" and name and (layer := re.fullmatch(r"BufferTX - (AndOS GPU#\d+)\|[1-9]\d*", name)):
                 transaction = next((s for s in reversed(stack) if s["name"] == "setTransactionState"), None)
                 if transaction is not None:
                     transaction.setdefault("layers", []).append((layer[1], ts))
-            elif kind == "I" and name and tid == pid and (latch := re.fullmatch(r"latchBuffer (HakiOS GPU#\d+) - \d+", name)):
+            elif kind == "I" and name and tid == pid and (latch := re.fullmatch(r"latchBuffer (AndOS GPU#\d+) - \d+", name)):
                 commit = next((s for s in reversed(stack) if re.fullmatch(r"commit(?: \d+)?", s["name"])), None)
                 if commit is not None:
                     commit.setdefault("layers", []).append((latch[1], ts))
@@ -304,7 +304,7 @@ def compositor_schedule(trace):
 
 
 def replay_owners(log, queries=None):
-    pid_marker = re.compile(r"(?:\b(\d+)\s+\d+\s+I\s+HakiOSReplay\s*:|I/HakiOSReplay\s*\(\s*(\d+)\)\s*:)")
+    pid_marker = re.compile(r"(?:\b(\d+)\s+\d+\s+I\s+AndOSReplay\s*:|I/AndOSReplay\s*\(\s*(\d+)\)\s*:)")
     producers, idle, layers = defaultdict(set), defaultdict(set), defaultdict(set)
     with log.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
@@ -316,7 +316,7 @@ def replay_owners(log, queries=None):
             if len(fields) == 6 and fields[:2] == ["idle_schedule", "main"]:
                 if fields[2].isdecimal() and fields[3].isdecimal():
                     idle[pid].add((int(fields[2]), int(fields[3])))
-            elif len(fields) == 3 and fields[:2] == ["surface_layer", "HakiOS"] and re.fullmatch(r"GPU#\d+", fields[2]):
+            elif len(fields) == 3 and fields[:2] == ["surface_layer", "AndOS"] and re.fullmatch(r"GPU#\d+", fields[2]):
                 layers[pid].add(" ".join(fields[1:]))
             elif queries is not None and len(fields) == 4 and fields[0] == "surface_query" and fields[1] in ("list", "latency"):
                 if fields[2].isdecimal() and fields[3].isdecimal() and 0 < int(fields[2]) <= int(fields[3]):
@@ -488,7 +488,7 @@ def display_fence_events(trace):
                     stack.append(scope)
                 elif kind == "E" and stack:
                     stack.pop()["end"] = ts
-                elif sf and kind == "I" and (layer := re.fullmatch(r"latchBuffer (HakiOS GPU#\d+) - \d+", name)):
+                elif sf and kind == "I" and (layer := re.fullmatch(r"latchBuffer (AndOS GPU#\d+) - \d+", name)):
                     commit = next((s for s in reversed(stack) if re.fullmatch(r"commit \d+", s["name"])), None)
                     if commit:
                         latches[layer[1]].append((pid, int(commit["name"].split()[1]), ts))
@@ -805,7 +805,7 @@ data_sources {{
       ftrace_events: "sched/sched_switch"
       ftrace_events: "sched/sched_waking"
       ftrace_events: "power/cpu_frequency"
-      atrace_apps: "com.hakios.vm"
+      atrace_apps: "com.andos.vm"
       atrace_categories: "gfx"
       atrace_categories: "input"
     }}
@@ -815,7 +815,7 @@ data_sources {{ config {{ name: "android.surfaceflinger.frametimeline" }} }}
 """
     host_log, guest_log = directory / "android.log", directory / "xnu.log"
     with host_log.open("wb") as host, (directory / "android.pftrace").open("wb") as trace:
-        logger = subprocess.Popen(adb + ["logcat", "-T", "1", "-v", "brief", "-s", "HakiOSLatency:I"], stdout=host)
+        logger = subprocess.Popen(adb + ["logcat", "-T", "1", "-v", "brief", "-s", "AndOSLatency:I"], stdout=host)
         try:
             print(f"Recording {seconds}s. Swipe Home pages while the KVM guest is visible.", file=sys.stderr, flush=True)
             subprocess.run(adb + ["shell", "-T", "perfetto", "--txt", "-c", "-", "-o", "-"],
@@ -826,7 +826,7 @@ data_sources {{ config {{ name: "android.surfaceflinger.frametimeline" }} }}
             logger.terminate()
             logger.wait()
     with guest_log.open("wb") as guest:
-        subprocess.run(adb + ["exec-out", "run-as", "com.hakios.vm", "cat", "cache/qemu/guest.log"],
+        subprocess.run(adb + ["exec-out", "run-as", "com.andos.vm", "cat", "cache/qemu/guest.log"],
                        stdout=guest, check=True, timeout=30)
     return host_log, guest_log
 
@@ -839,7 +839,7 @@ def main():
     mode.add_argument("--first-frames", action="store_true", help="analyze isolated first frames in one or more Android replay logs")
     parser.add_argument("--dma-fence-trace", type=Path, metavar="ATRACE", help="match kernel sync events in a monotonic-clock text atrace to one first-frame replay log")
     parser.add_argument("--display-fences", action="store_true", help="also match display fence creation, Binder submission and signal in a gfx, hal, binder_driver and sync trace")
-    parser.add_argument("--compositor-trace", type=Path, metavar="ATRACE", help="match SurfaceFlinger queue, alarm and latch events from a monotonic text atrace recorded with gfx and -a com.hakios.vm during an idle first-frame replay")
+    parser.add_argument("--compositor-trace", type=Path, metavar="ATRACE", help="match SurfaceFlinger queue, alarm and latch events from a monotonic text atrace recorded with gfx and -a com.andos.vm during an idle first-frame replay")
     parser.add_argument("--serial", help="ADB device serial for capture")
     parser.add_argument("--seconds", type=int, default=15, help="capture duration")
     parser.add_argument("--refresh-hz", type=float, default=60, help="nominal display refresh rate")

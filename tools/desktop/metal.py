@@ -21,7 +21,7 @@ WORK = REPO / "out/userspace/desktop"
 SRC = WORK / "idroid"
 OUT = WORK / "metal16"
 SDK = REPO / "xnu-deps/theos-mac/sdks/iPhoneOS16.5.sdk"
-PACKAGE = "com.hakios.desktop"
+PACKAGE = "com.andos.desktop"
 
 
 LIBRARIES = json.loads((HERE.parent / "reims/board-shaders.json").read_text())
@@ -48,7 +48,7 @@ def install_libraries(adb, image):
             command = f"""
 cd files
 test ! -L root
-test "$(cat root/.hakios16)" = 20F66
+test "$(cat root/.andos16)" = 20F66
 root=$PWD/root
 mkdir -p metal16
 cd metal16
@@ -72,11 +72,11 @@ def build_probe():
     OUT.mkdir(parents=True, exist_ok=True)
     run(OUT, "xcrun", "clang", "-target", "arm64-apple-ios16.5", "-isysroot", SDK, "-fobjc-arc",
         "-Os", "-Wall", "-Werror", HERE / "MetalProbe.m", "-framework", "Foundation", "-framework", "Metal",
-        "-framework", "CoreFoundation", "-framework", "IOKit", "-framework", "IOSurface", "-o", "hakios-metal")
-    run(OUT, "codesign", "--force", "--sign", "-", "hakios-metal")
+        "-framework", "CoreFoundation", "-framework", "IOKit", "-framework", "IOSurface", "-o", "andos-metal")
+    run(OUT, "codesign", "--force", "--sign", "-", "andos-metal")
     run(OUT, "xcrun", "-sdk", "iphoneos", "metal", "-mios-version-min=16.5", "-c",
         HERE.parent / "reims/check.metal", "-o", "check.air")
-    run(OUT, "xcrun", "-sdk", "iphoneos", "metallib", "check.air", "-o", "hakios-check.metallib")
+    run(OUT, "xcrun", "-sdk", "iphoneos", "metallib", "check.air", "-o", "andos-check.metallib")
 
 
 def build_shadow():
@@ -85,27 +85,27 @@ def build_shadow():
         HERE / "Calendar.m", HERE / "Markers.m", HERE / "Fitness.m", HERE / "Switcher.m", HERE / "Stopwatch.m",
         "-dynamiclib", "-framework", "Foundation",
         "-framework", "Metal", "-framework", "UIKit", "-framework", "CoreGraphics", "-framework", "CoreFoundation",
-        "-framework", "QuartzCore", "-framework", "UserNotifications", "-framework", "IOSurface", "-install_name", "/usr/libexec/hakios-shadow.dylib", "-o", "hakios-shadow.dylib")
-    run(OUT, "codesign", "--force", "--sign", "-", "hakios-shadow.dylib")
+        "-framework", "QuartzCore", "-framework", "UserNotifications", "-framework", "IOSurface", "-install_name", "/usr/libexec/andos-shadow.dylib", "-o", "andos-shadow.dylib")
+    run(OUT, "codesign", "--force", "--sign", "-", "andos-shadow.dylib")
     run(OUT, "xcrun", "-sdk", "iphoneos", "metal", "-mios-version-min=16.5", "-c",
         HERE / "IconShadow.metal", "-o", "shadow.air")
     run(OUT, "xcrun", "-sdk", "iphoneos", "metal", "-mios-version-min=16.5", "-c",
         HERE / "Forecast.metal", "-o", "forecast.air")
     run(OUT, "xcrun", "-sdk", "iphoneos", "metallib", "check.air", "shadow.air", "forecast.air",
-        "-o", "hakios-shadow.metallib")
+        "-o", "andos-shadow.metallib")
 
 
 def install_shadow(adb, interactive=False):
     build_shadow()
-    files = ["hakios-shadow.metallib", "hakios-shadow.dylib"]
+    files = ["andos-shadow.metallib", "andos-shadow.dylib"]
     if interactive:
         run(OUT, "xcrun", "clang", "-target", "arm64-apple-ios16.5", "-isysroot", SDK, "-fobjc-arc",
             "-Os", "-Wall", "-Werror", HERE / "StreetTiles.m", "-dynamiclib", "-framework", "Foundation",
             "-framework", "MapKit", "-framework", "UIKit", "-framework", "CoreLocation",
             "-framework", "CoreGraphics", "-framework", "ImageIO", "-lsqlite3",
-            "-install_name", "/usr/libexec/hakios-tiles.dylib", "-o", "hakios-tiles.dylib")
-        run(OUT, "codesign", "--force", "--sign", "-", "hakios-tiles.dylib")
-        files.append("hakios-tiles.dylib")
+            "-install_name", "/usr/libexec/andos-tiles.dylib", "-o", "andos-tiles.dylib")
+        run(OUT, "codesign", "--force", "--sign", "-", "andos-tiles.dylib")
+        files.append("andos-tiles.dylib")
     command = """
 cd files/root/usr/libexec
 tmp=$(mktemp -d .shadow.XXXXXX)
@@ -199,7 +199,7 @@ def check_trace(trace, weather, adb=None, interactive=False, verify_native=False
     lines = trace.splitlines()
     if not lines:
         raise SystemExit("Missing SpringBoard trace")
-    match = re.fullmatch(r"SpringBoard pid=\d+ hakios_icon_shadow (\d+)x(\d+) matched=(\d+)", lines[0])
+    match = re.fullmatch(r"SpringBoard pid=\d+ andos_icon_shadow (\d+)x(\d+) matched=(\d+)", lines[0])
     if not match or int(match[1]) * int(match[2]) != int(match[3]) or not int(match[3]):
         raise SystemExit("No matching SpringBoard mask: " + lines[0])
     draws = frames = shown = waiting = legibility = 0
@@ -242,10 +242,10 @@ def check_trace(trace, weather, adb=None, interactive=False, verify_native=False
             raise SystemExit("Missing Metal pipeline function")
         if (verify_native or verify_fitness) and "a draw with no pipeline state set" in line:
             raise SystemExit("Metal draw without a bound pipeline")
-        if re.fullmatch(r"SpringBoard hakios_page_indicator [1-9]\d*x[1-9]\d*", line):
+        if re.fullmatch(r"SpringBoard andos_page_indicator [1-9]\d*x[1-9]\d*", line):
             page_size = line.split()[-1]
             continue
-        if re.fullmatch(r"MobileTimer hakios_stopwatch [1-9]\d*x[1-9]\d*", line):
+        if re.fullmatch(r"MobileTimer andos_stopwatch [1-9]\d*x[1-9]\d*", line):
             hand_size = line.split()[-1]
             continue
         if re.fullmatch(r"SpringBoard switcher shadowPath [1-9]\d*x[1-9]\d* radius=\d+[.]\d+", line):
@@ -261,19 +261,19 @@ def check_trace(trace, weather, adb=None, interactive=False, verify_native=False
         if re.fullmatch(r"Fitness pid=\d+ (?:welcome )?root=\w+", line):
             fitness_window = line
             continue
-        if re.fullmatch(r"MobileCal hakios_calendar [1-9]\d*x[1-9]\d*", line):
+        if re.fullmatch(r"MobileCal andos_calendar [1-9]\d*x[1-9]\d*", line):
             calendar_size = line.split()[-1]
             continue
         if re.fullmatch(r"Maps MKTileOverlay loaded=[1-9]\d* z=\d+(?: hits=\d+ parents=\d+ missing=\d+)?", line):
             tile_report = line
             continue
-        label = re.fullmatch(r"SpringBoard hakios_legibility (\d+)x(\d+) opacity=(\d+) matched=(\d+)", line)
+        label = re.fullmatch(r"SpringBoard andos_legibility (\d+)x(\d+) opacity=(\d+) matched=(\d+)", line)
         if label:
             if not (0 < int(label[3]) <= 255 and 0 < int(label[4]) == int(label[1]) * int(label[2])):
                 raise SystemExit("Invalid legibility calibration")
             validated_label = line
             continue
-        publication = re.fullmatch(r"(SpringBoard|Weather) hakios_forecast (\d+x\d+) surface=([1-9]\d*)", line)
+        publication = re.fullmatch(r"(SpringBoard|Weather) andos_forecast (\d+x\d+) surface=([1-9]\d*)", line)
         if publication:
             published[publication[1]] = publication[2]
             continue
@@ -339,12 +339,12 @@ def check_trace(trace, weather, adb=None, interactive=False, verify_native=False
             for size, commands, count in passes:
                 if not int(count):
                     continue
-                if cb[2] == "MobileCal" and size == calendar_size and "{hakios_calendar}" in commands:
+                if cb[2] == "MobileCal" and size == calendar_size and "{andos_calendar}" in commands:
                     features["calendar"] += 1
                 if cb[2] == "Maps" and tile_report and size == "1125x2436" and re.search(
                         r"\{Textured::texture_sRGB_blend_fragment\}[^{}]* t0=#\w+:(256x256|512x512)/f", commands):
                     features["streets"] += 1
-                if cb[2] == "MobileTimer" and size == hand_size and "{hakios_stopwatch}" in commands:
+                if cb[2] == "MobileTimer" and size == hand_size and "{andos_stopwatch}" in commands:
                     features["stopwatch"] += 1
                 if cb[2] == "Fitness" and size == "1125x2436" and fitness_history and re.search(
                         r"\{fragment_(?:emptycolor|fillcolor|capshadow)\}", commands):
@@ -370,13 +370,13 @@ def check_trace(trace, weather, adb=None, interactive=False, verify_native=False
         for size, commands, count in passes:
             if not int(count):
                 continue
-            if cb[2] == "SpringBoard" and "{hakios_icon_shadow}" in commands:
+            if cb[2] == "SpringBoard" and "{andos_icon_shadow}" in commands:
                 if not draws and f"s0,0+{match[1]}x{match[2]} " not in commands:
                     raise SystemExit("First completed draw does not match the validated mask")
                 draws += 1
-            if cb[2] == "SpringBoard" and size == page_size and "{hakios_page_indicator}" in commands:
+            if cb[2] == "SpringBoard" and size == page_size and "{andos_page_indicator}" in commands:
                 features["page_indicator"] += 1
-            if cb[2] == "SpringBoard" and "{hakios_legibility}" in commands:
+            if cb[2] == "SpringBoard" and "{andos_legibility}" in commands:
                 legibility += 1
             if draws and cb[2] == "backboardd" and size == "1125x2436":
                 frames += 1
@@ -385,7 +385,7 @@ def check_trace(trace, weather, adb=None, interactive=False, verify_native=False
                 if forecast_draws["Weather"]:
                     app_composed = True
                 break
-            if size == published.get(cb[2]) and "{hakios_forecast}" in commands:
+            if size == published.get(cb[2]) and "{andos_forecast}" in commands:
                 forecast_draws[cb[2]] += 1
     if not draws or not frames or not shown:
         raise SystemExit(f"Incomplete trace: SpringBoard={draws} backboardd={frames} drawn={shown}")
@@ -394,7 +394,7 @@ def check_trace(trace, weather, adb=None, interactive=False, verify_native=False
         for name, pid in owners.items():
             if interactive and name == "Weather":
                 continue
-            if not re.search(rf"^ *{pid} +libhakios16[.]so *$", processes, re.MULTILINE):
+            if not re.search(rf"^ *{pid} +libandos16[.]so *$", processes, re.MULTILINE):
                 raise SystemExit(f"{name} host process {pid} is no longer running")
     print(f"SpringBoard {draws} completed icon shadow draws, {match[3]} matching pixels in the first mask")
     if legibility:
@@ -487,7 +487,7 @@ def configure(args):
                if line.startswith("package:/") and line.endswith("/base.apk"))
     libs = shlex.quote(str(Path(apk).parent / "lib/arm64"))
     if subprocess.run([*adb, "pidof " + PACKAGE], stdout=subprocess.DEVNULL).returncode == 0:
-        raise RuntimeError("Stop HakiOS Desktop before testing")
+        raise RuntimeError("Stop AndOS Desktop before testing")
     if args.enable == "off":
         subprocess.run([*adb, private("rm -f files/metal16/level files/metal16/small")], check=True)
         return
@@ -507,7 +507,7 @@ cd files
         subprocess.run([*adb, private(command)], check=True)
     host = """
 export HOME=$PWD TMPDIR=$PWD/tmp XDG_CACHE_HOME=$PWD/.cache
-socket=@hakios-metal16-$$
+socket=@andos-metal16-$$
 "$libs/libgpuhost.so" -v --mode 1125x2436 "$socket" > host.log 2>&1 </dev/null &
 host=$!
 for i in $(seq 1 400); do
@@ -524,13 +524,13 @@ set -- --gpu "$socket"
     command = f"""
 cd files
 test ! -L root
-test "$(cat root/.hakios16)" = 20F66
+test "$(cat root/.andos16)" = 20F66
 test -f setup-by-script
 libs={libs}
 root=$PWD/root
 bundle=$root/System/Library/Extensions/reims-graphics.bundle
-probe=$root/usr/libexec/hakios-metal
-shader=$root/usr/libexec/hakios-check.metallib
+probe=$root/usr/libexec/andos-metal
+shader=$root/usr/libexec/andos-check.metallib
 mkdir -p metal16/tmp
 cd metal16
 mkdir session
@@ -573,11 +573,11 @@ done
 mkdir session/scratch
 {'export M2V_SMALL_FLOOR=1' if args.small else ''}
 {host}
-timeout -k 3 90 "$libs/libhakios16.so" --root "$root" --scratch "$PWD/session/scratch" --panel-port 0 "$@" /usr/libexec/hakios-metal {args.level} {args.enable or ""}
+timeout -k 3 90 "$libs/libandos16.so" --root "$root" --scratch "$PWD/session/scratch" --panel-port 0 "$@" /usr/libexec/andos-metal {args.level} {args.enable or ""}
 """
     with tempfile.TemporaryFile() as stream:
         with tarfile.open(fileobj=stream, mode="w", format=tarfile.GNU_FORMAT) as archive:
-            for path in (OUT / "hakios-metal", OUT / "hakios-check.metallib"):
+            for path in (OUT / "andos-metal", OUT / "andos-check.metallib"):
                 archive.add(path, arcname=path.name)
             if args.record:
                 archive.add(SRC / "gpu/record/adreno840.igdv", arcname="adreno840.igdv")

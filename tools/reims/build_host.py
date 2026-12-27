@@ -105,10 +105,10 @@ def build(work, args):
     run(llvm / f"{TARGET}31-clang", "-O2", "-Wall", "-Werror", "-c", HERE / "parent_guard.c", "-o", work / "guard.o")
     link = [work / "guard.o", "-static-libstdc++", "-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384", "-s"]
     run(cxx, work / "host.o", "-L", libs, "-lreims_vgpu", "-lmediandk", "-lnativewindow", "-landroid",
-        "-Wl,-rpath,$ORIGIN", *link, "-o", libs / "libhakios_metal_host.so")
+        "-Wl,-rpath,$ORIGIN", *link, "-o", libs / "libandos_metal_host.so")
     run(cxx, "-O2", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", idroid / "kernel",
         "-I", reims / "guest/kext/src", "-I", reims / GRAPHICS, HERE / "host_check.cpp", "-lmediandk", *link,
-        "-o", libs / "libhakios_metal_check.so")
+        "-o", libs / "libandos_metal_check.so")
     for binary in libs.glob("*.so"):
         headers = subprocess.check_output([llvm / "llvm-readelf", "-lW", binary], text=True)
         segments = [line.split() for line in headers.splitlines() if line.strip().startswith("LOAD ")]
@@ -177,7 +177,7 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--archives", type=Path, help="Directory of the three pinned .tar.gz files")
     parser.add_argument("--guest-kernel", type=Path, help="XNU kernel with the native Reims client")
-    parser.add_argument("--guest-apk", type=Path, help="Source of the HakiOS bootstrap for the guest check")
+    parser.add_argument("--guest-apk", type=Path, help="Source of the AndOS bootstrap for the guest check")
     parser.add_argument("--springboard-root", type=Path, help="Include a Metal boot image built from a SHARE=1 userland")
     parser.add_argument("--luma-test", action="store_true", help="Build a six-frame NSXPC payload for the Android test APK")
     parser.add_argument("--queue-stall-test", action="store_true", help="Build a test-only Vulkan host with a submission gate")
@@ -203,7 +203,7 @@ def main():
         parser.error("--out must be a new directory")
     if not (args.ndk / "source.properties").is_file():
         parser.error("--ndk must point to the NDK root")
-    with tempfile.TemporaryDirectory(prefix="hakios-metal-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="andos-metal-") as tmp:
         build(Path(tmp), args)
 
 

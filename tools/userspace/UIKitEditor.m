@@ -36,33 +36,33 @@ static BOOL editable(UIView<UITextInputTraits> *field)
     if ([type isEqualToString:UITextContentTypePassword] || [type isEqualToString:UITextContentTypeNewPassword] ||
         [type isEqualToString:UITextContentTypeOneTimeCode]) return NO;
     NSString *value = valueOf(field);
-    return [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= HakiOSEditCapacity && validText(value, multiline(field));
+    return [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= AndOSEditCapacity && validText(value, multiline(field));
 }
 
-@interface HakiOSEditor ()
+@interface AndOSEditor ()
 @property(nonatomic, readonly) UIView *current;
 - (BOOL)endInView:(UIView *)view force:(BOOL)force;
 @end
 
-@implementation UIView (HakiOSEditing)
-- (BOOL)hakiosEndEditing:(BOOL)force
+@implementation UIView (AndOSEditing)
+- (BOOL)andosEndEditing:(BOOL)force
 {
-    HakiOSEditor *editor = HakiOSEditor.sharedEditor;
+    AndOSEditor *editor = AndOSEditor.sharedEditor;
     if ([editor.current isDescendantOfView:self]) return [editor endInView:self force:force];
-    return [self hakiosEndEditing:force];
+    return [self andosEndEditing:force];
 }
 @end
 
 static BOOL responder(UIView *view, SEL command)
 {
-    HakiOSEditor *editor = HakiOSEditor.sharedEditor;
+    AndOSEditor *editor = AndOSEditor.sharedEditor;
     if (command == @selector(isFirstResponder)) return editor.current == view;
     if (command == @selector(resignFirstResponder)) return editor.current != view || [editor focus:nil];
     if (!editable((UIView<UITextInputTraits> *)view)) return NO;
     return [editor focus:view] && editor.current == view;
 }
 
-@implementation HakiOSEditor {
+@implementation AndOSEditor {
     __weak UIView<UITextInputTraits> *_field;
     uint32_t _publishedLength;
     uint32_t _session;
@@ -71,10 +71,10 @@ static BOOL responder(UIView *view, SEL command)
 
 + (instancetype)sharedEditor
 {
-    static HakiOSEditor *editor;
+    static AndOSEditor *editor;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        editor = [HakiOSEditor new];
+        editor = [AndOSEditor new];
         SEL commands[] = {@selector(becomeFirstResponder), @selector(resignFirstResponder), @selector(isFirstResponder)};
         for (Class type in @[UITextField.class, UITextView.class]) {
             for (NSUInteger i = 0; i < sizeof(commands) / sizeof(SEL); i++) {
@@ -84,7 +84,7 @@ static BOOL responder(UIView *view, SEL command)
             }
         }
         method_exchangeImplementations(class_getInstanceMethod(UIView.class, @selector(endEditing:)),
-                                       class_getInstanceMethod(UIView.class, @selector(hakiosEndEditing:)));
+                                       class_getInstanceMethod(UIView.class, @selector(andosEndEditing:)));
     });
     return editor;
 }
@@ -287,7 +287,7 @@ static BOOL boundary(NSString *value, NSUInteger position)
     if (size > 4096 || value[size] != '\n') return NO;
     NSData *encoded = [NSData dataWithBytes:value length:size];
     NSData *data = size ? [[NSData alloc] initWithBase64EncodedData:encoded options:0] : [NSData data];
-    if (!data || data.length > HakiOSEditCapacity) return NO;
+    if (!data || data.length > AndOSEditCapacity) return NO;
     NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     if (!text || !validText(text, multiline(_field))) return NO;
     if (selection && (start > end || !boundary(text, start) || !boundary(text, end))) return NO;
@@ -301,7 +301,7 @@ static BOOL boundary(NSString *value, NSUInteger position)
 {
     UIView<UITextInputTraits> *field = _field;
     NSData *data = editable(field) ? [valueOf(field) dataUsingEncoding:NSUTF8StringEncoding] : nil;
-    if (data.length > HakiOSEditCapacity) data = nil;
+    if (data.length > AndOSEditCapacity) data = nil;
     if (data.length) memcpy(bytes, data.bytes, data.length);
     if (_publishedLength > data.length) memset(bytes + data.length, 0, _publishedLength - data.length);
     _publishedLength = (uint32_t)data.length;

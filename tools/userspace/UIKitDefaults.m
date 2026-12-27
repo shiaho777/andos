@@ -5,7 +5,7 @@ static NSMutableSet<NSString *> *names;
 static NSURL *storage;
 static NSDictionary *saved;
 
-BOOL HakiOSSavePreferences(void)
+BOOL AndOSSavePreferences(void)
 {
     if (!names) return NO;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
@@ -32,23 +32,23 @@ static void trackDomain(NSString *name)
     }
 }
 
-@implementation NSUserDefaults (HakiOSPersistence)
-- (instancetype)initHakiOSWithSuiteName:(NSString *)name
+@implementation NSUserDefaults (AndOSPersistence)
+- (instancetype)initAndOSWithSuiteName:(NSString *)name
 {
-    self = [self initHakiOSWithSuiteName:name];
+    self = [self initAndOSWithSuiteName:name];
     if (self) trackDomain(name);
     return self;
 }
 
-- (void)hakiosSetPersistentDomain:(NSDictionary *)domain forName:(NSString *)name
+- (void)andosSetPersistentDomain:(NSDictionary *)domain forName:(NSString *)name
 {
     trackDomain(name);
-    [self hakiosSetPersistentDomain:domain forName:name];
+    [self andosSetPersistentDomain:domain forName:name];
 }
 
-- (BOOL)hakiosSynchronize
+- (BOOL)andosSynchronize
 {
-    return HakiOSSavePreferences();
+    return AndOSSavePreferences();
 }
 @end
 
@@ -64,7 +64,7 @@ static void installPreferences(void)
     if (!bundle.length) return;
     NSURL *home = [NSURL fileURLWithPath:NSHomeDirectory() isDirectory:YES];
     NSURL *folder = [home URLByAppendingPathComponent:@"Library/Preferences" isDirectory:YES];
-    storage = [folder URLByAppendingPathComponent:[bundle stringByAppendingString:@".hakios.plist"]];
+    storage = [folder URLByAppendingPathComponent:[bundle stringByAppendingString:@".andos.plist"]];
     NSDictionary *domains = @{};
     if ([NSFileManager.defaultManager fileExistsAtPath:storage.path]) {
         domains = [NSDictionary dictionaryWithContentsOfURL:storage error:nil];
@@ -79,12 +79,12 @@ static void installPreferences(void)
     saved = domains;
     names = [NSMutableSet setWithArray:domains.allKeys];
     trackDomain(bundle);
-    exchange(@selector(initWithSuiteName:), @selector(initHakiOSWithSuiteName:));
-    exchange(@selector(setPersistentDomain:forName:), @selector(hakiosSetPersistentDomain:forName:));
-    exchange(@selector(synchronize), @selector(hakiosSynchronize));
+    exchange(@selector(initWithSuiteName:), @selector(initAndOSWithSuiteName:));
+    exchange(@selector(setPersistentDomain:forName:), @selector(andosSetPersistentDomain:forName:));
+    exchange(@selector(synchronize), @selector(andosSynchronize));
     [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification
         object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
-            HakiOSSavePreferences();
+            AndOSSavePreferences();
         }];
 }
 

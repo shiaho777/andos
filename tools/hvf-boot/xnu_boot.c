@@ -9,7 +9,7 @@
  *   xnu_boot KERNEL HELLO
  */
 #include "../../xnuloader/bootstub/hkgpu.h"
-#ifdef HAKIOS_HVF_VULKAN
+#ifdef ANDOS_HVF_VULKAN
 #include "vk_host.h"
 #endif
 #include <Hypervisor/Hypervisor.h>
@@ -151,7 +151,7 @@ struct hkgpu_scan {
 };
 static struct hkgpu_scan hkgpu_scan[HKGPU_SURFACES];
 static uint32_t hkgpu_front;
-#ifdef HAKIOS_HVF_VULKAN
+#ifdef ANDOS_HVF_VULKAN
 static uint8_t *gl_mem;
 static unsigned gl_draws, gl_frames, gl_doorbells, gl_steady, gl_setup, gl_shaders, gl_pipes;
 static unsigned gl_spirv_ok, gl_spirv_fail;
@@ -374,7 +374,7 @@ has_widget_content(const unsigned char *fb, unsigned stride)
 static void
 write_panel(const unsigned char *fb)
 {
-	write_panel_to(fb, "/tmp/hakios-hvf-boot/panel.ppm", FB_ROW);
+	write_panel_to(fb, "/tmp/andos-hvf-boot/panel.ppm", FB_ROW);
 }
 
 /* The scanout the guest published: its own surface pages, not the boot framebuffer. */
@@ -394,7 +394,7 @@ write_scanout(void)
 		}
 	}
 	if (slot == NULL || slot->width == 0 || slot->height == 0) {
-		fprintf(stderr, "hakios-gpu: no scanout surface\n");
+		fprintf(stderr, "andos-gpu: no scanout surface\n");
 		return;
 	}
 	n = slot->width * slot->height;
@@ -429,14 +429,14 @@ write_scanout(void)
 			rgb[((size_t)y * slot->width + x) * 3 + 2] = b;
 		}
 	}
-	ppm = fopen("/tmp/hakios-hvf-boot/scanout.ppm", "wb");
+	ppm = fopen("/tmp/andos-hvf-boot/scanout.ppm", "wb");
 	if (ppm) {
 		fprintf(ppm, "P6\n%u %u\n255\n", slot->width, slot->height);
 		fwrite(rgb, 3, n, ppm);
 		fclose(ppm);
 	}
 	free(rgb);
-	fprintf(stderr, "hakios-gpu: scanout surface %u %ux%u colored %u\n",
+	fprintf(stderr, "andos-gpu: scanout surface %u %ux%u colored %u\n",
 	    slot->sid, slot->width, slot->height, colored);
 }
 
@@ -1160,7 +1160,7 @@ emulate_hkgpu(hv_vcpu_t vcpu, uint64_t ipa)
 					}
 				}
 			}
-			fprintf(stderr, "hakios-gpu: image %u %ux%u stride %u pages %u ipa %#llx\n",
+			fprintf(stderr, "andos-gpu: image %u %ux%u stride %u pages %u ipa %#llx\n",
 			    c[0], c[1], c[2], bytes >= 40 ? c[6] : 0, bytes >= 40 ? c[8] : 0,
 			    (unsigned long long)ctrl->create_ipa);
 		} else if (op == HKGPU_FRAME_END && bytes >= 8) {
@@ -1178,14 +1178,14 @@ emulate_hkgpu(hv_vcpu_t vcpu, uint64_t ipa)
 	ctrl->cons = cons;
 	hkgpu_doorbells++;
 	if (hkgpu_doorbells <= 6) {
-		fprintf(stderr, "hakios-gpu: doorbell %u frames %u\n", hkgpu_doorbells, hkgpu_frames);
+		fprintf(stderr, "andos-gpu: doorbell %u frames %u\n", hkgpu_doorbells, hkgpu_frames);
 	}
 	return 1;
 }
 
 /* One GLSL ES 3.00 shader, compiled to Vulkan SPIR-V on the host. The guest does not
  * have glslang yet; the bytes in the SHADER record are the rewritten source. */
-#ifdef HAKIOS_HVF_VULKAN
+#ifdef ANDOS_HVF_VULKAN
 static void
 spirv_compile(uint32_t id, uint32_t stage, const uint8_t *src, uint32_t n)
 {
@@ -1212,8 +1212,8 @@ spirv_compile(uint32_t id, uint32_t stage, const uint8_t *src, uint32_t n)
 	if (seen_n < 64) {
 		seen[seen_n++] = h;
 	}
-	snprintf(in, sizeof(in), "/tmp/hakios-hvf-boot/sh-%u.%s", id, stage == 1 ? "vert" : "frag");
-	snprintf(out, sizeof(out), "/tmp/hakios-hvf-boot/sh-%u.spv", id);
+	snprintf(in, sizeof(in), "/tmp/andos-hvf-boot/sh-%u.%s", id, stage == 1 ? "vert" : "frag");
+	snprintf(out, sizeof(out), "/tmp/andos-hvf-boot/sh-%u.spv", id);
 	f = fopen(in, "wb");
 	if (f == NULL) {
 		return;
@@ -1226,17 +1226,17 @@ spirv_compile(uint32_t id, uint32_t stage, const uint8_t *src, uint32_t n)
 	/* ES 3.00, as CoreAnimation wrote it, is not Vulkan SPIR-V. es2spirv.py lifts the
 	 * version, gathers uniforms into one block, and drops the fetch extension. */
 	snprintf(cmd, sizeof(cmd),
-	    "python3 /Users/shiaho/Downloads/hackios-xnu-kernel-main/tools/hvf-boot/es2spirv.py %s %s.vk && "
+	    "python3 \"$ANDOS_ES2SPIRV\" %s %s.vk && "
 	    "/opt/homebrew/bin/glslangValidator -V -S %s -o %s %s.vk "
-	    "> /tmp/hakios-hvf-boot/glslang.out 2>&1",
+	    "> /tmp/andos-hvf-boot/glslang.out 2>&1",
 	    in, in, stage == 1 ? "vert" : "frag", out, in);
 	rc = system(cmd);
 	if (rc == 0) {
 		gl_spirv_ok++;
 		vk_host_shader(id, stage, out);
-		fprintf(stderr, "hakios-gl: spirv shader %u stage %u (%u bytes)\n", id, stage, n);
+		fprintf(stderr, "andos-gl: spirv shader %u stage %u (%u bytes)\n", id, stage, n);
 	} else if (gl_spirv_fail++ == 0) {
-		fprintf(stderr, "hakios-gl: spirv shader %u stage %u failed, log glslang.out\n", id, stage);
+		fprintf(stderr, "andos-gl: spirv shader %u stage %u failed, log glslang.out\n", id, stage);
 	}
 }
 
@@ -1327,7 +1327,7 @@ emulate_glring(hv_vcpu_t vcpu, uint64_t ipa)
 	}
 	gl_doorbells++;
 	if (gl_doorbells <= 4 || gl_doorbells == 30) {
-		fprintf(stderr, "hakios-gl: doorbell %u steady %u setup %u draws %u\n",
+		fprintf(stderr, "andos-gl: doorbell %u steady %u setup %u draws %u\n",
 		    gl_doorbells, gl_steady, gl_setup, gl_draws);
 	}
 	return 1;
@@ -1499,7 +1499,7 @@ disk_boot_result(void)
 			apk_offer_at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + apk_host_delay_ms * 1000000ULL;
 			fprintf(stderr, "[gpu probe] guest requested the draw ring\n");
 		}
-		if (strstr(line, "context for CoreAnimation, by virtio-hakios:")) apk_context = 1;
+		if (strstr(line, "context for CoreAnimation, by virtio-andos:")) apk_context = 1;
 		if (strstr(line, "the server has an accelerated renderer")) apk_renderer = 1;
 	}
 	if (strstr(line, "panic(cpu ") || strstr(line, "[FAIL] run a program through dyld and the shared cache")) {
@@ -1514,18 +1514,24 @@ disk_boot_result(void)
 int
 main(int argc, char **argv)
 {
+#ifdef ANDOS_HVF_VULKAN
+	if (setenv("ANDOS_ES2SPIRV", ANDOS_ES2SPIRV, 0) != 0) {
+		perror("ANDOS_ES2SPIRV");
+		return 1;
+	}
+#endif
 	int disk_boot = argc > 1 && strcmp(argv[1], "--disk-boot") == 0;
-	const char *reims = disk_boot ? getenv("HAKIOS_REIMS_FD") : NULL;
-	const char *panel_dir = reims ? getenv("HAKIOS_REIMS_PANEL") : NULL;
-	int metal_board = panel_dir && getenv("HAKIOS_REIMS_SPRINGBOARD");
-	widgets = metal_board && getenv("HAKIOS_REIMS_WIDGETS");
-	media_pending = metal_board && getenv("HAKIOS_REIMS_MEDIA");
-	player_pending = metal_board && getenv("HAKIOS_REIMS_PLAYER");
-	int prism = metal_board && getenv("HAKIOS_REIMS_PRISM");
+	const char *reims = disk_boot ? getenv("ANDOS_REIMS_FD") : NULL;
+	const char *panel_dir = reims ? getenv("ANDOS_REIMS_PANEL") : NULL;
+	int metal_board = panel_dir && getenv("ANDOS_REIMS_SPRINGBOARD");
+	widgets = metal_board && getenv("ANDOS_REIMS_WIDGETS");
+	media_pending = metal_board && getenv("ANDOS_REIMS_MEDIA");
+	player_pending = metal_board && getenv("ANDOS_REIMS_PLAYER");
+	int prism = metal_board && getenv("ANDOS_REIMS_PRISM");
 	prism_pending = prism;
-	int luma = metal_board && getenv("HAKIOS_REIMS_LUMA");
+	int luma = metal_board && getenv("ANDOS_REIMS_LUMA");
 	luma_pending = luma;
-	int luma_xpc = luma && getenv("HAKIOS_REIMS_LUMA_XPC");
+	int luma_xpc = luma && getenv("ANDOS_REIMS_LUMA_XPC");
 	unsigned luma_frames = 0;
 	unsigned prism_frames = 0;
 	uint64_t prism_refresh = 0;
@@ -1631,7 +1637,7 @@ main(int argc, char **argv)
 		vblk.disk_file_bytes = st.st_size;
 		vblk.disk_bytes = (vblk.disk_file_bytes + 511) & ~511ULL;
 	} else {
-		static const uint8_t blank_disk[512] = "HAKIOSBLK";
+		static const uint8_t blank_disk[512] = "ANDOSBLK";
 
 		vblk.disk_bytes = 4u * 1024u * 1024u;
 		vblk.disk = blank_disk;
@@ -1748,7 +1754,7 @@ main(int argc, char **argv)
 		if (err) die("map APK GPU queue", err);
 		if (!apk_host_delay_ms) offer_apk_queue();
 	}
-#ifdef HAKIOS_HVF_VULKAN
+#ifdef ANDOS_HVF_VULKAN
 	gl_mem = calloc(1, HKGPU_GL_BELL_PA - HKGPU_GL_CTRL_PA);
 	if (!gl_mem) {
 		die("gl ring", 0);
@@ -1785,8 +1791,8 @@ main(int argc, char **argv)
 	    apk_probe ? "debug=0x8 serial=3 -v cpus=1 rd=md0 apk_boot=1 virtio_blk=1 apk_scanout=1 gl=1 glblit=0 apk_draw_pa=0x47000000"
 	    : disk_boot ? "debug=0x8 serial=3 -v cpus=1 rd=md0 apk_boot=1 virtio_blk=1"
 	    : root_pair && rd_size >= 64u * 1024u * 1024u
-	    ? "debug=0x8 serial=3 cpus=1 rd=md0 virtio_hakios=1 fb_pa=0x60000000"
-#ifdef HAKIOS_HVF_VULKAN
+	    ? "debug=0x8 serial=3 cpus=1 rd=md0 virtio_andos=1 fb_pa=0x60000000"
+#ifdef ANDOS_HVF_VULKAN
 	    " gl=1"
 #endif
 	    : root_pair ? "debug=0x8 serial=3 -v cpus=1 rd=md0"
@@ -1818,7 +1824,7 @@ main(int argc, char **argv)
 	sys_icache_invalidate(ram, kern_end - PHYS_BASE);
 	sys_icache_invalidate(stub, PAGE);
 
-#ifdef HAKIOS_HVF_VULKAN
+#ifdef ANDOS_HVF_VULKAN
 	vk_host_init();
 #endif
 	signal(SIGALRM, on_alarm);
@@ -1918,7 +1924,7 @@ main(int argc, char **argv)
 			char path[80];
 
 			snapped++;
-			snprintf(path, sizeof(path), "/tmp/hakios-hvf-boot/panel-%u.ppm", snapped);
+			snprintf(path, sizeof(path), "/tmp/andos-hvf-boot/panel-%u.ppm", snapped);
 			fprintf(stderr, "\n[frame %u is in the panel]\n", snapped);
 			write_panel_to(fb, path, FB_ROW);
 		}
@@ -1927,13 +1933,13 @@ main(int argc, char **argv)
 			write_panel(fb);
 			write_scanout();
 			fprintf(stderr, "\n[ok] lock screen had time to reach the panel\n");
-			fprintf(stderr, "hakios-gpu: frames %u doorbells %u completed %u\n",
+			fprintf(stderr, "andos-gpu: frames %u doorbells %u completed %u\n",
 			    hkgpu_frames, hkgpu_doorbells,
 			    hkgpu_mem ? ((struct hkgpu_ctrl *)hkgpu_mem)->completed_frame : 0);
-#ifdef HAKIOS_HVF_VULKAN
-			fprintf(stderr, "hakios-gl: steady %u setup %u shaders %u pipelines %u draws %u frames %u doorbells %u spirv %u/%u\n",
+#ifdef ANDOS_HVF_VULKAN
+			fprintf(stderr, "andos-gl: steady %u setup %u shaders %u pipelines %u draws %u frames %u doorbells %u spirv %u/%u\n",
 			    gl_steady, gl_setup, gl_shaders, gl_pipes, gl_draws, gl_frames, gl_doorbells, gl_spirv_ok, gl_spirv_fail);
-			vk_host_shutdown("/tmp/hakios-hvf-boot/vulkan-frame.ppm");
+			vk_host_shutdown("/tmp/andos-hvf-boot/vulkan-frame.ppm");
 #endif
 			return 0;
 		}
@@ -2015,7 +2021,7 @@ main(int argc, char **argv)
 			uint64_t ipa = exitp->exception.physical_address;
 
 			if (emulate_hkgpu(vcpu, ipa) ||
-#ifdef HAKIOS_HVF_VULKAN
+#ifdef ANDOS_HVF_VULKAN
 			    emulate_glring(vcpu, ipa) ||
 #endif
 			    emulate_uart(vcpu, esr, ipa) || emulate_vblk(vcpu, esr, ipa)) {

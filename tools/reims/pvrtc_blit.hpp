@@ -34,7 +34,7 @@ struct HKPVBlit {
         if (!state) return false;
         if (level >= texture.mipmapLevelCount || slice >= hkPVSlices(texture) ||
             (options != MTLBlitOptionNone && options != MTLBlitOptionRowLinearPVRTC)) {
-            NSLog(@"HakiOS PVRTC invalid subresource or transfer options");
+            NSLog(@"AndOS PVRTC invalid subresource or transfer options");
             return true;
         }
         HKPVGrid grid = [state gridForLevel:level slice:slice];
@@ -45,7 +45,7 @@ struct HKPVBlit {
         if (!grid.matches(region) || offset > length || stride < packed || stride > UINT32_MAX ||
             (offset & 7) || (stride & 7) || offset > UINT32_MAX ||
             (grid.rows - 1) * stride + packed > length - offset) {
-            NSLog(@"HakiOS PVRTC requires one complete mip level and a valid buffer range");
+            NSLog(@"AndOS PVRTC requires one complete mip level and a valid buffer range");
             return true;
         }
         const uint32_t row = grid.width * 4;
@@ -53,7 +53,7 @@ struct HKPVBlit {
         if (!readback && scratch.length < row * rows) {
             scratch = [texture.device newBufferWithLength:row * rows options:MTLResourceStorageModePrivate];
             if (!scratch) {
-                NSLog(@"HakiOS PVRTC staging allocation failed");
+                NSLog(@"AndOS PVRTC staging allocation failed");
                 return true;
             }
         }

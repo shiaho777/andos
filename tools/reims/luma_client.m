@@ -4,9 +4,9 @@
 static BOOL failFrame(uint64_t code)
 {
     int token;
-    if (notify_register_check("org.hakios.luma.ended", &token) == NOTIFY_STATUS_OK) {
+    if (notify_register_check("org.andos.luma.ended", &token) == NOTIFY_STATUS_OK) {
         notify_set_state(token, code);
-        notify_post("org.hakios.luma.ended");
+        notify_post("org.andos.luma.ended");
         notify_cancel(token);
     }
     return NO;
@@ -73,7 +73,7 @@ static char queueKey;
         !event || event.signaledValue != 0) return failFrame(2);
     _texture = texture;
     _event = event;
-    dispatch_queue_t queue = dispatch_queue_create("org.hakios.luma.listener", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_t queue = dispatch_queue_create("org.andos.luma.listener", DISPATCH_QUEUE_SERIAL);
     dispatch_queue_set_specific(queue, &queueKey, &queueKey, NULL);
     _listener = [[MTLSharedEventListener alloc] initWithDispatchQueue:queue];
     _star = [device newBufferWithLength:256 * 24 options:MTLResourceStorageModeShared];

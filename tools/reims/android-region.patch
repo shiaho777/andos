@@ -5,7 +5,7 @@
          let (first, backing) = reclaiming(|| {
              let backing = Backing {
 -                file: memfd(length).ok()?,
-+                file: if let Some(path) = std::env::var_os("HAKIOS_REIMS_REGION") {
++                file: if let Some(path) = std::env::var_os("ANDOS_REIMS_REGION") {
 +                    use std::os::unix::fs::OpenOptionsExt;
 +                    let region = std::fs::OpenOptions::new()
 +                        .create_new(true)

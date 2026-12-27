@@ -59,7 +59,7 @@ def describe(path, width, height):
             if (info.get("CFBundlePackageType") != "APPL" or len(bundle) > 200 or
                     not re.fullmatch(r"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*", bundle) or
                     bundle.lower().startswith("com.apple.") or
-                    bundle.lower() in ("org.hakios.atlas", "org.hakios.orbit")):
+                    bundle.lower() in ("org.andos.atlas", "org.andos.orbit")):
                 raise ValueError("Invalid or reserved bundle identifier")
             executable = info.get("CFBundleExecutable", "")
             if not executable or "/" in executable or "\\" in executable:
@@ -74,13 +74,13 @@ def describe(path, width, height):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Register trusted local UIKit builds for an experimental HakiOS APK.")
+    parser = argparse.ArgumentParser(description="Register trusted local UIKit builds for an experimental AndOS APK.")
     parser.add_argument("runtime", type=Path)
     parser.add_argument("ipa", type=Path, nargs="*")
     parser.add_argument("--viewport", default="375x812", help="Window size in points for this catalog")
     args = parser.parse_args()
     assets = args.runtime / "assets/userspace"
-    if not (assets / "HakiOSWindow.dylib").is_file() or not (assets / "index.json").is_file():
+    if not (assets / "AndOSWindow.dylib").is_file() or not (assets / "index.json").is_file():
         parser.error("Expected an existing userspace runtime")
     match = re.fullmatch(r"([1-9][0-9]{0,3})x([1-9][0-9]{0,3})", args.viewport)
     if not match or max(map(int, match.groups())) > 1024:

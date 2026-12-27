@@ -142,7 +142,7 @@ static BOOL avcRoundTrip(id<MTLCommandQueue> queue, id<MTLLibrary> library, IOSu
         printf("reims: AVC decoder setup failed\n");
         return NO;
     }
-    id<MTLFunction> function = [library newFunctionWithName:@"hakios_avc"];
+    id<MTLFunction> function = [library newFunctionWithName:@"andos_avc"];
     if (!function || !avcPlanes(surface, 0, YES)) return NO;
     id<MTLComputePipelineState> pipeline = [queue.device newComputePipelineStateWithFunction:function error:NULL];
     id<MTLBuffer> output = [queue.device newBufferWithLength:AvcWidth * AvcHeight * 4 * sizeof(float)

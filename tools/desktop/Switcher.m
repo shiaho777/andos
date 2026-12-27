@@ -102,7 +102,7 @@ static dispatch_queue_t shadowWorker(void)
     static dispatch_once_t once;
     static dispatch_queue_t worker;
     dispatch_once(&once, ^{
-        worker = dispatch_queue_create("com.hakios.card", DISPATCH_QUEUE_SERIAL);
+        worker = dispatch_queue_create("com.andos.card", DISPATCH_QUEUE_SERIAL);
     });
     return worker;
 }
@@ -114,8 +114,8 @@ static void drawShadow(NSUInteger side, vector_float4 shape, vector_float2 phase
         @autoreleasepool {
             static id<MTLRenderPipelineState> fixed, moving;
             static id<MTLCommandQueue> queue;
-            if (motion && !moving) moving = desktopPipeline(@"hakios_card_motion", MTLPixelFormatBGRA8Unorm, NULL);
-            if (!motion && !fixed) fixed = desktopPipeline(@"hakios_card_shadow", MTLPixelFormatBGRA8Unorm, NULL);
+            if (motion && !moving) moving = desktopPipeline(@"andos_card_motion", MTLPixelFormatBGRA8Unorm, NULL);
+            if (!motion && !fixed) fixed = desktopPipeline(@"andos_card_shadow", MTLPixelFormatBGRA8Unorm, NULL);
             id<MTLRenderPipelineState> pipeline = motion ? moving : fixed;
             if (!queue) queue = [pipeline.device newCommandQueue];
             vector_float4 params[] = {shape, {phase.x, phase.y, 0, 0}};
@@ -159,7 +159,7 @@ static void setTile(CALayer *image, id surface, NSUInteger side, CGFloat scale)
 
 static unsigned switchMode(void)
 {
-    if (getenv("HAKIOS_SWITCH_TEST")) {
+    if (getenv("ANDOS_SWITCH_TEST")) {
         char value = 0;
         int fd = open("/private/var/idroid/switch-mode", O_RDONLY | O_CLOEXEC);
         if (fd >= 0) {
@@ -168,8 +168,8 @@ static unsigned switchMode(void)
             if (n == 1 && value >= '0' && value <= '7') return value - '0';
         }
     }
-    if (getenv("HAKIOS_CARD_CONTENT") && !strcmp(getenv("HAKIOS_CARD_CONTENT"), "1")) return 4;
-    return getenv("HAKIOS_CARD_MOTION") && !strcmp(getenv("HAKIOS_CARD_MOTION"), "1");
+    if (getenv("ANDOS_CARD_CONTENT") && !strcmp(getenv("ANDOS_CARD_CONTENT"), "1")) return 4;
+    return getenv("ANDOS_CARD_MOTION") && !strcmp(getenv("ANDOS_CARD_MOTION"), "1");
 }
 
 static UIImageView *snapshotView(UIView *view, BOOL snapshot, int depth)
@@ -204,7 +204,7 @@ static id<MTLCommandQueue> contentQueue;
 
 static void prepareSnapshot(void)
 {
-    if (!contentPipeline) contentPipeline = desktopPipeline(@"hakios_card_content", MTLPixelFormatBGRA8Unorm, NULL);
+    if (!contentPipeline) contentPipeline = desktopPipeline(@"andos_card_content", MTLPixelFormatBGRA8Unorm, NULL);
     if (!contentQueue) contentQueue = [contentPipeline.device newCommandQueue];
 }
 
@@ -390,8 +390,8 @@ static BOOL drawSnapshot(HKCardMotion *card, CGRect frame, CGFloat scale)
         card.last = CGRectZero;
     }
     [CATransaction commit];
-    if (contentSubmitted || cancelled || getenv("HAKIOS_SWITCH_TEST")) reportSnapshot();
-    if (submitted || getenv("HAKIOS_SWITCH_TEST")) {
+    if (contentSubmitted || cancelled || getenv("ANDOS_SWITCH_TEST")) reportSnapshot();
+    if (submitted || getenv("ANDOS_SWITCH_TEST")) {
         NSString *report = [NSString stringWithFormat:@"%d %lu %lu %lu\n", getpid(),
             (unsigned long)submitted, (unsigned long)published, (unsigned long)busyTicks];
         dispatch_async(shadowWorker(), ^{
@@ -514,7 +514,7 @@ static BOOL drawSnapshot(HKCardMotion *card, CGRect frame, CGFloat scale)
 
 static void watchCard(UIView *view, CALayer *image, HKShadowTile *tile)
 {
-    if (!getenv("HAKIOS_SWITCH_TEST") && !switchMode()) return;
+    if (!getenv("ANDOS_SWITCH_TEST") && !switchMode()) return;
     if (!cards) cards = [NSHashTable weakObjectsHashTable];
     HKCardMotion *card = objc_getAssociatedObject(image, &motionKey);
     if (card.tile != tile || card.view != view) {
@@ -545,7 +545,7 @@ static HKShadowTile *cardTile(UIView *view, CALayer *layer)
     static BOOL disabled;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        disabled = getenv("HAKIOS_CARD_METAL") && strcmp(getenv("HAKIOS_CARD_METAL"), "1");
+        disabled = getenv("ANDOS_CARD_METAL") && strcmp(getenv("ANDOS_CARD_METAL"), "1");
         cache = [NSCache new];
         cache.countLimit = 4;
         cache.totalCostLimit = 4 * 1024 * 1024;
@@ -603,7 +603,7 @@ static void placeShadow(CALayer *layer, HKShadowTile *tile, CALayer *image)
     if (!tile.published && image.contents == tile.surface && image.superlayer == layer) {
         tile.published = YES;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            [[NSString stringWithFormat:@"SpringBoard hakios_card_shadow %lux%lu surface=%u\n",
+            [[NSString stringWithFormat:@"SpringBoard andos_card_shadow %lux%lu surface=%u\n",
                 (unsigned long)tile.side, (unsigned long)tile.side, tile.identifier]
                 writeToFile:@"/private/var/idroid/card.log" atomically:YES encoding:NSUTF8StringEncoding error:nil];
         });
@@ -705,7 +705,7 @@ static void refreshShadow(UIView *view, SEL selector)
 
 __attribute__((constructor)) static void installSwitcher(void)
 {
-    if (!getenv("HAKIOS_INTERACTIVE_METAL")) return;
+    if (!getenv("ANDOS_INTERACTIVE_METAL")) return;
     if (strcmp(getprogname(), "SpringBoard")) {
         if (strcmp(getprogname(), "MobileTimer") && strcmp(getprogname(), "Fitness") &&
             strcmp(getprogname(), "MobileCal")) return;

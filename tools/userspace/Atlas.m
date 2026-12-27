@@ -30,7 +30,7 @@ int checkDefaults(NSString *request);
 {
     NSBundle *app = NSBundle.mainBundle;
     NSArray *arguments = NSProcessInfo.processInfo.arguments;
-    if (arguments.count != 2 || ![app.bundleIdentifier isEqualToString:@"org.hakios.atlas"]) return NO;
+    if (arguments.count != 2 || ![app.bundleIdentifier isEqualToString:@"org.andos.atlas"]) return NO;
     NSURL *url = [app URLForResource:@"route" withExtension:@"json"];
     if (!url) return NO;
     NSData *data = [NSData dataWithContentsOfURL:url];

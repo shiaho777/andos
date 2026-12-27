@@ -1,5 +1,5 @@
-#ifndef HAKIOS_VK_HOST_H
-#define HAKIOS_VK_HOST_H
+#ifndef ANDOS_VK_HOST_H
+#define ANDOS_VK_HOST_H
 
 #include <stdint.h>
 

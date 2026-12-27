@@ -377,13 +377,13 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
     enum { Textures = Views + sizeof(formats) / sizeof(formats[0]), IndirectStride = ColorWidth * ColorHeight * IndirectLanes };
     enum { SrgbStart = Textures - 4 };
     NSError *error = nil;
-    id<MTLFunction> function = [library newFunctionWithName:@"hakios_video"];
+    id<MTLFunction> function = [library newFunctionWithName:@"andos_video"];
     if (!function) {
-        printf("reims: missing hakios_video\n");
+        printf("reims: missing andos_video\n");
         return NO;
     }
     id<MTLComputePipelineState> pipeline = [queue.device newComputePipelineStateWithFunction:function error:&error];
-    id<MTLFunction> indirect = [library newFunctionWithName:@"hakios_indirect"];
+    id<MTLFunction> indirect = [library newFunctionWithName:@"andos_indirect"];
     if (!indirect || !pipeline) {
         printf("reims: video kernel setup failed %s\n", error.description.UTF8String ?: "unknown");
         return NO;
@@ -393,7 +393,7 @@ static BOOL checkVideoColor(id<MTLCommandQueue> queue, id<MTLLibrary> library)
         printf("reims: indirect pipeline failed %s\n", error.description.UTF8String ?: "unknown");
         return NO;
     }
-    NSString *names[] = {@"hakios_mirror", @"hakios_mirror_indirect"};
+    NSString *names[] = {@"andos_mirror", @"andos_mirror_indirect"};
     id<MTLComputePipelineState> mirrors[2];
     for (unsigned path = 0; path < 2; ++path) {
         id<MTLFunction> gather = [library newFunctionWithName:names[path]];

@@ -25,7 +25,7 @@
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
     title.textAlignment = NSTextAlignmentCenter;
     title.textColor = UIColor.whiteColor;
-    title.text = @"HakiOS · Orbit";
+    title.text = @"AndOS · Orbit";
     title.font = [UIFont boldSystemFontOfSize:30];
     [controller.view addSubview:title];
     UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];

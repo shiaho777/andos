@@ -11,8 +11,8 @@ mkdir -p prebuilt/userland devices/poco-x5-pro/prebuilt
 cp $K prebuilt/mach.development.bcm2837
 [ -f xnuloader/loader.efi ] && cp xnuloader/loader.efi prebuilt/loader.efi || echo "update-prebuilt.sh: no xnuloader/loader.efi here (lld-link); prebuilt/loader.efi kept"
 cp userland/hello prebuilt/userland/
-for f in init child stage0 hello_dyn svc_test surf_test rwtouch mg_test cpu_test sound_test libhakios.dylib libhakios.sb.dylib \
-	libhakios.media.dylib libhakios.app.dylib libhakios.tweaks.dylib HakiosAudio net_test; do
+for f in init child stage0 hello_dyn svc_test surf_test rwtouch mg_test cpu_test sound_test libandos.dylib libandos.sb.dylib \
+	libandos.media.dylib libandos.app.dylib libandos.tweaks.dylib AndOSAudio net_test; do
 	cp userland/obj/$f prebuilt/userland/
 done
 if [ -f $MU/Build/redwoodPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd ]; then

@@ -1,6 +1,6 @@
 #import <UIKit/UIKit.h>
 
-@interface HakiOSPointer : NSObject
+@interface AndOSPointer : NSObject
 @property(nonatomic, readonly) UIWindow *window;
 + (void)install;
 - (void)begin:(CGPoint)point inWindow:(UIWindow *)window;
